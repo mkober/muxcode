@@ -197,10 +197,18 @@ func IsToolAllowed(toolName string, command string, patterns []string) bool {
 	}
 }
 
-// isBashAllowed checks if a bash command is permitted by the tool patterns.
-// Matches against Bash(pattern) entries using glob-style matching where
-// * matches any characters including spaces.
+// isBashAllowed checks if a bash command is permitted by the tool patterns:
+// it must be a plain command (plainRest) that matches a Bash(pattern) entry,
+// where * matches any characters including spaces.
+//
+// The plain test comes first because the glob's * also spans `;`, `|`, `&&`
+// and newlines, so `Bash(git status*)` admitted `git status; git push` — and
+// this allowlist is the only gate on the local-LLM road, which has no
+// PreToolUse guard (MUX-197, decision D2).
 func isBashAllowed(command string, patterns []string) bool {
+	if _, plain := plainRest(command); !plain {
+		return false
+	}
 	for _, p := range patterns {
 		if !strings.HasPrefix(p, "Bash(") || !strings.HasSuffix(p, ")") {
 			continue
@@ -254,4 +262,30 @@ func globMatch(pattern, text string) bool {
 	}
 
 	return prev[tLen]
+}
+
+// bashRefusal is the tool result for a bash call the profile refuses. It keeps
+// the "not allowed by tool profile" text the harness trace classifies on, and a
+// non-plain line also says why and names the plain form, so a local model does
+// not retry the same shape. A trailing `2>&1` gets the exact rewrite: the
+// executors already return stderr with stdout. A `graph create` refused for a
+// `$` gets the JSON unicode-escape spelling (backslash, `u`, `0024`), which
+// JSON decodes back to `$` — the prompt
+// agent's one road to a template using `${intent}`, since it has no write tool.
+func bashRefusal(command string) string {
+	msg := "Error: command not allowed by tool profile: " + command
+	if _, plain := plainRest(command); plain {
+		return msg
+	}
+	msg += " — not a plain command: one command per call, with no ; | & ` $ < > or newline (only a leading `cd <dir> &&` is allowed)."
+	trimmed := strings.TrimSpace(command)
+	if strings.HasPrefix(trimmed, "muxcode graph create") && strings.Contains(trimmed, "$") {
+		return msg + " In the --json, spell each `$` as `\\u0024` — JSON decodes it back, so `\\u0024{intent}` is stored as `${intent}`."
+	}
+	if stripped := strings.TrimSpace(strings.TrimSuffix(trimmed, "2>&1")); stripped != trimmed {
+		if _, plain := plainRest(stripped); plain {
+			return msg + " Run `" + stripped + "` instead — the result already includes stderr."
+		}
+	}
+	return msg + " Run each command as its own call, and write files with the write_file tool."
 }

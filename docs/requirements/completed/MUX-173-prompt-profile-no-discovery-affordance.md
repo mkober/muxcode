@@ -270,7 +270,7 @@ needed an argument before are now admitted bare. None changes anything when run 
   not skip. The baseline is pinned, so a deliberate later change to another role's profile fails
   section C until it is re-pinned.
 - The shell-chaining gap is unchanged: `muxcode status && <anything>` still passes the pattern
-  ([MUX-197](../backlog/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md)).
+  ([MUX-197](./MUX-197-guard-and-allowlist-bypassable-by-command-shape.md)).
 - Review's nit was corrected by edit at 22:55, after the suite and review ran: a comment-only
   change, so `TestPromptProfilePin`'s comment now names the bus matcher and points to the script
   for the harness road. `gofmt` and `go vet` are clean on it; `./test.sh` has not run since. The

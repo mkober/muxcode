@@ -37,6 +37,7 @@ Compose full JSON, then `muxcode graph create --json '...'` (single quotes). To 
 
 - ALWAYS include a one-line `"description"` — create refuses a graph without one.
 - Node types: `send` (role+action+message), `wait_human` (id, optional message), `spawn` (role+message), `join` (all/any/quorum), `condition`, `map`. `${intent}` in messages interpolates the run's intent argument.
+- In the `--json` you pass, spell every `$` as `\u0024` — write `"\u0024{intent}"`, including in JSON copied from `graph export`. A literal `$` anywhere on the line makes the call refused; JSON decodes `\u0024` back to `$`, so the template is stored with `${intent}`. Example: `muxcode graph create --json '{"name":"x","description":"d","start":"a","nodes":[{"id":"a","type":"send","role":"build","action":"build","message":"\u0024{intent}"}]}'`
 - Any node sending to the commit role, or with action `jira-write`/`confluence-write`, MUST have a `wait_human` upstream — validation rejects it otherwise. Add the gate; never drop the rule.
 - On `ERROR:` output, fix your JSON and retry once with the correction; if it still fails, report the error verbatim.
 

@@ -560,7 +560,7 @@ Build, test and deploy run their evidence command **as its own tool call**: `hoo
 
 Two OpenCode differences follow from a glob being unable to read a command's operands: a shell writer is refused wherever it writes, `/tmp` included, and a redirect into the tree is **not** refused. The `edit:` map relies on opencode (read in v2.4.1) turning the legacy map into ordered rules where the last match wins, with in-project files named by project-relative path — documented for `read` and inferred for `edit`. A real OpenCode run confirmed it for the test role on 2026-11-25 (`scripts/test-role-write-guard.sh --live`: the in-checkout write was refused with `Permission denied: edit`, the outside one landed); build's `bin/*` re-allow has not been run live. The opencode docs also mark the V1 `permission:` block `WriteAgentConfig` writes as deprecated in favour of V2 `permissions:` rule lists; it still converts today.
 
-On every road a write the patterns do not recognise passes — an interpreter writing a file, a `$var` redirect target, a formatter that writes by default (`black`, `ruff format`, `cargo fmt` without `--check`), `go mod tidy`, `go generate`. That is the command-shape limit [MUX-197](requirements/backlog/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md) records.
+On every road a write the patterns do not recognise passes — an interpreter writing a file, a `$var` redirect target, a formatter that writes by default (`black`, `ruff format`, `cargo fmt` without `--check`), `go mod tidy`, `go generate`. That is the command-shape limit [MUX-197](requirements/completed/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md) records.
 
 All agents have access to `muxcode` commands. The edit agent's lack of `Write`/`Edit` tools is enforced at the tool profile level — Claude Code will not auto-approve file modifications, ensuring all code changes go through the user's accept/reject flow.
 
@@ -618,7 +618,24 @@ CLI: `muxcode tools <role>` — resolves includes, applies CdPrefix, outputs one
 
 **Process substitution**: `Bash(diff *)` does NOT match `diff <(...)` — Claude Code treats `<()` as a special construct requiring explicit `Bash(diff <(*)`.
 
-**Allowlist gap (local-LLM executors)**: where muxcode enforces these patterns itself (`isBashAllowed` in `bus/tools.go` and `harness/tools.go`), the whole line is glob-matched and `*` spans `;`, `|` and `&&`, so `Bash(gh issue list*)` also admits `gh issue list; gh pr merge 1`. This is a pre-existing gap, tracked with the guard's [known gaps](hooks.md#hook-guard-edit-guard) as [MUX-197](requirements/backlog/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md).
+**Plain commands only (local-LLM executors)** ([MUX-197](requirements/completed/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md), user decision 2026-11-24): where muxcode enforces these patterns itself — `isBashAllowed` in `bus/tools.go` for the `muxcode agent` loop and in `harness/tools.go` for the harness — a line is refused unless it is **plain**, and only then glob-matched. The allowlist is the only gate on those roads, and the glob's `*` spans `;`, `|` and `&&`, so before this `Bash(gh issue list*)` also admitted `gh issue list; gh pr merge 1`.
+
+| | |
+|---|---|
+| Plain | One statement with none of `;` `\|` `&` `` ` `` `$` `<` `>`, and no newline, tab or other control whitespace — quoted or not, since nothing here interprets shell |
+| The one exception | A leading `cd <path> &&`, its path free of quotes and metacharacters |
+| Not refused | Braces, parentheses and quotes: `muxcode graph create --json '{…}'` and a Jira search calling `currentUser()` pass |
+| The test | `plainRest` (`bus/hook.go`), the same test the guard's `gh issue` carve-out applies. The harness is a separate module and carries its own copy; `TestPlainCommandTable` in both modules reads one table, `tools/muxcode/bus/testdata/plain-commands.txt`, so the copies cannot drift |
+
+What a local agent loses: pipes, redirects (`2>&1` included — it was redundant, the executors already return stderr with stdout), `;` and `&&` chains, `$` expansion and heredocs. A refused call's result keeps `not allowed by tool profile` and adds why and the plain form (`bashRefusal`), so a model is not left retrying the same shape.
+
+What changed with it:
+
+- The harness definitions (`agents/harness/`) and prompt builders show plain lines only, one command per call.
+- Review logs its findings with one line, `muxcode log review "<summary>" --exit-code 0 --output "<findings>"`, in place of a heredoc.
+- The prompt agent spells each `$` in `graph create --json` as the JSON escape `\u0024`; JSON decodes it back, so `\u0024{intent}` is stored as `${intent}`.
+- For provider `local`, the `muxcode agent` road's shared prompt carries a plain-commands note in place of the console-logging recipes; that loop logs history itself.
+- **Recorded limits, no allowlist exception:** a local auto agent does not write its state files (`agent-current-story`, `agent-phase`, `agent-stories-done`) and names the story, phase and count in its reply instead; a local planner does not open the file in Neovim and names it in its reply. The auto agent has no write tool to fall back on: its profile grants `Write(*)`, and `hasToolPattern` recognises only a literal `Write` — true before this change, in both modules.
 
 **The `prompt` profile's discovery affordance** ([MUX-173](requirements/completed/MUX-173-prompt-profile-no-discovery-affordance.md)): the prompt role sits behind a free-text input, so its list — `promptProfileTools()` in `bus/profile.go` — is a security boundary, pinned by `TestPromptProfilePin` (`tools/muxcode/main_test.go`).
 
@@ -628,7 +645,7 @@ CLI: `muxcode tools <role>` — resolves includes, applies CdPrefix, outputs one
 | Bare `muxcode` is not admitted | No `Bash(muxcode)` pattern | With no argument `muxcode` is the launcher, not a usage printer: it opens the project picker — an fzf popup on the user's tmux client — and launches the session picked |
 | Subcommands are admitted as pairs | `Bash(muxcode X)` and `Bash(muxcode X *)`, never `Bash(muxcode X*)` | An unknown first argument also reaches the launcher, as a project path. The prefix form `status*` admitted `muxcode statusboard`, a session launch wherever such a directory exists |
 
-The pin tries every known subcommand bare, with an argument and behind `cd … &&`, requires each admitted name to route to its handler rather than the launcher, and carries negative controls: a `commit*` grant, the old `status*` form and a matcher admitting nothing must each be caught. The allowlist gap above applies here unchanged — `muxcode status && <anything>` still passes the pattern.
+The pin tries every known subcommand bare, with an argument and behind `cd … &&`, requires each admitted name to route to its handler rather than the launcher, and carries negative controls: a `commit*` grant, the old `status*` form and a matcher admitting nothing must each be caught. The plain-only rule above applies here too: `muxcode status && <anything>` is refused as not plain.
 
 ## Hot reload
 

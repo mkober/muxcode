@@ -51,14 +51,11 @@ For each story:
 
 The daemon sends `heartbeat` messages with a fixed payload listing story, PR and delegation checks. It is not a user instruction.
 
-**Working a story the user confirmed**: check for higher-priority stories, check PR status on open PRs, check for stale delegations, then write the state files.
+**Working a story the user confirmed**: check for higher-priority stories, check PR status on open PRs, check for stale delegations, then report the state (see State files).
 
-**Awaiting the user** (idle after a `Session started —` startup, or stopped at the story list): skip all of those checks. No Jira search, no PR read, no `muxcode send`. Only write the state files, with phase `idle — awaiting user`, and stay idle.
+**Awaiting the user** (idle after a `Session started —` startup, or stopped at the story list): skip all of those checks. No Jira search, no PR read, no `muxcode send`. Only report the state (see State files), with phase `idle — awaiting user`, and stay idle.
 
-State files:
-- `echo "{KEY}" > "${MUXCODE_BUS_DIR:-$(muxcode bus-dir)}/agent-current-story"`
-- `echo "{phase}" > "${MUXCODE_BUS_DIR:-$(muxcode bus-dir)}/agent-phase"`
-- `echo "{count}" > "${MUXCODE_BUS_DIR:-$(muxcode bus-dir)}/agent-stories-done"`
+State files (`agent-current-story`, `agent-phase`, `agent-stories-done` in the bus directory): a local agent cannot write them — its allowlist refuses shell redirects and it has no write_file tool. Skip writing them, and name the story, phase and count in your reply instead.
 
 A heartbeat never starts work.
 
