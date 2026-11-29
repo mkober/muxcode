@@ -343,7 +343,7 @@ authoritative — is answered: advisory.
 
 Kept as a follow-up, because it never shipped: the rescue still does not ask whether the role owns
 live background work, and its notice carries a dead pane's banner —
-[MUX-240](../backlog/MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md).
+[MUX-240](./MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md).
 
 ## Status
 
