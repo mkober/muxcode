@@ -2,6 +2,19 @@ package bus
 
 import "testing"
 
+// MUX-151 (the Phase 1 characterization, inverted): MeasureLines sizes a popup
+// in cells, so a line of eight CJK characters measures 16 — it counted runes,
+// said 8, and the popup opened half as wide as its content. Control: the
+// ASCII line beside it measures its length.
+func TestMeasureLines_MeasuresCells(t *testing.T) {
+	if cols, _ := MeasureLines([]string{"project", "项目名称漢字仮名"}); cols != 16 {
+		t.Errorf("MeasureLines(8 CJK) cols = %d, want 16 cells", cols)
+	}
+	if cols, _ := MeasureLines([]string{"\x1b[32mproject-x\x1b[0m"}); cols != 9 {
+		t.Errorf("control: ASCII cols = %d, want 9", cols)
+	}
+}
+
 func TestMeasureText(t *testing.T) {
 	tests := []struct {
 		name         string

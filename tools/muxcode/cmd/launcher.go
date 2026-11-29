@@ -183,15 +183,22 @@ func launchBanner(projectDir, session string, width int) string {
 	return b.String()
 }
 
-// fitPath shortens a value to w columns from the left, because the tail
-// of a project path is the part that identifies it — truncating the
-// right drops the project name and keeps only "/Users/...".
+// fitPath shortens a value to w terminal cells from the left, because the
+// tail of a project path is the part that identifies it — truncating the
+// right drops the project name and keeps only "/Users/...". It counts cells
+// (bus.CellWidth), keeping as much tail as fits beside the "…", and never
+// splits a wide character: a budget landing mid-character fits one cell short.
 func fitPath(s string, w int) string {
-	r := []rune(s)
-	if len(r) <= w || w < 2 {
+	if bus.DisplayWidth(s) <= w || w < 2 {
 		return s
 	}
-	return "…" + string(r[len(r)-(w-1):])
+	r := []rune(s)
+	start, cells := len(r), 0
+	for start > 0 && cells+bus.CellWidth(r[start-1]) <= w-1 {
+		start--
+		cells += bus.CellWidth(r[start])
+	}
+	return "…" + string(r[start:])
 }
 
 // abbrevHome renders a path under the user's home as ~, the form the

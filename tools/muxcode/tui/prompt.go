@@ -209,7 +209,7 @@ func RenderPromptFrame(st PromptSurfaceState, width, height int) string {
 func renderInputLines(mode, destination, input string, cursor int, suggest string, width int) []string {
 	prefixPlain := fmt.Sprintf("  [%s: %s] ", mode, destination)
 	prefix := fmt.Sprintf("  %s[%s: %s]%s ", Purple+Bold, mode, destination, RST)
-	avail := width - len([]rune(prefixPlain))
+	avail := width - VisibleWidth(prefixPlain)
 	if avail < 8 {
 		// Degenerate pane: one truncated line beats zero usable columns.
 		return []string{fitWidth(prefix+FG+renderInputCursor(input, cursor)+RST, width)}
@@ -224,7 +224,11 @@ func renderInputLines(mode, destination, input string, cursor int, suggest strin
 	col := 0
 	flush := func() { rows = append(rows, row.String()); row.Reset(); col = 0 }
 	for i := 0; i <= len(in); i++ {
-		if col == avail {
+		w := 1
+		if i < len(in) {
+			w = bus.CellWidth(in[i])
+		}
+		if col > 0 && col+w > avail {
 			flush()
 		}
 		switch {
@@ -234,10 +238,10 @@ func renderInputLines(mode, destination, input string, cursor int, suggest strin
 			}
 		case i == cursor:
 			row.WriteString(Reverse + string(in[i]) + NoReverse)
-			col++
+			col += w
 		default:
 			row.WriteRune(in[i])
-			col++
+			col += w
 		}
 	}
 	flush()
@@ -245,7 +249,7 @@ func renderInputLines(mode, destination, input string, cursor int, suggest strin
 		rows[len(rows)-1] += Comment + suggest + RST + FG
 	}
 
-	indent := strings.Repeat(" ", len([]rune(prefixPlain)))
+	indent := strings.Repeat(" ", VisibleWidth(prefixPlain))
 	lines := make([]string, 0, len(rows))
 	for i, r := range rows {
 		if i == 0 {
@@ -448,8 +452,9 @@ func renderPromptStacked(b *strings.Builder, st PromptSurfaceState, width, budge
 	}
 }
 
-// wrapPlain wraps plain (uncolored) text into lines of at most w runes,
-// preferring space breaks in the back half of the line.
+// wrapPlain wraps plain (uncolored) text into lines of at most w terminal
+// cells, preferring space breaks in the back half of the line. A wide
+// character is never split across lines (MUX-151).
 func wrapPlain(s string, w int) []string {
 	if w < 1 {
 		return []string{s}
@@ -457,9 +462,13 @@ func wrapPlain(s string, w int) []string {
 	var out []string
 	for _, para := range strings.Split(s, "\n") {
 		r := []rune(para)
-		for len(r) > w {
-			cut := w
-			for i := w; i > w/2; i-- {
+		for {
+			fit := cellFit(r, w)
+			if fit == len(r) {
+				break
+			}
+			cut := fit
+			for i := fit; i > fit/2; i-- {
 				if r[i-1] == ' ' {
 					cut = i
 					break
@@ -473,14 +482,23 @@ func wrapPlain(s string, w int) []string {
 	return out
 }
 
-// padVisible pads (or ANSI-truncates) a string to exactly w visible
-// columns, so split cells align regardless of color codes.
-func padVisible(s string, w int) string {
-	vis := VisibleWidth(s)
-	if vis > w {
-		return TruncateAnsi(s, w)
+// cellFit is how many leading runes of r fit in w cells — at least one, so a
+// character wider than the line still makes progress; len(r) when all fit.
+func cellFit(r []rune, w int) int {
+	cells := 0
+	for i, c := range r {
+		if cells += bus.CellWidth(c); cells > w {
+			return max(i, 1)
+		}
 	}
-	return s + strings.Repeat(" ", w-vis)
+	return len(r)
+}
+
+// padVisible pads (or ANSI-truncates) a string to exactly w terminal cells,
+// so split cells align regardless of color codes or wide characters — Pad,
+// which also fills the cell a wide character's cut leaves (MUX-151 review).
+func padVisible(s string, w int) string {
+	return Pad(s, w)
 }
 
 // renderInputCursor places the cursor inside the input text: at the end
@@ -520,7 +538,7 @@ func PromptSuggest(input string, templates []string) string {
 // footer unchanged when the width can't fit the badge — the keys win.
 func PromptFooterStatus(footer, backend, model string, width int) string {
 	status := backend + " · " + model
-	pad := width - VisibleWidth(footer) - len([]rune(status)) - 2
+	pad := width - VisibleWidth(footer) - VisibleWidth(status) - 2
 	if pad <= 0 {
 		return footer
 	}

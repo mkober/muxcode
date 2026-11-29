@@ -111,6 +111,42 @@ func TestFitPathKeepsTail(t *testing.T) {
 	}
 }
 
+// cjkTestCells is the cell width of a fixture holding only ASCII and CJK
+// Unified Ideographs (two cells each) — an oracle for these fixtures alone,
+// independent of the width code under test.
+func cjkTestCells(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+// MUX-151 (the Phase 1 characterization, inverted): fitPath fits a CJK path
+// in cells — it cut on runes and a path fitted to 20 came back 34 cells wide.
+// It keeps the tail and never splits a wide character, so an odd budget fits
+// one cell short. Control: the ASCII fit is byte-identical to the rune fit it
+// replaced.
+func TestFitPath_FitsCells(t *testing.T) {
+	path := "/项目/组织/我的项目/源代码/工具/命令行"
+	for _, w := range []int{20, 21} {
+		got := fitPath(path, w)
+		if cells := cjkTestCells(got); cells > w || cells < w-1 {
+			t.Errorf("fitPath(CJK, %d) = %q is %d cells, want %d or %d", w, got, cells, w-1, w)
+		}
+		if !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "命令行") {
+			t.Errorf("fitPath(CJK, %d) = %q, want the elision mark and the tail", w, got)
+		}
+	}
+	if got, want := fitPath("/Users/someone/Repos/org/my-project", 20), "…"+"/Users/someone/Repos/org/my-project"[35-19:]; got != want {
+		t.Errorf("control: ASCII fit = %q, want the rune fit %q", got, want)
+	}
+}
+
 func TestAbbrevHome(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
