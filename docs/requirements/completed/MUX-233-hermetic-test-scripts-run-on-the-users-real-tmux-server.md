@@ -416,7 +416,7 @@ or holds its baseline. The seven:
 |--------|--------|----------|
 | `codex-idle-delivery`, `plan-verify-verdict`, `status-line-task-close` | 29 / 7, 32 / 4, 14 / 5 | The baselines — [MUX-234](./MUX-234-three-integration-scripts-fail-under-the-consumer-guard.md) |
 | `prompt-mode` | 17 / 7 | The baseline — parked MUX-122 |
-| `graph-tui` | 44 / 2 | Parked [MUX-210](../backlog/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md) |
+| `graph-tui` | 44 / 2 | Parked [MUX-210](./MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md) |
 | `fix-loop-cap` | 26 / 5 | **New to this record, not among the twenty-two.** Passed on 2026-11-13. Identical on a clean export of `HEAD` (`eaf0e69`) — on `main` already, not from this change. Added to MUX-234 |
 | `restart-definition` | 28 / 2 | The same: new to this record, identical on clean `HEAD`. Added to MUX-234 |
 

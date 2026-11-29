@@ -26,7 +26,9 @@
 # (D) negative control — ASCII run-list and DAG frames, the ASCII launcher
 # banner and the ASCII launch confirm frame are byte-identical between this
 # build and BASELINE (durations normalised; the banner and confirm frame by
-# the same scratch drivers run in a copy of BASELINE); (E) the defect
+# the same scratch drivers run in a copy of BASELINE) — for the run list and
+# DAG, on every line that fit the width at BASELINE; a line BASELINE drew wider
+# than the pane is MUX-210's header clamp to change, and must now fit; (E) the defect
 # control — REVERTED's CJK DAG differs from this build's and its DAG node
 # row, banner and popup overflow or under-size; (F) an emoji-bearing spec
 # title in the graph launch confirm frame (RenderSpecConfirmFrameH, the real
@@ -210,6 +212,37 @@ WA=$(popup_w "$WORK/mux" "$WORK/pa"); WB=$(popup_w "$WORK/mux" "$WORK/pb")
   && ok "C: the CJK project's popup is exactly 30 cells wider ($WA vs $WB) — sized to cells, not runes" \
   || fail "C: popup widths CJK '$WA' vs ASCII '$WB'"
 
+# same_or_clamped BASE TREE WIDTH — "OK <n>" when the frames have as many lines,
+# every BASE line that fit WIDTH is byte-identical in TREE, and each of the n
+# lines that changed was wider than WIDTH at BASE and now fits it (MUX-210
+# clamped the DAG header after this baseline); otherwise the first mismatch. An
+# over-width line left unchanged, the run list's column header, passes as it
+# always did. Cells by cells()'s own rule.
+same_or_clamped() {
+  python3 - "$@" <<'PY'
+import re, sys, unicodedata
+def zero(cp, ch):
+    return cp < 0x20 or 0x7F <= cp < 0xA0 or 0x200B <= cp <= 0x200F or 0xFE00 <= cp <= 0xFE0F \
+        or 0xE0100 <= cp <= 0xE01EF or (cp >= 0x300 and unicodedata.category(ch) in ("Mn", "Me"))
+def width(s):
+    s = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", s)
+    return sum(0 if zero(ord(c), c) else 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in s)
+base, tree = (open(p, encoding="utf-8").read().split("\n") for p in sys.argv[1:3])
+w, clamped = int(sys.argv[3]), 0
+if len(base) != len(tree):
+    sys.exit(print("%d lines vs %d at the baseline" % (len(tree), len(base))))
+for i, (b, t) in enumerate(zip(base, tree), 1):
+    if b == t:
+        continue
+    if width(b) <= w:
+        sys.exit(print("line %d fit at the baseline and changed: %r -> %r" % (i, b, t)))
+    clamped += 1
+    if width(t) > w:
+        sys.exit(print("line %d changed and is %d cells, over %d: %r" % (i, width(t), w, t)))
+print("OK %d" % clamped)
+PY
+}
+
 # ── D: negative control — ASCII frames unchanged since the baseline ─
 echo "-- D: negative control — ASCII frames byte-identical to the pre-change baseline $BASELINE_REV"
 if [ -x "$WORK/mux-base" ]; then
@@ -218,9 +251,10 @@ if [ -x "$WORK/mux-base" ]; then
       args=(--width "$w"); [ "$view" = dag ] && args=("$RUN_A" --width "$w")
       render "$WORK/mux" w151-a "$WORK/a-$view-$w.tree" "${args[@]}"
       render "$WORK/mux-base" w151-a "$WORK/a-$view-$w.base" "${args[@]}"
-      [ -s "$WORK/a-$view-$w.tree" ] && cmp -s "$WORK/a-$view-$w.tree" "$WORK/a-$view-$w.base" \
-        && ok "D: ASCII $view frame at $w byte-identical to $BASELINE_REV ($(wc -l <"$WORK/a-$view-$w.tree" | tr -d ' ') lines)" \
-        || fail "D: ASCII $view at $w differs from $BASELINE_REV: $(diff "$WORK/a-$view-$w.base" "$WORK/a-$view-$w.tree" | head -4 | tr '\n' ' ')"
+      verdict=$(same_or_clamped "$WORK/a-$view-$w.base" "$WORK/a-$view-$w.tree" "$w")
+      [ -s "$WORK/a-$view-$w.tree" ] && [ "${verdict%% *}" = OK ] \
+        && ok "D: ASCII $view frame at $w matches $BASELINE_REV byte for byte on every line that fit it ($(wc -l <"$WORK/a-$view-$w.tree" | tr -d ' ') lines, ${verdict#OK } over-width line(s) clamped since)" \
+        || fail "D: ASCII $view at $w differs from $BASELINE_REV: $verdict"
     done
   done
   WBB=$(popup_w "$WORK/mux-base" "$WORK/pb")

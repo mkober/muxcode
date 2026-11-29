@@ -124,7 +124,24 @@ A renderer receives width **and height** and must honor both. Content that canno
 
 **Why (MUX-031):** `RenderGraphFrame` accepted `height` and used it *nowhere* — the word appeared exactly once in the file, in the signature. Wide graphs fell back correctly; deep graphs rendered straight past the bottom of the pane. **All sixteen tests passed**, because every one of them passed `height=40`, a value no fixture could overflow. A green suite is not coverage when the parameter is never exercised.
 
-The fix: `gridW > width || gridH+skipLanes+headerLines > height` → flat list.
+The fix at the time: `gridW > width || gridH+skipLanes+headerLines > height` → flat list.
+
+**What each overflow does now** ([MUX-210](requirements/completed/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md), the user's decision of 2026-11-24). The line above is history: width overflow no longer gives the flat list.
+
+| The graph is | The renderer draws | Why |
+|--------------|--------------------|-----|
+| Wider than the pane | The layers **wrapped, in step order** (`renderWrappedLayers`) | The flat list sorts by urgency, which destroys the one thing a reader needs from a pipeline — the order the steps run in |
+| Too tall for the pane — the grid, or a wrap that does not fit | The **flat list**, failed nodes first, under the notice `(graph too tall — flat view)` | Nothing simpler than the wrap fits, and urgency is the right order for a list that may be cut |
+
+The notice names the cause it was taken for. It used to read `(graph wider than pane — flat view)`, a cause that no longer reaches it.
+
+**Every line of the frame is clamped, the header included.** The clamp is not only for the body: the run header's run line — id, state, graph path, progress — overflowed a 60-cell pane at 89 cells while the nodes below it wrapped correctly. `clampRunLine` fits it, giving up the least identifying part first:
+
+1. The graph path, cut from the left so its file name survives.
+2. Then the run id, cut from the right so its timestamp survives.
+3. State and progress stay whole.
+
+The intent and launched-by lines are clamped with `fitWidth`. A line that fits is returned unchanged, byte for byte — so clamping changes no frame that was already within its pane.
 
 ### 3. Test the negative case, or the test proves nothing
 

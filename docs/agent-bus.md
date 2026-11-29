@@ -1977,7 +1977,7 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 | `cancel <run-id>` | Stop scheduling; in-flight node work completes or times out. An agent's cancel of a user-launched run is refused (exit 1) — unless the gate authority names that agent, in which case it prints `Cancel requested: …` and exits 0: the request is filed for the daemon, which cancels only if its sealed list agrees, so check `graph status` ([Architecture](architecture.md#graph-orchestration-control-plane)) |
 | `retry <run-id> --from <node>` | Re-execute from a node, keeping upstream results |
 | `approve <run-id> <node>` | Release a `wait_human` gate |
-| `ui [run-id] [--render-once] [--width N]` | Interactive run browser → layered DAG → node detail ([MUX-031](requirements/completed/MUX-031-graph-run-tui.md)) |
+| `ui [run-id] [--render-once] [--width N] [--height N]` | Interactive run browser → layered DAG → node detail ([MUX-031](requirements/completed/MUX-031-graph-run-tui.md)). `--height` is for `--render-once` of the run list or a run's DAG only — see the examples below |
 | `ui --templates` | Template launcher — pick, validate, and start a run |
 | `ui --gates [--render-once]` | Pending `wait_human` approval queue across all in-flight runs |
 
@@ -2125,8 +2125,18 @@ muxcode graph ui --prompt                 # the Prompt surface (MUX-109)
 
 # Scriptable single frames — no terminal required, stable width for diffing
 muxcode graph ui --render-once --width 100 <run-id>
+muxcode graph ui --render-once --width 60 --height 11 <run-id>   # a pane too short for the graph
 muxcode graph ui --gates --render-once
 ```
+
+`--render-once` takes `--height N` beside `--width N` ([MUX-210](requirements/completed/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md)), so a script can render a pane too short for a graph and see the flat fallback. Without it the terminal's own height is read.
+
+| `--height` given with | Result |
+|-----------------------|--------|
+| `--render-once`, the run list or a run's DAG | The frame is rendered at that height |
+| `--prompt` or `--gates` | Error: it applies to the run list and DAG frames only |
+| No `--render-once` | The same error |
+| Zero, a negative number or a non-number | Error: invalid `--height` |
 
 #### Node time limits
 

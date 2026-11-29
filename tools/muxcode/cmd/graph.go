@@ -127,7 +127,8 @@ Commands:
   cancel <run-id>                           Cancel a run (unstarted nodes are skipped)
   retry <run-id> --from <node>              Re-execute from a node, keeping upstream results
   approve <run-id> <node>                   Release a wait_human gate
-  ui [run-id] [--render-once] [--width N]   Interactive run browser / DAG view (MUX-031)
+  ui [run-id] [--render-once] [--width N] [--height N]
+                                            Interactive run browser / DAG view (MUX-031)
   ui --templates                            Open the template launcher
   ui --gates [--render-once]                Open the pending-gate approval queue
   ui --prompt [--render-once]               Open the Prompt surface (MUX-109)
@@ -315,10 +316,11 @@ func graphRetry(args []string) {
 
 // graphUI opens the interactive graph TUI (MUX-031), or prints a single
 // frame with --render-once — the scriptable seam for integration tests.
-// --width overrides the terminal width for deterministic frames in pipes.
+// --width and --height override the terminal size for deterministic frames in
+// pipes; --height applies to the run list and DAG frames only.
 func graphUI(args []string) {
 	var renderOnce, launcher, gateQueue, promptSurface bool
-	var width int
+	var width, height int
 	var runID string
 	for i := 0; i < len(args); i++ {
 		switch {
@@ -340,6 +342,16 @@ func graphUI(args []string) {
 				os.Exit(1)
 			}
 			i++
+		case args[i] == "--height":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --height requires a value")
+				os.Exit(1)
+			}
+			if _, err := fmt.Sscanf(args[i+1], "%d", &height); err != nil || height <= 0 {
+				fmt.Fprintf(os.Stderr, "Error: invalid --height %q\n", args[i+1])
+				os.Exit(1)
+			}
+			i++
 		case strings.HasPrefix(args[i], "-"):
 			fmt.Fprintf(os.Stderr, "Error: unknown flag %q for graph ui\n", args[i])
 			os.Exit(1)
@@ -354,6 +366,10 @@ func graphUI(args []string) {
 		fmt.Fprintln(os.Stderr, "Error: --templates has no --render-once form")
 		os.Exit(1)
 	}
+	if height > 0 && (!renderOnce || promptSurface || gateQueue) {
+		fmt.Fprintln(os.Stderr, "Error: --height applies to --render-once of the run list or a run's DAG only")
+		os.Exit(1)
+	}
 
 	session := bus.BusSession()
 	if renderOnce {
@@ -365,7 +381,7 @@ func graphUI(args []string) {
 		case gateQueue:
 			frame, err = tui.GateQueueRenderOnce(session, width)
 		default:
-			frame, err = tui.GraphRenderOnce(session, runID, width)
+			frame, err = tui.GraphRenderOnceH(session, runID, width, height)
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
