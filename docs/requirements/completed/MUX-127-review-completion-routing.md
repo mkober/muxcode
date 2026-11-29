@@ -328,7 +328,7 @@ Not checked at close: this spec's own reproductions were never run, and its scri
 `scripts/test-review-completion-routing.sh` was never written.
 
 Kept as a follow-up: `Validate()` rejects a graph whose review node has no failure route —
-[MUX-239](../backlog/MUX-239-validate-accepts-a-review-node-with-no-failure-route.md), whose first
+[MUX-239](./MUX-239-validate-accepts-a-review-node-with-no-failure-route.md), whose first
 phase surveys every builtin's review nodes.
 
 ## Status

@@ -255,7 +255,7 @@ func TestValidateResetsIterations(t *testing.T) {
 	}
 
 	chain := base()
-	chain.Nodes = append(chain.Nodes, Node{ID: "c", Type: NodeSend, Role: "review", Action: "review", Message: "go"})
+	chain.Nodes = append(chain.Nodes, Node{ID: "c", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "go"})
 	chain.Edges = append(chain.Edges, Edge{From: "b", To: "c"}, Edge{From: "c", To: "c", MaxIterations: 2, ResetsIterations: []string{"b->b"}})
 	chain.Edges[2].ResetsIterations = []string{"b->a"}
 	if v := chain.Validate(); !v.OK() {

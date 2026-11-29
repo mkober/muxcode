@@ -292,12 +292,14 @@ cat > "$WORK/fanout.json" <<'EOF'
    {"id": "w1", "type": "send", "role": "test", "action": "test", "message": "worker one"},
    {"id": "w2", "type": "send", "role": "review", "action": "review", "message": "worker two"},
    {"id": "j", "type": "join", "join": "all"},
-   {"id": "z", "type": "send", "role": "deploy", "action": "deploy", "message": "after join"}],
+   {"id": "z", "type": "send", "role": "deploy", "action": "deploy", "message": "after join"},
+   {"id": "w2-triage", "type": "wait_human", "message": "triage w2's findings"}],
  "edges": [
    {"from": "a", "to": "w1"},
    {"from": "a", "to": "w2"},
    {"from": "w1", "to": "j"},
    {"from": "w2", "to": "j"},
+   {"from": "w2", "to": "w2-triage", "outcome": "failure"},
    {"from": "j", "to": "z"}]}
 EOF
 RID2="$("$MUX" graph run --file "$WORK/fanout.json" 2>&1 | grep -o 'Started run [^ ]*' | awk '{print $3}')"

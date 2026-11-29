@@ -348,7 +348,28 @@ func (g *Graph) Validate() *GraphValidation {
 	g.validateGates(byID, v)
 	g.validateGateText(byID, v)
 	g.validateFreshness(v)
+	g.validateReviewRoutes(v)
 	return v
+}
+
+// validateReviewRoutes requires every review node — a send to the review role —
+// to have an edge taken on failure (MUX-239). A review returning findings is a
+// failed node, and a failed node that fires no edge fails its run "with no live
+// edge": run 1788195259 died that way on 2026-08-31 with two must-fix findings
+// in hand. Any failure edge is a route — to a fix node, a wait_human gate or a
+// terminal — since the rule asks for a route, not a repair.
+func (g *Graph) validateReviewRoutes(v *GraphValidation) {
+	routed := make(map[string]bool)
+	for _, e := range g.Edges {
+		if edgeOutcome(e) == OutcomeFailure {
+			routed[e.From] = true
+		}
+	}
+	for _, n := range g.Nodes {
+		if n.Type == NodeSend && n.Role == "review" && !routed[n.ID] {
+			v.errf("review node %q has no failure route: add an edge from %q with \"outcome\": \"failure\" (to a fix node, a wait_human gate or a terminal), or a review returning findings fails the run with no live edge", n.ID, n.ID)
+		}
+	}
 }
 
 // validateNode enforces per-type required fields and flags fields that

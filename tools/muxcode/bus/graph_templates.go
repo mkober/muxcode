@@ -20,11 +20,13 @@ var builtinGraphJSON = map[string]string{
   "nodes": [
     {"id": "build", "type": "send", "role": "build", "action": "build", "message": "Run ./build.sh and report results"},
     {"id": "test", "type": "send", "role": "test", "action": "test", "message": "Run the repository's full test suite as one standalone command, nothing chained: ./test.sh if it exists, else make test if the Makefile defines a test target, else the suite command the repo itself uses (pnpm test, pytest, go test ./...). Report results"},
-    {"id": "review", "type": "send", "role": "review", "action": "review", "message": "Review the latest changes on this branch"}
+    {"id": "review", "type": "send", "role": "review", "action": "review", "message": "Review the latest changes on this branch"},
+    {"id": "findings-gate", "type": "wait_human", "message": "The review returned findings, and this pipeline has no fix step — read them in the review node's output (muxcode graph status <run>), fix them by hand, then approve to close the run. Approving releases nothing further"}
   ],
   "edges": [
     {"from": "build", "to": "test"},
-    {"from": "test", "to": "review"}
+    {"from": "test", "to": "review"},
+    {"from": "review", "to": "findings-gate", "outcome": "failure"}
   ]
 }`,
 

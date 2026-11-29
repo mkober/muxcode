@@ -146,7 +146,7 @@ cat > "$WORK/gated.json" <<'EOF'
   "name": "gated-pane-test", "start": "pane-gate",
   "nodes": [
     {"id": "pane-gate", "type": "wait_human", "message": "pane switch test"},
-    {"id": "after", "type": "send", "role": "review", "action": "review", "message": "m"}
+    {"id": "after", "type": "send", "role": "analyze", "action": "analyze", "message": "m"}
   ],
   "edges": [{"from": "pane-gate", "to": "after"}]
 }

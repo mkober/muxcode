@@ -79,7 +79,7 @@ func routeClearsOutputsRun(t *testing.T, clears []string) string {
 		Nodes: []Node{
 			{ID: "a", Type: NodeSend, Role: "build", Action: "build", Message: "x"},
 			{ID: "b", Type: NodeSend, Role: "test", Action: "test", Message: "y"},
-			{ID: "z", Type: NodeSend, Role: "review", Action: "review", Message: "z"},
+			{ID: "z", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "z"},
 		},
 		Edges: []Edge{{From: "a", To: "b", ClearsOutputs: clears}, {From: "b", To: "z"}},
 	}

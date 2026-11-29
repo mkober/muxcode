@@ -1993,6 +1993,25 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 | `ui --templates` | Template launcher — pick, validate, and start a run |
 | `ui --gates [--render-once]` | Pending `wait_human` approval queue across all in-flight runs |
 
+**What `graph validate` rejects.** Beyond structure — an unknown node type or role, a missing field, an undefined or duplicate edge, an unreachable node — `Validate()` (`bus/graph.go`) refuses these shapes. `graph run`, `graph run --file` and `graph create` call the same check, so a graph it rejects never becomes a run or a saved template.
+
+| Shape | Why it is refused |
+|-------|-------------------|
+| A cycle with no `max_iterations` on a loop edge | The loop would never end |
+| A commit-role or tracker-write node with no `wait_human` gate upstream | A mutation nobody approved — see [Architecture](architecture.md#graph-orchestration-control-plane), "Authority gates" |
+| A builtin-named or `requires_spec` template that reaches implementation work without the freshness check | The work would be built on a stale base (MUX-166) |
+| **A review node with no failure route** ([MUX-239](requirements/completed/MUX-239-validate-accepts-a-review-node-with-no-failure-route.md)) — a `send` node whose role is `review`, with no outgoing edge whose outcome is `failure` | A review that returns findings is a failed node, and a failed node that fires no edge fails its run with `failed with no live edge`. On 2026-08-31 a run died that way holding two must-fix findings |
+
+The review rule asks for a route, not a repair: a `failure` edge to a fix node, to a `wait_human` gate or to a terminal node all pass. An edge with a custom outcome string is not a failure route. A graph with no review node is unaffected.
+
+**This applies to project and user templates too, and is a breaking change for some.** A template of your own that holds a review node with no `failure` edge validated before this rule and does not now; `graph run` refuses it with the node named:
+
+```
+review node "<id>" has no failure route: add an edge from "<id>" with "outcome": "failure" (to a fix node, a wait_human gate or a terminal), or a review returning findings fails the run with no live edge
+```
+
+The builtin `30-build-test-review` was the one builtin without such an edge. It now ends a failed review at a `wait_human` gate, `findings-gate`: the run waits on Pending Gates with the findings in the review node's output, in place of failing. Approving that gate releases nothing further and closes the run.
+
 **`50-spec-to-pr` head.** The run starts at `branch-check` (`{"spec_branch": true}`): on the spec's
 `<id>-<slug>` branch it goes on to the freshness check (`refresh`, below) and then `implement`; off it — `main`, the previous spec's branch, no
 active spec, detached HEAD — it parks at `branch-gate` (`wait_human`, the gate every commit-role node

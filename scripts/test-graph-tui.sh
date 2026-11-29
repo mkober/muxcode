@@ -84,7 +84,7 @@ cat > "$WORK/fanout.json" <<'EOF'
   "nodes": [
     {"id": "start", "type": "send", "role": "build", "action": "build", "message": "m"},
     {"id": "worker-a", "type": "send", "role": "test", "action": "test", "message": "m"},
-    {"id": "worker-b", "type": "send", "role": "review", "action": "review", "message": "m"},
+    {"id": "worker-b", "type": "send", "role": "analyze", "action": "analyze", "message": "m"},
     {"id": "barrier", "type": "join", "join": "all"}
   ],
   "edges": [
@@ -100,7 +100,7 @@ cat > "$WORK/gated.json" <<'EOF'
 {
   "name": "gated-fixture", "start": "review",
   "nodes": [
-    {"id": "review", "type": "send", "role": "review", "action": "review", "message": "m"},
+    {"id": "review", "type": "send", "role": "analyze", "action": "analyze", "message": "m"},
     {"id": "ship-gate", "type": "wait_human", "message": "ship it?"},
     {"id": "ship", "type": "send", "role": "commit", "action": "commit", "message": "m"}
   ],
@@ -117,7 +117,7 @@ cat > "$WORK/benign.json" <<'EOF'
   "nodes": [
     {"id": "start", "type": "send", "role": "test", "action": "test", "message": "m"},
     {"id": "verify-gate", "type": "wait_human", "message": "verify?"},
-    {"id": "after", "type": "send", "role": "review", "action": "review", "message": "m"}
+    {"id": "after", "type": "send", "role": "analyze", "action": "analyze", "message": "m"}
   ],
   "edges": [
     {"from": "start", "to": "verify-gate"},
@@ -133,8 +133,8 @@ cat > "$WORK/wide.json" <<'EOF'
     {"id": "stage-alpha-preflight", "type": "send", "role": "build", "action": "build", "message": "m"},
     {"id": "stage-bravo-compile", "type": "send", "role": "build", "action": "build", "message": "m"},
     {"id": "stage-charlie-verify", "type": "send", "role": "test", "action": "test", "message": "m"},
-    {"id": "stage-delta-inspect", "type": "send", "role": "review", "action": "review", "message": "m"},
-    {"id": "stage-echo-publish", "type": "send", "role": "review", "action": "review", "message": "m"}
+    {"id": "stage-delta-inspect", "type": "send", "role": "analyze", "action": "analyze", "message": "m"},
+    {"id": "stage-echo-publish", "type": "send", "role": "analyze", "action": "analyze", "message": "m"}
   ],
   "edges": [
     {"from": "stage-alpha-preflight", "to": "stage-bravo-compile"},
@@ -156,7 +156,7 @@ cat > "$WORK/linear.json" <<'EOF'
   "nodes": [
     {"id": "build", "type": "send", "role": "build", "action": "build", "message": "m"},
     {"id": "test", "type": "send", "role": "test", "action": "test", "message": "m"},
-    {"id": "review", "type": "send", "role": "review", "action": "review", "message": "m"}
+    {"id": "review", "type": "send", "role": "analyze", "action": "analyze", "message": "m"}
   ],
   "edges": [
     {"from": "build", "to": "test"},

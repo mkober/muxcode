@@ -205,8 +205,10 @@ func TestGraphNeedsRole_LoopReentryAndParkedGate(t *testing.T) {
 			{ID: "test", Type: NodeSend, Role: "test", Action: "test", Message: "run"},
 			{ID: "gate", Type: NodeWaitHuman, Message: "approve"},
 			{ID: "review", Type: NodeSend, Role: "review", Action: "review", Message: "review"},
+			{ID: "triage", Type: NodeWaitHuman, Message: "triage the findings"},
 		},
-		Edges: []Edge{{From: "build", To: "check"}, {From: "check", To: "test"}, {From: "test", To: "gate"}, {From: "gate", To: "review"}},
+		Edges: []Edge{{From: "build", To: "check"}, {From: "check", To: "test"}, {From: "test", To: "gate"}, {From: "gate", To: "review"},
+			{From: "review", To: "triage", Outcome: OutcomeFailure}},
 	})
 	for _, id := range []string{"check", "test"} {
 		finish(t, run.ID, id, GraphNodeDone, OutcomeSuccess)

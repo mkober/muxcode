@@ -184,7 +184,7 @@ func joinGraph(policy string, quorum int) *Graph {
 			{ID: "b1", Type: NodeSpawn, Role: "edit", Message: "go"},
 			{ID: "b2", Type: NodeSpawn, Role: "edit", Message: "go"},
 			{ID: "j", Type: NodeJoin, Join: policy, Quorum: quorum},
-			{ID: "c", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			{ID: "c", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "go"},
 		},
 		Edges: []Edge{
 			{From: "a", To: "b1"},
@@ -1224,5 +1224,48 @@ func TestWriteGraphDefinitionUngatedCommitRejected(t *testing.T) {
 	}
 	if _, _, err := WriteGraphDefinition(gated, GraphScopeProject); err != nil {
 		t.Fatalf("gated commit graph must write: %v", err)
+	}
+}
+
+// TestValidateReviewNeedsFailureRoute pins MUX-239: a send node to review with
+// no edge taken on failure is rejected, naming the node and what is missing,
+// because a review returning findings would fail the run with no live edge.
+// Any failure route passes — to a fix node, a wait_human gate or a terminal —
+// and a graph with no review node is untouched: the negative controls, so a
+// rule rejecting every review graph cannot pass.
+func TestValidateReviewNeedsFailureRoute(t *testing.T) {
+	review := func(extra []Node, edges ...Edge) *Graph {
+		g := &Graph{Name: "t", Start: "build",
+			Nodes: append([]Node{
+				{ID: "build", Type: NodeSend, Role: "build", Action: "build", Message: "go"},
+				{ID: "review", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			}, extra...),
+			Edges: append([]Edge{{From: "build", To: "review"}}, edges...),
+		}
+		return g
+	}
+
+	v := review(nil).Validate()
+	assertErrorContains(t, v, `review node "review" has no failure route`)
+	assertErrorContains(t, v, `"outcome": "failure"`)
+
+	success := review([]Node{{ID: "ship", Type: NodeSend, Role: "build", Action: "build", Message: "go"}},
+		Edge{From: "review", To: "ship"})
+	assertErrorContains(t, success.Validate(), `review node "review" has no failure route`)
+
+	for name, g := range map[string]*Graph{
+		"failure to a fix node": review([]Node{{ID: "fix", Type: NodeSpawn, Role: "edit", Message: "fix it"}},
+			Edge{From: "review", To: "fix", Outcome: OutcomeFailure}),
+		"failure to a wait_human gate": review([]Node{{ID: "gate", Type: NodeWaitHuman, Message: "triage the findings"}},
+			Edge{From: "review", To: "gate", Outcome: OutcomeFailure}),
+		"failure to a terminal": review([]Node{{ID: "report", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "report"}},
+			Edge{From: "review", To: "report", Outcome: OutcomeFailure}),
+	} {
+		if v := g.Validate(); !v.OK() {
+			t.Errorf("%s must validate: %v", name, v.Errors)
+		}
+	}
+	if v := linearGraph().Validate(); !v.OK() {
+		t.Errorf("a graph with no review node is untouched by the rule: %v", v.Errors)
 	}
 }

@@ -348,6 +348,7 @@ cat > "$WORK/multiphase.json" <<'EOF'
    {"from": "test", "to": "fix", "outcome": "failure"},
    {"from": "fix", "to": "build", "max_iterations": 3},
    {"from": "review", "to": "update-spec"},
+   {"from": "review", "to": "fix", "outcome": "failure"},
    {"from": "update-spec", "to": "phase-check"},
    {"from": "phase-check", "to": "phase-gate"},
    {"from": "phase-check", "to": "stuck-gate", "outcome": "failure"},
@@ -369,7 +370,7 @@ EOF
   && ok "real 50-spec-to-pr builtin validates" \
   || bad "50-spec-to-pr builtin failed validation"
 
-sed 's/"guard": "phase-progress", //; s/{"id": "phase-gate", "type": "wait_human".*/{"id": "phase-gate", "type": "send", "role": "review", "action": "review", "message": "not a gate"},/' \
+sed 's/"guard": "phase-progress", //; s/{"id": "phase-gate", "type": "wait_human".*/{"id": "phase-gate", "type": "send", "role": "analyze", "action": "analyze", "message": "not a gate"},/' \
   "$WORK/multiphase.json" > "$WORK/ungated.json"
 if "$MUX" graph validate "$WORK/ungated.json" >/dev/null 2>&1; then
   bad "NEGATIVE CONTROL: ungated commit accepted by validate"

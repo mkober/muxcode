@@ -83,7 +83,7 @@ PY
 norm() { perl -CSD -pe 's/(?<![\[;\d])\d+m\d+(\.\d+)?s/D/g; s/(?<![\[;\d])\d+(\.\d+)?(ns|µs|ms|s|m|h)\b/D/g'; }
 # render BIN SESSION OUT ARGS... — one --render-once frame, durations normalised.
 render() { local bin=$1 session=$2 out=$3; shift 3; BUS_SESSION="$session" "$bin" graph ui "$@" --render-once 2>/dev/null | norm >"$out"; }
-NODE_ROWS='build:build|review:review'
+NODE_ROWS='build:build|test:test'
 
 echo "=== MUX-151 display width integration test ==="
 (cd "$REPO/tools/muxcode" && go build -buildvcs=false -o "$WORK/mux" .) || { echo "SKIP: go build failed"; exit 2; }
@@ -103,13 +103,13 @@ fi
 cat >"$HOME/.config/muxcode/graphs/w151-ascii.json" <<'JSON'
 {"name": "w151-ascii", "description": "ASCII control", "start": "build-stage",
  "nodes": [{"id": "build-stage", "type": "send", "role": "build", "action": "build", "message": "x"},
-           {"id": "review-stage", "type": "send", "role": "review", "action": "review", "message": "x"}],
+           {"id": "review-stage", "type": "send", "role": "test", "action": "test", "message": "x"}],
  "edges": [{"from": "build-stage", "to": "review-stage"}]}
 JSON
 cat >"$HOME/.config/muxcode/graphs/w151-wide.json" <<'JSON'
 {"name": "w151-wide", "description": "wide labels", "start": "构建阶段🚀发布",
  "nodes": [{"id": "构建阶段🚀发布", "type": "send", "role": "build", "action": "build", "message": "x"},
-           {"id": "审查代码📝漢字仮名", "type": "send", "role": "review", "action": "review", "message": "x"}],
+           {"id": "审查代码📝漢字仮名", "type": "send", "role": "test", "action": "test", "message": "x"}],
  "edges": [{"from": "构建阶段🚀发布", "to": "审查代码📝漢字仮名"}]}
 JSON
 seed() { # SESSION TEMPLATE — init a bus and create one run of TEMPLATE; prints the run id
