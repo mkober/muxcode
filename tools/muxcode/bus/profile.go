@@ -1068,25 +1068,7 @@ func DefaultConfig() *MuxcodeConfig {
 					"Bash(git log *)", "Bash(git rev-parse *)",
 				},
 			},
-			// The muxcode command surface plus read-only context — widened from
-			// graph-only once the role moved to a capable gateway model
-			// (user-requested, 2026-08-27). Still no Write/Edit (graph writes go
-			// through the validated `graph create` path — raw file writes would
-			// bypass validate-before-write), no git/gh (commit's job), and no
-			// Atlassian writes (plan's authority); pinned by the profile test.
-			"prompt": {
-				CdPrefix: true,
-				Tools: []string{
-					"Bash(muxcode graph *)", "Bash(muxcode approve *)",
-					"Bash(muxcode send *)", "Bash(muxcode inbox*)",
-					"Bash(muxcode status*)", "Bash(muxcode tasks*)",
-					"Bash(muxcode spec *)", "Bash(muxcode workflow*)",
-					"Bash(muxcode history *)", "Bash(muxcode memory *)",
-					"Bash(muxcode diagnose *)", "Bash(muxcode lifecycle *)",
-					"Bash(muxcode atlassian jira read *)", "Bash(muxcode atlassian jira search *)",
-					"Read(.muxcode/graphs/*)", "Read(docs/*)",
-				},
-			},
+			"prompt": {CdPrefix: true, Tools: promptProfileTools()}, // see promptProfileTools
 		},
 		EventChains: map[string]EventChain{
 			"deploy": {
@@ -1231,4 +1213,39 @@ func ValidateConfig(cfg *MuxcodeConfig) []string {
 		}
 	}
 	return warnings
+}
+
+// promptProfileTools is the prompt role's tool list: the muxcode command
+// surface plus read-only context — widened from graph-only once the role moved
+// to a capable gateway model (user-requested, 2026-08-27). Still no Write/Edit
+// (graph writes go through the validated `graph create` path — raw file writes
+// would bypass validate-before-write), no git/gh (commit's job), and no
+// Atlassian writes (plan's authority). The role sits behind a free-text input,
+// so this list is a security boundary, pinned by TestPromptProfilePin
+// (main_test.go) against the real subcommand table and router.
+//
+// Each subcommand is admitted as a pair, bare and with arguments ("X" and
+// "X *"), never as an "X*" prefix: an unknown first arg routes to the launcher
+// as a project path, so "status*" admitted `muxcode statusboard` — a session
+// launch wherever such a directory exists (MUX-173). `muxcode help` is the
+// discovery affordance. Bare `muxcode` is not admitted: it opens the project
+// picker (an fzf popup on the user's tmux client) and launches what is picked.
+func promptProfileTools() []string {
+	return []string{
+		"Bash(muxcode help)", "Bash(muxcode help *)",
+		"Bash(muxcode graph)", "Bash(muxcode graph *)",
+		"Bash(muxcode approve)", "Bash(muxcode approve *)",
+		"Bash(muxcode send)", "Bash(muxcode send *)",
+		"Bash(muxcode inbox)", "Bash(muxcode inbox *)",
+		"Bash(muxcode status)", "Bash(muxcode status *)",
+		"Bash(muxcode tasks)", "Bash(muxcode tasks *)",
+		"Bash(muxcode spec)", "Bash(muxcode spec *)",
+		"Bash(muxcode workflow)", "Bash(muxcode workflow *)",
+		"Bash(muxcode history)", "Bash(muxcode history *)",
+		"Bash(muxcode memory)", "Bash(muxcode memory *)",
+		"Bash(muxcode diagnose)", "Bash(muxcode diagnose *)",
+		"Bash(muxcode lifecycle)", "Bash(muxcode lifecycle *)",
+		"Bash(muxcode atlassian jira read *)", "Bash(muxcode atlassian jira search *)",
+		"Read(.muxcode/graphs/*)", "Read(docs/*)",
+	}
 }

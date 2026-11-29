@@ -620,6 +620,16 @@ CLI: `muxcode tools <role>` — resolves includes, applies CdPrefix, outputs one
 
 **Allowlist gap (local-LLM executors)**: where muxcode enforces these patterns itself (`isBashAllowed` in `bus/tools.go` and `harness/tools.go`), the whole line is glob-matched and `*` spans `;`, `|` and `&&`, so `Bash(gh issue list*)` also admits `gh issue list; gh pr merge 1`. This is a pre-existing gap, tracked with the guard's [known gaps](hooks.md#hook-guard-edit-guard) as [MUX-197](requirements/backlog/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md).
 
+**The `prompt` profile's discovery affordance** ([MUX-173](requirements/completed/MUX-173-prompt-profile-no-discovery-affordance.md)): the prompt role sits behind a free-text input, so its list — `promptProfileTools()` in `bus/profile.go` — is a security boundary, pinned by `TestPromptProfilePin` (`tools/muxcode/main_test.go`).
+
+| Rule | What it means | Why |
+|------|---------------|-----|
+| `muxcode help` is admitted | `Bash(muxcode help)` and `Bash(muxcode help *)` | A local model with no memorised CLI surface opens by orienting itself. With no allowed discovery command each attempt is denied (`command not allowed by tool profile`) and spends a tool-loop iteration before any work starts — two such denials on 2026-09-10 |
+| Bare `muxcode` is not admitted | No `Bash(muxcode)` pattern | With no argument `muxcode` is the launcher, not a usage printer: it opens the project picker — an fzf popup on the user's tmux client — and launches the session picked |
+| Subcommands are admitted as pairs | `Bash(muxcode X)` and `Bash(muxcode X *)`, never `Bash(muxcode X*)` | An unknown first argument also reaches the launcher, as a project path. The prefix form `status*` admitted `muxcode statusboard`, a session launch wherever such a directory exists |
+
+The pin tries every known subcommand bare, with an argument and behind `cd … &&`, requires each admitted name to route to its handler rather than the launcher, and carries negative controls: a `commit*` grant, the old `status*` form and a matcher admitting nothing must each be caught. The allowlist gap above applies here unchanged — `muxcode status && <anything>` still passes the pattern.
+
 ## Hot reload
 
 Change the CLI provider and model for any agent at runtime without restarting the session. Preserves inbox, memory, workflow state, and bus identity.
