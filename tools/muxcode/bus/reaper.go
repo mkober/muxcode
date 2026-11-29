@@ -748,11 +748,13 @@ func scanBusDirs() map[string]string {
 }
 
 // tmuxView is what the caller's tmux server says: its socket, and its
-// sessions by name and by session id.
+// sessions by name and by session id; idNames maps an id to the name it is
+// listed under now, which is how a renamed session's new name is found.
 type tmuxView struct {
-	socket string
-	names  map[string]bool
-	ids    map[string]bool
+	socket  string
+	names   map[string]bool
+	ids     map[string]bool
+	idNames map[string]string
 }
 
 const (
@@ -823,7 +825,7 @@ var reaperTmuxView = func() (tmuxView, error) {
 		}
 		return tmuxView{}, fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
-	view := tmuxView{names: map[string]bool{}, ids: map[string]bool{}}
+	view := tmuxView{names: map[string]bool{}, ids: map[string]bool{}, idNames: map[string]string{}}
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Split(line, "\t")
 		if len(f) != 3 {
@@ -832,6 +834,7 @@ var reaperTmuxView = func() (tmuxView, error) {
 		view.socket = f[0]
 		view.names[f[1]] = true
 		view.ids[f[2]] = true
+		view.idNames[f[2]] = f[1]
 	}
 	if view.socket == "" {
 		return tmuxView{}, errors.New("tmux listed no socket path")

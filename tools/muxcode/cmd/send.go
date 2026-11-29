@@ -250,6 +250,7 @@ func Send(args []string) {
 	}
 
 	fmt.Printf("Sent %s:%s to %s\n", msgType, action, to)
+	warnRenamedSession(session, to)
 
 	// --track: create a task for tracking but return immediately without blocking.
 	// The daemon's checkTrackedTasks() auto-completes the task when the response
@@ -833,4 +834,18 @@ func validatePayload(payload string) []string {
 		warnings = append(warnings, fmt.Sprintf("payload is %d chars (>500) — consider using shorter messages", len(payload)))
 	}
 	return warnings
+}
+
+// warnRenamedSession tells the sender, on stderr, that the message it just
+// queued will not reach to's pane: the session was renamed, and wake-ups and
+// deliver address panes by the old name (MUX-231). The send itself stands —
+// the message is in the inbox, and an agent's own inbox listener still reads
+// it — so the exit status is unchanged.
+func warnRenamedSession(session, to string) {
+	live := bus.CheckSession(session)
+	if live.RenamedTo == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Note: tmux session %s is renamed to %s — the message is queued for %s, but its pane is not woken and deliver cannot reach it until the session is renamed back: %s\n",
+		session, live.RenamedTo, to, bus.RenameRemedy(session, live.RenamedTo))
 }

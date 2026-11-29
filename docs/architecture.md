@@ -1987,6 +1987,39 @@ A leftover integration-test tmux server, `tmux -L escabs-<pid>`, is not session-
 
 **A launch can be refused.** `PrepareSessionLaunch` replaced `killStaleProcesses`, which killed any `muxcode watch <name>` by name. After the sweep, if a daemon or monitor of the name being launched is still alive — one on another tmux server, one that recorded no socket, one whose monitor could not be killed — the launch stops with `ErrLaunchBlocked` and a `launch-blocked` row naming each survivor's pid and why. Under `MUXCODE_ORPHAN_REAP=0` nothing is reaped, so any surviving same-name daemon blocks the launch. A daemon started by a binary older than MUX-184 recorded no socket; `muxcode upgrade-daemons` restarts live daemons, which then record one.
 
+### What `tmux rename-session` does
+
+A session's name is its identity everywhere: `BUS_SESSION` in every pane, the bus directory `muxcode-bus-<name>`, every pane target `<name>:<role>`, the lifecycle log `<name>.log`. `tmux rename-session` changes the name tmux knows and none of those. Before [MUX-231](requirements/completed/MUX-231-rename-session-strands-a-live-session.md) every process that asked "is my session still there?" asked by name and read the renamed session as gone: the monitor exited within one check, every inbox listener exited silently at its next, and `upgrade-daemons` killed the daemon as an orphan — with nothing said.
+
+**One answer to "is this session there?"** — `bus.CheckSession` (`bus/session_liveness.go`), from a single `list-sessions` query:
+
+| Answer | Means |
+|--------|-------|
+| `Present` | tmux lists the exact name |
+| `RenamedTo` | The session id recorded in `<bus dir>/tmux.socket` is listed on that same server under another name |
+| `Gone` | Neither |
+
+A tmux that cannot be asked gives none of the three — positive absence only, so a tmux blip ends nothing. A `tmux.socket` with no session id (written before MUX-184) has only the name to go on, so a rename of that session still reads as gone until its daemon restarts and re-records.
+
+| Caller | Acts on |
+|--------|---------|
+| The daemon monitor and every `inbox --poll --loop` listener | Exit only on `Gone` |
+| `Notify`'s two wake-up guards | Proceed only on `Present` — they go on to address a pane by name |
+| `muxcode deliver` | Refuses a renamed session, naming the new name and the remedy; a gone one is still "not found" |
+| `upgrade-daemons`' orphan test | "Not gone" — a renamed session's daemon is cycled, never killed without relaunch |
+| `muxcode remote` status, the remote TUI, `DiscoverSessions` | Show "renamed to X" rather than dead; the JSON gains an optional `renamed_to` |
+
+**Names are asked exactly.** `TmuxHasSession` asks `has-session -t =<name>`. A bare name is also resolved by prefix: on tmux 3.8 a closed `mux` beside a live `muxcode` read as live. The launcher's attach-or-create and `remote capture` stay on `TmuxHasSession`, because they address the session by name, and are now exact.
+
+**Detection is the daemon's own poll** (`checkSessionRenamed`, every 10 s, not under `MUXCODE_ORPHAN_REAP`). The daemon is the one process that survived a rename already, and it reads its recorded session id each check; no tmux hook is installed.
+
+| Event | What the daemon does |
+|-------|----------------------|
+| The session is renamed | One `session-renamed` warning row naming both names and the remedy, and one `session-renamed` event to edit. Once per rename: the reported name is kept in `<bus dir>/session-renamed`, so a daemon restarted mid-rename repeats neither |
+| It is renamed back | A `session-renamed-back` row; the file is removed; every role's notified markers are cleared, so the idle wake re-delivers what queued while renamed |
+
+**What a rename still breaks — by decision.** The user chose to detect a rename and survive it, not to follow it or refuse it. So a renamed session is supervised but **not deliverable by pane** until it is renamed back: pane targets, `Notify` and `deliver` still address the old name. A send into it succeeds — the message is queued, and an agent's own inbox listener still reads it — with a note on stderr naming the rename and the remedy, `tmux rename-session -t =<new> <old>`.
+
 ### Disk-pressure cleanup
 
 Every 60 s the daemon (`checkDiskPressure`) asks `bus.TmpPressure` whether `/tmp` is under pressure —

@@ -13,7 +13,8 @@ type RemoteSession struct {
 	Name          string `json:"name"`
 	BusDir        string `json:"bus_dir"`
 	TmuxAlive     bool   `json:"tmux_alive"`
-	AgentCount    int    `json:"agent_count"` // number of inbox files found
+	RenamedTo     string `json:"renamed_to,omitempty"` // the name tmux lists it under after a rename (MUX-231)
+	AgentCount    int    `json:"agent_count"`          // number of inbox files found
 	LogSize       int64  `json:"log_size"`
 	ProjectDir    string `json:"project_dir"`    // from session meta, if available
 	DaemonVersion string `json:"daemon_version"` // recorded by the daemon at startup; "" when never stamped
@@ -52,8 +53,8 @@ func DiscoverSessions(currentSession string, excludeSelf bool) ([]RemoteSession,
 			BusDir: filepath.Join(tmpDir, name),
 		}
 
-		// Check tmux liveness
-		rs.TmuxAlive = TmuxHasSession(sessionName)
+		live := CheckSession(sessionName)
+		rs.TmuxAlive, rs.RenamedTo = !live.Gone, live.RenamedTo
 
 		// Count inbox files
 		inboxDir := filepath.Join(rs.BusDir, "inbox")
@@ -226,7 +227,9 @@ func RemoteOverview(session string) string {
 	var b strings.Builder
 
 	b.WriteString(fmt.Sprintf("\n  Session: %s\n", session))
-	if TmuxHasSession(session) {
+	if live := CheckSession(session); live.RenamedTo != "" {
+		b.WriteString(fmt.Sprintf("  Status:  alive, renamed to %s (%s)\n", live.RenamedTo, RenameRemedy(session, live.RenamedTo)))
+	} else if !live.Gone {
 		b.WriteString("  Status:  alive\n")
 	} else {
 		b.WriteString("  Status:  dead (bus data available)\n")

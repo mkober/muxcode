@@ -168,7 +168,7 @@ func inboxPoll(session, role, from string, raw bool, timeout int, loop bool) {
 				return
 			}
 			ticks++
-			if ticks%sessionCheckTicks == 0 && !bus.TmuxHasSession(session) {
+			if ticks%sessionCheckTicks == 0 && bus.CheckSession(session).Gone {
 				return
 			}
 

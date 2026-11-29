@@ -64,6 +64,7 @@ type Daemon struct {
 	harness               *os.Process // the prompt harness this run started, under childMu
 	tmuxSocketRecorded    bool
 	lastSessionGoneCheck  time.Time
+	lastRenameCheck       time.Time
 	unlockInstance        func() // releases the instance locks; set by trapShutdown
 	ollamaWarmingSince    int64
 
@@ -429,6 +430,7 @@ func (d *Daemon) Run() error {
 		d.checkPromptAgent()
 		d.checkTmuxSocket()
 		d.checkSessionGone()
+		d.checkSessionRenamed()
 		d.checkBranchTime()
 		time.Sleep(d.pollInterval)
 	}
@@ -4692,6 +4694,51 @@ func (d *Daemon) checkSessionGone() {
 		d.unlockInstance()
 	}
 	os.Exit(0)
+}
+
+// checkSessionRenamed reports a `tmux rename-session` of this daemon's own
+// session (MUX-231): its recorded session id listed under a new name. The
+// daemon is the one process that survives a rename, so detection is its poll
+// — no tmux hook to install. It needs no recording from this run: CheckSession
+// reads the session id preserved in tmux.socket, which a daemon started while
+// the session is renamed cannot re-record under the old name. A rename writes
+// one session-renamed row and sends edit one alert with the remedy, once per
+// rename — the reported name is kept on disk (ReadRenamedState), so a restart
+// mid-rename neither repeats the alert nor loses the rename back: pane targets,
+// Notify and deliver still address the old name, so the session is supervised
+// but not deliverable until renamed back. A rename back writes
+// session-renamed-back and clears every role's notified markers, so
+// checkIdleAgents re-wakes what queued meanwhile — it was marked notified
+// when the wake-up could not reach the pane.
+func (d *Daemon) checkSessionRenamed() {
+	if time.Since(d.lastRenameCheck) < sessionGoneCheckInterval {
+		return
+	}
+	d.lastRenameCheck = time.Now()
+	live := bus.CheckSession(d.session)
+	reported := bus.ReadRenamedState(d.session)
+	switch {
+	case live.RenamedTo != "" && live.RenamedTo != reported:
+		if err := bus.WriteRenamedState(d.session, live.RenamedTo); err != nil {
+			bus.LogLifecycle(d.session, "warn", "daemon", "session-renamed-state-failed", err.Error())
+		}
+		remedy := bus.RenameRemedy(d.session, live.RenamedTo)
+		bus.LogLifecycle(d.session, "warn", "daemon", "session-renamed",
+			fmt.Sprintf("%s → %s; wake-ups and deliver wait on: %s", d.session, live.RenamedTo, remedy))
+		alert := fmt.Sprintf("tmux session %s was renamed to %s. Its panes, bus directory and pane targets still carry %s, so agents are not woken and deliver cannot reach them until it is renamed back: %s",
+			d.session, live.RenamedTo, d.session, remedy)
+		_ = bus.SendNoCC(d.session, bus.NewMessage("daemon", "edit", "event", "session-renamed", alert, ""))
+	case live.Present && reported != "":
+		bus.LogLifecycle(d.session, "info", "daemon", "session-renamed-back",
+			fmt.Sprintf("%s → %s; re-waking queued messages", reported, d.session))
+		if err := bus.WriteRenamedState(d.session, ""); err != nil {
+			bus.LogLifecycle(d.session, "warn", "daemon", "session-renamed-state-failed", err.Error())
+		}
+		for _, role := range bus.KnownRoles {
+			bus.ClearNotifiedIDs(d.session, role)
+			bus.ClearNotifiedSize(d.session, role)
+		}
+	}
 }
 
 func (d *Daemon) checkTmuxSocket() {

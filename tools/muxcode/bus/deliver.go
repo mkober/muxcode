@@ -59,6 +59,9 @@ func ForceDeliverFor(session, role string, force bool, firstTaskID string) (Deli
 		return res, fmt.Errorf("unknown role %q", role)
 	}
 	if !TmuxHasSession(session) {
+		if to := CheckSession(session).RenamedTo; to != "" {
+			return res, fmt.Errorf("session %q is renamed to %q: its panes cannot be reached by name until it is renamed back (%s)", session, to, RenameRemedy(session, to))
+		}
 		return res, fmt.Errorf("session %q not found", session)
 	}
 

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"time"
 
@@ -112,8 +111,7 @@ func runDaemonMonitor(session string) {
 			continue
 		}
 
-		// Exit if tmux session no longer exists
-		if err := exec.Command("tmux", "has-session", "-t", session).Run(); err != nil {
+		if bus.CheckSession(session).Gone {
 			bus.LogLifecycle(session, "info", "monitor", "session-gone",
 				fmt.Sprintf("tmux session %s no longer exists", session))
 			return
