@@ -114,7 +114,7 @@ watch and analyze join `validationRoles`.
   examines its writes. With the sandbox criterion dropped, nothing does. The hook road is the
   default for an eligible codex.
 - **Command shape.** A shell write the guard's patterns do not recognise passes — the same limit
-  [MUX-197](../backlog/MUX-197-guard-and-allowlist-bypassable-by-command-shape.md) records for edit and plan,
+  [MUX-197](./MUX-197-guard-and-allowlist-bypassable-by-command-shape.md) records for edit and plan,
   where the user accepted it on 2026-11-24: the guard is a nudge against the habitual wrong command,
   not a boundary against an agent working around it. The file tools (`Write`, `Edit`, Codex
   `apply_patch`) carry a path and are refused outright.

@@ -97,7 +97,7 @@ func (e *Executor) executeBash(ctx context.Context, argsJSON json.RawMessage) st
 	}
 
 	if !IsToolAllowed("bash", args.Command, e.Patterns) {
-		return fmt.Sprintf("Error: command not allowed by tool profile: %s", args.Command)
+		return bashRefusal(args.Command)
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, e.bashTimeout())

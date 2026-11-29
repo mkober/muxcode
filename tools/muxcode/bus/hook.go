@@ -1909,31 +1909,40 @@ func checkAgainstRules(command string, rules []guardRule) *GuardDecision {
 
 // exceptApplies reports whether a rule's carve-out covers the command, judged
 // on the original text rather than the cd-stripped form the prefix match uses.
-//
-// Only a provably plain line qualifies, optionally behind a quote- and
-// metacharacter-free `cd <path> &&`: the carve-out's own words must start it,
-// and the rest may carry no chain, redirect, substitution or expansion
-// character and no whitespace but a space — quoted or not, since the guard
-// does not interpret shell. Anything else falls through to the rule, so a
-// carved-out verb can never carry another command past the block
+// Only a plain line (plainRest) whose remainder starts with the carve-out's own
+// words qualifies; anything else falls through to the rule, so a carved-out
+// verb can never carry another command past the block
 // (`gh issue list; gh pr merge 1`, `cd "$(gh pr merge 1)" && gh issue list`).
 func exceptApplies(original string, except []string) bool {
-	const unplain = ";|&`$<>\n\r\t\v\f"
 	if len(except) == 0 {
 		return false
 	}
+	rest, ok := plainRest(original)
+	return ok && hasPrefixIn(rest, except)
+}
+
+// plainRest reports whether a command line is plain and returns it with any
+// leading `cd <path> &&` removed. Plain means one statement, optionally behind
+// a quote- and metacharacter-free `cd <path> &&`, carrying no chain, redirect,
+// substitution or expansion character and no whitespace but a space — quoted
+// or not, since nothing here interprets shell. It is the one plain test both
+// the guard's carve-outs and the local-LLM allowlist (isBashAllowed) apply;
+// the harness module carries its own copy, held to the same table by
+// testdata/plain-commands.txt (MUX-197).
+func plainRest(original string) (string, bool) {
+	const unplain = ";|&`$<>\n\r\t\v\f"
 	rest := strings.TrimSpace(original)
 	if strings.HasPrefix(rest, "cd ") {
 		cd, after, ok := strings.Cut(rest, "&&")
 		if !ok || strings.ContainsAny(cd, unplain+`'"\()`) {
-			return false
+			return "", false
 		}
 		rest = strings.TrimSpace(after)
 	}
 	if strings.ContainsAny(rest, unplain) {
-		return false
+		return "", false
 	}
-	return hasPrefixIn(rest, except)
+	return rest, true
 }
 
 func hasPrefixIn(s string, prefixes []string) bool {

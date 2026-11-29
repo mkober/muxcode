@@ -192,8 +192,14 @@ func IsToolAllowed(toolName string, command string, patterns []string) bool {
 	}
 }
 
-// isBashAllowed checks if a bash command is permitted by Bash(...) patterns.
+// isBashAllowed checks if a bash command is permitted: it must be a plain
+// command (plainRest) that matches a Bash(...) pattern. The plain test comes
+// first because the glob's * spans `;`, `|`, `&&` and newlines, and this
+// allowlist is the harness's only gate (MUX-197, decision D2).
 func isBashAllowed(command string, patterns []string) bool {
+	if _, plain := plainRest(command); !plain {
+		return false
+	}
 	for _, p := range patterns {
 		if !strings.HasPrefix(p, "Bash(") || !strings.HasSuffix(p, ")") {
 			continue
@@ -239,4 +245,52 @@ func GlobMatch(pattern, text string) bool {
 	}
 
 	return prev[tLen]
+}
+
+// plainRest reports whether a command line is plain and returns it with any
+// leading `cd <path> &&` removed: one statement, optionally behind a quote- and
+// metacharacter-free `cd <path> &&`, carrying no chain, redirect, substitution
+// or expansion character and no whitespace but a space. A copy of bus's
+// plainRest (bus/hook.go) — the modules share no code — held to the same
+// table by tools/muxcode/bus/testdata/plain-commands.txt (MUX-197).
+func plainRest(original string) (string, bool) {
+	const unplain = ";|&`$<>\n\r\t\v\f"
+	rest := strings.TrimSpace(original)
+	if strings.HasPrefix(rest, "cd ") {
+		cd, after, ok := strings.Cut(rest, "&&")
+		if !ok || strings.ContainsAny(cd, unplain+`'"\()`) {
+			return "", false
+		}
+		rest = strings.TrimSpace(after)
+	}
+	if strings.ContainsAny(rest, unplain) {
+		return "", false
+	}
+	return rest, true
+}
+
+// bashRefusal is the tool result for a bash call the profile refuses. It keeps
+// the "not allowed by tool profile" text the trace classifies on, and a
+// non-plain line also says why and names the plain form, so a local model does
+// not retry the same shape. A trailing `2>&1` gets the exact rewrite: the
+// executor already returns stderr with stdout. A `graph create` refused for a
+// `$` gets the JSON unicode-escape spelling (backslash, `u`, `0024`), which
+// JSON decodes back to `$`. A copy of
+// bus's bashRefusal.
+func bashRefusal(command string) string {
+	msg := "Error: command not allowed by tool profile: " + command
+	if _, plain := plainRest(command); plain {
+		return msg
+	}
+	msg += " — not a plain command: one command per call, with no ; | & ` $ < > or newline (only a leading `cd <dir> &&` is allowed)."
+	trimmed := strings.TrimSpace(command)
+	if strings.HasPrefix(trimmed, "muxcode graph create") && strings.Contains(trimmed, "$") {
+		return msg + " In the --json, spell each `$` as `\\u0024` — JSON decodes it back, so `\\u0024{intent}` is stored as `${intent}`."
+	}
+	if stripped := strings.TrimSpace(strings.TrimSuffix(trimmed, "2>&1")); stripped != trimmed {
+		if _, plain := plainRest(stripped); plain {
+			return msg + " Run `" + stripped + "` instead — the result already includes stderr."
+		}
+	}
+	return msg + " Run each command as its own call, and write files with the write_file tool."
 }

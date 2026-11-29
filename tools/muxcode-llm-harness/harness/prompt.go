@@ -59,6 +59,7 @@ muxcode memory write "<section>" "<text>"
 - NEVER run ` + "`muxcode inbox`" + ` — messages are already delivered
 - NEVER send messages to yourself (` + role + `)
 - Keep tool calls focused — complete the task, then stop
+- Run ONE plain command per bash call — no ` + "`;`" + `, ` + "`|`" + `, ` + "`&&`" + `, ` + "`2>&1`" + ` or other redirects, and no ` + "`$`" + ` (only a leading ` + "`cd <dir> &&`" + ` is allowed); anything else is refused. The result already includes stderr
 - If a command fails, try a different approach (do not repeat the same command)
 - After executing commands, provide a short factual summary of what happened — do NOT narrate what you plan to do next`
 
@@ -133,10 +134,10 @@ git log --oneline -10
 
 When the task specifies a command, run exactly that command:
 ` + "```" + `bash
-./build.sh 2>&1
+./build.sh
 ` + "```" + `
 
-If no command is specified, run ` + "`./build.sh 2>&1`" + `. If that doesn't exist, try ` + "`make 2>&1`" + `.
+If no command is specified, run ` + "`./build.sh`" + `. If that doesn't exist, try ` + "`make`" + `.
 
 Respond with a short summary. Do NOT call ` + "`muxcode send`" + `.`
 
@@ -148,7 +149,7 @@ When the task specifies a command, run exactly that command:
 cd tools/muxcode-llm-harness && go test ./...
 ` + "```" + `
 
-If no command is specified, run ` + "`./test.sh 2>&1`" + `. If that doesn't exist, try ` + "`go test -v ./... 2>&1`" + `.
+If no command is specified, run ` + "`./test.sh`" + `. If that doesn't exist, try ` + "`go test -v ./...`" + `.
 
 Respond with a short summary of pass/fail counts. Do NOT call ` + "`muxcode send`" + `.
 NEVER fabricate test results — always run the actual commands.`
@@ -158,14 +159,14 @@ NEVER fabricate test results — always run the actual commands.`
 
 Follow these steps in order for every review request.
 
-**Step 1 — Get the diff**
+**Step 1 — Get the diff** (each line is its own bash call)
 ` + "```" + `bash
-git diff 2>&1
-git diff --cached 2>&1
+git diff
+git diff --cached
 ` + "```" + `
 If both diffs are empty, fall back to committed-but-unpushed changes:
 ` + "```" + `bash
-git diff main...HEAD 2>&1
+git diff main...HEAD
 ` + "```" + `
 If still empty, report "No changes to review" and stop.
 
@@ -176,15 +177,10 @@ Use the Read tool on files with significant changes to understand intent.
 Evaluate: correctness, security, performance, maintainability, tests.
 Categorize each finding as must-fix, should-fix, or nit.
 
-**Step 4 — Log detailed findings**
-Write categorized findings to a temp file, then log:
+**Step 4 — Log the findings**
+One plain call, every finding on one line inside the quotes, separated by periods (a ` + "`;`" + ` is refused even quoted):
 ` + "```" + `bash
-cat > /tmp/muxcode-review-findings.txt << 'FINDINGS'
-must-fix: file:line — description
-should-fix: file:line — description
-nit: file:line — description
-FINDINGS
-muxcode log review "X must-fix, Y should-fix, Z nits" --exit-code 0 --output-file /tmp/muxcode-review-findings.txt
+muxcode log review "X must-fix, Y should-fix, Z nits" --exit-code 0 --output "must-fix: file:line — description. should-fix: file:line — description. nit: file:line — description"
 ` + "```" + `
 Use ` + "`--exit-code 1`" + ` if there are any must-fix items.
 
@@ -200,7 +196,7 @@ Just write a concise one-line summary as your final text output:
 		return `### Deploy Examples
 When asked to diff:
 ` + "```" + `bash
-cdk diff 2>&1
+cdk diff
 ` + "```"
 
 	default:
