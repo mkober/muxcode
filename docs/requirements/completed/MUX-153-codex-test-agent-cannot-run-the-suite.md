@@ -159,7 +159,7 @@ test) and the two negative controls. Under `MUXCODE_CODEX_SANDBOX=workspace-writ
 behaviour is unverified.
 
 Kept as a follow-up: the guard against new socket binds —
-[MUX-238](../backlog/MUX-238-nothing-fails-when-a-test-binds-a-socket.md).
+[MUX-238](./MUX-238-nothing-fails-when-a-test-binds-a-socket.md).
 
 ## Status
 

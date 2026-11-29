@@ -61,7 +61,7 @@ to the group.
   could not run the suite; closed as overtaken once Codex ran unsandboxed.
 - [MUX-161](../completed/MUX-161-upgrade-daemons-ps-blocked-in-codex-sandbox.md) — `ps` refused in
   the Codex sandbox, fixed by discovering processes another way.
-- [MUX-238](./MUX-238-nothing-fails-when-a-test-binds-a-socket.md) — the same class from the other
+- [MUX-238](../completed/MUX-238-nothing-fails-when-a-test-binds-a-socket.md) — the same class from the other
   side: a suite property a sandbox depends on, with nothing enforcing it.
 
 ## Decisions
