@@ -354,7 +354,7 @@ theirs was touched:
 
 | Script | Failing checks | Where it belongs |
 |--------|----------------|------------------|
-| `test-graph-tui` | 44 / 2 — "narrow pane renders the flat fallback", "failed node lists before done node (failed=9 done=8)" | The two checks [MUX-210](../backlog/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md) is filed on; parked on the user's answer |
+| `test-graph-tui` | 44 / 2 — "narrow pane renders the flat fallback", "failed node lists before done node (failed=9 done=8)" | The two checks [MUX-210](./MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md) is filed on; parked on the user's answer |
 | `test-prompt-mode` | 4 — two render-once checks ("input line names its destination", "unreachable state renders with its reason") and two live-surface checks, after `respawn pane failed: fork failed: Device not configured` | The script [MUX-122](../backlog/MUX-122-prompt-agent-turn-attribution-and-fix.md)'s park note calls environment-dependent. Cause not looked at here; whether the two render-once failures are environment too is not established |
 
 Their logs are kept beside the rest (`test-graph-tui.log`, `test-prompt-mode.log`).

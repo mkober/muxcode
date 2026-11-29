@@ -132,17 +132,27 @@ func LoadRunListRows(session string, now time.Time) []RunListRow {
 // scriptable seam for integration tests. No run id renders the run list;
 // width <= 0 falls back to the terminal width.
 func GraphRenderOnce(session, runID string, width int) (string, error) {
+	return GraphRenderOnceH(session, runID, width, 0)
+}
+
+// GraphRenderOnceH is GraphRenderOnce with the pane height given, so a script
+// can render a pane too short for a graph (`graph ui --render-once --height`,
+// MUX-210); a height <= 0 reads the terminal's, as GraphRenderOnce does.
+func GraphRenderOnceH(session, runID string, width, height int) (string, error) {
 	if width <= 0 {
 		width = termWidth()
 	}
+	if height <= 0 {
+		height = termHeight()
+	}
 	if runID == "" {
-		return RenderRunListFrameH(LoadRunListRows(session, time.Now()), width, termHeight(), -1), nil
+		return RenderRunListFrameH(LoadRunListRows(session, time.Now()), width, height, -1), nil
 	}
 	snap, err := LoadGraphSnapshot(session, runID)
 	if err != nil {
 		return "", err
 	}
-	return RenderGraphFrame(snap, width, termHeight(), "", time.Now()), nil
+	return RenderGraphFrame(snap, width, height, "", time.Now()), nil
 }
 
 // LoadPendingGates scans every in-flight run for anything awaiting a person —

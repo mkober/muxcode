@@ -371,8 +371,9 @@ const (
 
 // RenderGraphFrame renders a run's layered DAG view: header, node grid
 // with box-drawing edges, and loop badges. Pure — every input including
-// the clock is a parameter. Graphs whose grid is wider than width fall
-// back to the flat list ordered by state.
+// the clock is a parameter. A grid wider than width wraps its layers in step
+// order; a graph too tall for height — grid or wrap — falls back to the flat
+// list ordered by state. Every line, header included, fits width.
 func RenderGraphFrame(snap GraphSnapshot, width, height int, selection string, now time.Time) string {
 	return RenderGraphFrameH(snap, width, height, selection, now, 0)
 }
@@ -859,18 +860,66 @@ func renderGraphHeader(snap GraphSnapshot, now time.Time, width int) string {
 		}
 	}
 
+	progress := fmt.Sprintf("%d/%d done  %s", done, total, elapsed.String())
+	id, template := clampRunLine(run.ID, run.Template, "["+run.State+"]", progress, width)
+
 	var b strings.Builder
 	b.WriteString(renderSurfaceTabs("Graph Runs", width))
-	fmt.Fprintf(&b, "  %s%s%s%s  %s[%s]%s  %s%s  %d/%d done  %s%s\n",
-		Purple, Bold, run.ID, RST,
+	b.WriteString(fitWidth(fmt.Sprintf("  %s%s%s%s  %s[%s]%s  %s%s  %s%s",
+		Purple, Bold, id, RST,
 		stateColor, run.State, RST,
-		Comment, run.Template, done, total, elapsed.String(), RST)
+		Comment, template, progress, RST), width) + "\n")
 	if run.Intent != "" {
-		fmt.Fprintf(&b, "  %s%s%s\n", Comment, run.Intent, RST)
+		b.WriteString(fitWidth(fmt.Sprintf("  %s%s%s", Comment, run.Intent, RST), width) + "\n")
 	}
-	fmt.Fprintf(&b, "  %slaunched by: %s%s\n", Comment, bus.DescribeRunCreator(run.CreatedBy), RST)
+	b.WriteString(fitWidth(fmt.Sprintf("  %slaunched by: %s%s", Comment, bus.DescribeRunCreator(run.CreatedBy), RST), width) + "\n")
 	b.WriteString("\n")
 	return b.String()
+}
+
+// clampRunLine fits the header's run line — `  <id>  <state>  <template>
+// <progress>` — to width cells (MUX-210). The graph path gives way first, cut
+// from the left so its file name survives; then the run id, cut from the right
+// so its timestamp survives. State and progress are kept whole; a pane too
+// narrow even for them is left to the caller's fitWidth. A line that fits is
+// returned unchanged, byte for byte.
+func clampRunLine(id, template, state, progress string, width int) (string, string) {
+	avail := width - VisibleWidth("  "+"  "+state+"  "+"  "+progress)
+	if VisibleWidth(id)+VisibleWidth(template) <= avail {
+		return id, template
+	}
+	if budget := avail - VisibleWidth(id); budget >= 2 {
+		return id, elideLeft(template, budget)
+	}
+	return elideRight(id, avail), ""
+}
+
+// elideLeft keeps the tail of a plain string within w cells behind a "…".
+func elideLeft(s string, w int) string {
+	if VisibleWidth(s) <= w {
+		return s
+	}
+	if w <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	start, cells := len(r), 0
+	for start > 0 && cells+bus.CellWidth(r[start-1]) <= w-1 {
+		start--
+		cells += bus.CellWidth(r[start])
+	}
+	return "…" + string(r[start:])
+}
+
+// elideRight keeps the head of a plain string within w cells before a "…".
+func elideRight(s string, w int) string {
+	if VisibleWidth(s) <= w {
+		return s
+	}
+	if w <= 0 {
+		return ""
+	}
+	return TruncateAnsi(s, w-1) + "…"
 }
 
 // ── Fallback flat list ─────────────────────────────────────
@@ -1947,8 +1996,13 @@ func RenderNodeDetailFrame(snap GraphSnapshot, nodeID string, width int) string 
 	return b.String()
 }
 
-// renderGraphFallback renders the flat node list used when the grid is
-// wider than the pane: one row per node, failed/waiting/held first.
+// renderGraphFallback renders the flat node list used when the graph is
+// taller than the pane: one row per node, failed/waiting/held first.
+//
+// Height is the only cause that reaches it — a grid wider than the pane is
+// wrapped (renderWrappedLayers), and falls back here only when the pane is too
+// short for the wrap — so the notice says "too tall", never "wider" (MUX-210),
+// and is short enough to fit a 30-cell pane whole.
 //
 // budget is the rows available below the header; <= 0 means unbudgeted. The
 // list is truncated from the bottom because it is sorted by what needs eyes,
@@ -1974,7 +2028,7 @@ func renderGraphFallback(snap GraphSnapshot, width, budget int, selection string
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "  %s(graph wider than pane — flat view)%s\n", Comment, RST)
+	b.WriteString(fitWidth("  "+Comment+"(graph too tall — flat view)"+RST, width) + "\n")
 	if above > 0 {
 		fmt.Fprintf(&b, "  %s↑ +%d more%s\n", Comment, above, RST)
 	}

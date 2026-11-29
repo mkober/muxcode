@@ -4,9 +4,14 @@
 # Hermetic: a fixture run store is built under a scratch BUS_SESSION via
 # `muxcode graph run --file` plus hand-written node status JSON — no live
 # muxcode session and no daemon needed. Frames come from the scriptable
-# seam `muxcode graph ui --render-once`.
+# seam `muxcode graph ui --render-once [--width N] [--height N]`.
 #
-# Requires installed muxcode >= v0.1.0, which shipped MUX-031 (run ./build.sh first).
+# The binary is built from this tree into a scratch bin first on PATH, so the
+# script tests the renderer it ships with; MUXCODE_GRAPH_TUI_BIN names another
+# (an installed muxcode, or a control build). Section 4 (MUX-210): width
+# overflow wraps the layers in step order with every line, header included,
+# within the pane; height overflow gives the flat list, failed first, naming
+# its cause; each asserts first that its fixture overflows the dimension.
 set -euo pipefail
 
 PASS=0
@@ -16,14 +21,23 @@ ESC=$(printf '\033')
 # Skips exit 2, not 0: a run where zero checks executed must never read
 # as PASS (exit 1 = checks failed, exit 2 = could not run).
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq is required"; exit 2; }
-command -v muxcode >/dev/null 2>&1 || { echo "SKIP: muxcode not installed"; exit 2; }
+command -v perl >/dev/null 2>&1 || { echo "SKIP: perl is required"; exit 2; }
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d /tmp/graph-tui-fixtures-XXXXXX)
+mkdir -p "$WORK/bin"
+if [ -n "${MUXCODE_GRAPH_TUI_BIN:-}" ]; then
+  ln -s "$MUXCODE_GRAPH_TUI_BIN" "$WORK/bin/muxcode"
+else
+  command -v go >/dev/null 2>&1 || { echo "SKIP: go is required to build muxcode"; rm -rf "$WORK"; exit 2; }
+  (cd "$REPO/tools/muxcode" && go build -buildvcs=false -o "$WORK/bin/muxcode" .) || { echo "SKIP: go build failed"; rm -rf "$WORK"; exit 2; }
+fi
+export PATH="$WORK/bin:$PATH"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/muxcode-version.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/muxcode-bus-dir.sh"
-require_muxcode_version "$(command -v muxcode)" v0.1.0 MUX-031 || { echo "  FAIL  binary precondition not met"; exit 1; }
+require_muxcode_version "$(command -v muxcode)" v0.1.0 MUX-031 || { echo "  FAIL  binary precondition not met"; rm -rf "$WORK"; exit 1; }
 
 SESSION="graph-tui-test-$$"
 export BUS_SESSION="$SESSION"
-WORK=$(mktemp -d /tmp/graph-tui-fixtures-XXXXXX)
 export MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle"
 BUSDIR="$(muxcode_bus_dir "$(command -v muxcode)" "$SESSION")" || exit 1
 
@@ -130,6 +144,11 @@ cat > "$WORK/wide.json" <<'EOF'
   ]
 }
 EOF
+# A control (scripts/test-graph-tui-controls.sh) swaps in a fixture that fits
+# the pane, to show section 4's overflow preconditions can fail.
+if [ -n "${MUXCODE_GRAPH_TUI_WIDE_FIXTURE:-}" ]; then
+  cp "$MUXCODE_GRAPH_TUI_WIDE_FIXTURE" "$WORK/wide.json"
+fi
 
 cat > "$WORK/linear.json" <<'EOF'
 {
@@ -205,26 +224,56 @@ assert_contains "commit-downstream gate is flagged" "$gate_line" "⚠ mutates"
 benign_line=$(printf '%s' "$queue" | grep -F "verify-gate" | head -1 || true)
 assert_not_contains "benign gate is not flagged" "$benign_line" "⚠ mutates"
 
-# ── 4. Wide graph falls back to the flat list ────────────────
+# ── 4. Wide graph: width wraps, height flattens (MUX-210) ────
 
-echo "-- wide fallback"
+# widest FRAME [REGEX] — the widest line, or the widest matching REGEX, in
+# cells: code points, since every glyph this fixture draws is one cell wide.
+widest() { printf '%s\n' "$1" | RX="${2:-}" perl -CSD -ne 'chomp; next if length $ENV{RX} && !/$ENV{RX}/; $m = length if length > $m; END { print $m + 0 }'; }
+line_of() { printf '%s\n' "$1" | grep -nF -- "$2" | head -1 | cut -d: -f1 || true; }
+
+echo "-- wide graph: width overflow wraps, height overflow flattens"
 WIDE_RUN=$(start_run "$WORK/wide.json")
 set_node "$WIDE_RUN" stage-alpha-preflight done success
 set_node "$WIDE_RUN" stage-bravo-compile failed failure
 set_node "$WIDE_RUN" stage-charlie-verify waiting
 
-wide=$(muxcode graph ui "$WIDE_RUN" --render-once --width 60 | plain)
-assert_contains "narrow pane renders the flat fallback" "$wide" "flat view"
-failed_ln=$(printf '%s\n' "$wide" | grep -nF "stage-bravo-compile" | head -1 | cut -d: -f1 || true)
-done_ln=$(printf '%s\n' "$wide" | grep -nF "stage-alpha-preflight" | head -1 | cut -d: -f1 || true)
-if [ -n "$failed_ln" ] && [ -n "$done_ln" ] && [ "$failed_ln" -lt "$done_ln" ]; then
-  ok "failed node lists before done node"
-else
-  fail "failed node lists before done node (failed=$failed_ln done=$done_ln)"
-fi
-
-widegrid=$(muxcode graph ui "$WIDE_RUN" --render-once --width 250 | plain)
+widegrid=$(muxcode graph ui "$WIDE_RUN" --render-once --width 250 --height 40 | plain)
+gridrow=$(widest "$widegrid" 'stage-alpha-preflight')
+if [ "$gridrow" -gt 60 ]; then ok "precondition: the grid's node row is $gridrow cells, over the 60-cell pane"
+else fail "precondition: the grid's node row is $gridrow cells — the fixture no longer overflows 60"; fi
 assert_not_contains "wide pane renders the grid (negative control)" "$widegrid" "flat view"
+
+wide=$(muxcode graph ui "$WIDE_RUN" --render-once --width 60 --height 40 | plain)
+assert_not_contains "narrow pane wraps rather than flattening" "$wide" "flat view"
+failed_ln=$(line_of "$wide" "stage-bravo-compile")
+done_ln=$(line_of "$wide" "stage-alpha-preflight")
+if [ -n "$failed_ln" ] && [ -n "$done_ln" ] && [ "$done_ln" -lt "$failed_ln" ]; then
+  ok "the wrap keeps step order: done node before the failed one after it"
+else
+  fail "the wrap keeps step order (done=$done_ln failed=$failed_ln)"
+fi
+w=$(widest "$wide")
+if [ "$w" -le 60 ]; then ok "no line of the wrapped frame is wider than 60 cells (widest $w)"
+else fail "the wrapped frame's widest line is $w cells: $(printf '%s\n' "$wide" | perl -CSD -ne 'print if length > 61' | head -2 | tr '\n' '|')"; fi
+hw=$(widest "$wide" '\[running\]')
+if [ "$hw" -gt 0 ] && [ "$hw" -le 60 ]; then ok "the run header line is clamped to 60 cells ($hw)"
+else fail "the run header line is $hw cells at a 60-cell pane"; fi
+
+wrap_h=$(printf '%s\n' "$wide" | wc -l | tr -d ' ')
+if [ "$wrap_h" -gt 11 ]; then ok "precondition: the wrapped frame is $wrap_h lines, taller than an 11-line pane"
+else fail "precondition: the wrapped frame is $wrap_h lines — it would fit an 11-line pane"; fi
+tall=$(muxcode graph ui "$WIDE_RUN" --render-once --width 60 --height 11 | plain)
+assert_contains "a pane too short for the wrap renders the flat fallback" "$tall" "flat view"
+assert_contains "the fallback notice names height" "$tall" "too tall"
+assert_not_contains "the fallback notice does not claim the pane was too narrow" "$tall" "wider than pane"
+first_row=$(printf '%s\n' "$tall" | awk 'f { print; exit } /flat view/ { f = 1 }')
+done_ln=$(line_of "$tall" "stage-alpha-preflight")
+failed_ln=$(line_of "$tall" "stage-bravo-compile")
+if printf '%s' "$first_row" | grep -qF stage-bravo-compile && { [ -z "$done_ln" ] || [ "$failed_ln" -lt "$done_ln" ]; }; then
+  ok "the flat fallback lists the failed node first, before the done one"
+else
+  fail "the flat fallback's first row is '$first_row' (failed=$failed_ln done=$done_ln)"
+fi
 
 # ── 5. Completed run renders as post-mortem ──────────────────
 
@@ -283,6 +332,6 @@ done
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
-[ "$PASS" -ge 34 ] || { echo "FAIL: coverage floor not met ($PASS < 34) — checks did not run"; exit 1; }
+[ "$PASS" -ge 42 ] || { echo "FAIL: coverage floor not met ($PASS < 42) — checks did not run"; exit 1; }
 [ "$FAIL" -eq 0 ] || exit 1
 echo "OK"

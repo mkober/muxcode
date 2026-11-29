@@ -13,7 +13,7 @@ wider than 60 columns is this spec's first question.
 ### Source and standard of evidence
 
 Filed 2026-11-13 on the user's instruction relayed by edit, while closing out
-[MUX-208](../completed/MUX-208-durable-bus-state-in-tmp-deleted-by-macos-tmp-cleaner.md), whose "every
+[MUX-208](./MUX-208-durable-bus-state-in-tmp-deleted-by-macos-tmp-cleaner.md), whose "every
 `scripts/test-*.sh` still passes" criterion excludes this script as a failure it did not cause.
 Observed by plan in the run agent's logs; nothing here was re-run by plan, and the failing frame
 itself was not captured. Code read at `b8bfcab` plus the uncommitted MUX-208 tree.
@@ -91,21 +91,21 @@ fallback on width overflow.
 
 - [x] The cause is recorded here: renderer change or a fixture that no longer overflows — with the
   introducing commit and the captured `--width 60` frame
-- [ ] A graph wider than the pane renders its layers **wrapped, in step order** — a done node before
+- [x] A graph wider than the pane renders its layers **wrapped, in step order** — a done node before
   the failed node that follows it in the pipeline — with no `flat view` notice
-- [ ] **No line of that frame is wider than the requested width**, the run header included, measured
+- [x] **No line of that frame is wider than the requested width**, the run header included, measured
   in display cells on the colour-stripped frame; a long run id or graph path is truncated, not
   overflowed
-- [ ] A graph whose wrap is too **tall** for the pane renders the flat fallback with its notice, and in
+- [x] A graph whose wrap is too **tall** for the pane renders the flat fallback with its notice, and in
   it a failed node lists before a done one
-- [ ] The flat fallback's notice names the cause it was taken for — it does not say "wider than pane"
+- [x] The flat fallback's notice names the cause it was taken for — it does not say "wider than pane"
   when the pane was too short
-- [ ] The script's fixture provably overflows what it is rendered at — it asserts the grid's width
+- [x] The script's fixture provably overflows what it is rendered at — it asserts the grid's width
   exceeds the pane before asserting the wrap, and the wrap's height exceeds the pane before asserting
   the fallback
-- [ ] Negative control kept: the same graph at a wide pane renders the grid, neither the wrap nor the
+- [x] Negative control kept: the same graph at a wide pane renders the grid, neither the wrap nor the
   fallback
-- [ ] `bash scripts/test-graph-tui.sh` exits 0 with every check passing
+- [x] `bash scripts/test-graph-tui.sh` exits 0 with every check passing
 
 ### Technical approach
 
@@ -116,7 +116,7 @@ the script's `wide` section to what the renderer is meant to do.
 The header (`renderGraphHeader`, `tui/graph.go:807`) takes `width` already; its run line — run id,
 state, graph path, progress, age — is written unclamped. Truncate the path first (it is the long and
 least identifying part), then the run id, keeping state and progress whole. Widths are measured in
-cells; [MUX-151](../completed/MUX-151-display-width-runes-not-cells.md) owns the rune-versus-cell question and
+cells; [MUX-151](./MUX-151-display-width-runes-not-cells.md) owns the rune-versus-cell question and
 this spec uses whatever measure the frame already uses.
 
 `--render-once` gains `--height` beside `--width` so the script can render a pane too short for the
@@ -251,41 +251,44 @@ overflow; that is not wanted. The renderer change, the flag and the script's rew
 one change, so `./test.sh` stays green and the script goes from two failures to none without an
 intermediate state that fails differently.
 
-- [ ] `renderGraphHeader` clamps every header line to `width`, truncating the graph path and then the
+- [x] `renderGraphHeader` clamps every header line to `width`, truncating the graph path and then the
   run id; Go test with a fixture whose run line overflows 60 cells, and a sibling whose run line fits
   and is rendered whole (negative control)
-- [ ] Go test: every line of the wrapped frame at a narrow width is within the width, header included;
+- [x] Go test: every line of the wrapped frame at a narrow width is within the width, header included;
   and a wrap too tall for the height gives the flat list with failed before done — or name the
   existing tests that already pin each
-- [ ] The flat fallback's notice names its cause: wider than the pane, or taller
-- [ ] `muxcode graph ui --render-once` accepts `--height`; documented in `docs/agent-bus.md`
-- [ ] Rewrite the script's `wide` section: at `--width 60` assert the grid would overflow, then the
+- [x] The flat fallback's notice names its cause: wider than the pane, or taller — it reads
+  `(graph too tall — flat view)`; width overflow no longer reaches the flat list, so one cause is
+  left to name
+- [x] `muxcode graph ui --render-once` accepts `--height`; documented in `docs/agent-bus.md`
+- [x] Rewrite the script's `wide` section: at `--width 60` assert the grid would overflow, then the
   wrap — step order (done before failed), no `flat view`, and no line wider than 60 cells
-- [ ] Add a height section: the same graph at a width that forces the wrap and a `--height` too short
+- [x] Add a height section: the same graph at a width that forces the wrap and a `--height` too short
   for it asserts the wrap would overflow, then `flat view` and failed before done
-- [ ] Keep the wide-pane negative control: the grid, no `flat view`
-- [ ] Raise the script's coverage floor by the checks added
-- [ ] Update [`docs/tui-style.md`](../../tui-style.md)'s MUX-031 passage (the "Why (MUX-031)" paragraph
+- [x] Keep the wide-pane negative control: the grid, no `flat view`
+- [x] Raise the script's coverage floor by the checks added — 34 to 42
+- [x] Update [`docs/tui-style.md`](../../tui-style.md)'s MUX-031 passage (the "Why (MUX-031)" paragraph
   and "The fix: `gridW > width || …` → flat list" line): width overflow wraps in step order, the flat
   list is for height overflow, and the header is clamped like every other line
 
 ### Phase 3: Integration test
 
-- [ ] `bash scripts/test-graph-tui.sh` through the run agent: every check passes, exit 0; record the
-  counts here
-- [ ] Negative control: with the fixture reduced to fit the pane, the script's overflow preconditions
+- [x] `bash scripts/test-graph-tui.sh` through the run agent: every check passes, exit 0; record the
+  counts here — 54 passed, 0 failed, exit 0 (task `1795927992-spawn-840c948d-890cd7b7`)
+- [x] Negative control: with the fixture reduced to fit the pane, the script's overflow preconditions
   fail — proving each assertion exercises the dimension it claims to
-- [ ] Negative control: against a binary built from a copy of the tree with the header clamp removed,
+- [x] Negative control: against a binary built from a copy of the tree with the header clamp removed,
   the line-width check fails on the run line
-- [ ] `bash scripts/test-all.sh` no longer lists `test-graph-tui` as failed
+- [x] `bash scripts/test-all.sh` no longer lists `test-graph-tui` as failed — shown by a run
+  filtered to `graph-tui`, not the full suite
 
 ## Related
 
-- [MUX-208](../completed/MUX-208-durable-bus-state-in-tmp-deleted-by-macos-tmp-cleaner.md) — the
+- [MUX-208](./MUX-208-durable-bus-state-in-tmp-deleted-by-macos-tmp-cleaner.md) — the
   close-out that excluded this script
-- [MUX-031](../completed/MUX-031-graph-run-tui.md) — the spec the script belongs to, and the
+- [MUX-031](./MUX-031-graph-run-tui.md) — the spec the script belongs to, and the
   clamp-to-pane defect it pinned
-- [MUX-151](../completed/MUX-151-display-width-runes-not-cells.md) — width measured in runes, not cells
+- [MUX-151](./MUX-151-display-width-runes-not-cells.md) — width measured in runes, not cells
 
 ### Findings at activation (2026-11-17)
 
@@ -300,16 +303,164 @@ in the same way, is Phase 1's first step.
 
 At activation plan wrote here that nothing in this spec waited on a user decision — its either/or
 would be settled by the frame and the bisect, as in
-[MUX-209](../completed/MUX-209-force-respond-script-non-forced-deliver-no-longer-surfaces-in-flight-skip.md).
+[MUX-209](./MUX-209-force-respond-script-non-forced-deliver-no-longer-surfaces-in-flight-skip.md).
 **Phase 1 showed that was wrong.** The answer is neither branch, and criteria 2 and 3 conflict with
 a recorded design decision; see [Results for Phase 1](#results-for-phase-1).
 
+### Findings at re-activation (2026-11-28)
+
+Two things changed in the tree since this spec was last worked, both from
+[MUX-151](./MUX-151-display-width-runes-not-cells.md), which shipped today (PR #280).
+Phase 2 should start from them.
+
+| Fact | Why it matters here |
+|------|---------------------|
+| `scripts/test-display-width.sh` section D compares ASCII graph run-list and DAG frames at widths 60 and 100, byte for byte, against a binary built from the pinned commit `85fc8ae` | Clamping the header changes those ASCII frames on purpose. Section D will then **fail** until its baseline is re-pinned to a commit that holds the clamp — which the script's header says to do. Re-pinning belongs in the same change as the clamp, or `test-all.sh` trades one failing script for another |
+| MUX-151 recorded two unclamped rows as pre-existing and left them: the run list's column header row (138 cells) and the DAG view's summary row (about 69 cells at width 60, 66 and 74 measured in its script's notes) | The DAG summary row is a line of the frame this spec's criterion 3 covers ("no line of that frame is wider than the requested width"). The spec so far names only the run line found in Phase 1. The run list's column header is a different view and is not in this spec's criteria |
+| Widths are now measured in cells by `tui.VisibleWidth`, `Pad` and `TruncateAnsi`, and `docs/tui-style.md` rule 10 says so | The technical approach's "uses whatever measure the frame already uses" now means those helpers |
+
+Not re-checked at re-activation: whether `bash scripts/test-graph-tui.sh` still fails with the
+same two checks, and the line numbers quoted under Decisions and Technical approach, which are as
+of 2026-11-24.
+
+### Findings for Phase 2
+
+Recorded 2026-11-28 from the worker's report, before `verify-spec`. Plan read the `--height`
+handling (`cmd/graph.go`), the notice text and `clampRunLine`'s comment (`tui/graph.go`) to write
+the docs; the tests and scripts below are as reported and are checked at `verify-spec`. Only the
+`docs/tui-style.md` step is ticked here.
+
+**Renderer.**
+
+- `renderGraphHeader`'s run line is fitted by `clampRunLine`: the graph path gives way first, cut
+  from the left keeping its file name; then the run id, cut from the right keeping its timestamp;
+  state and progress stay whole. The intent and launched-by lines are clamped with `fitWidth`. A
+  line that fits is unchanged, byte for byte.
+- The flat list's notice is now `(graph too tall — flat view)`. The step asked for a notice naming
+  "wider than the pane, or taller"; width overflow no longer reaches the flat list at all, so one
+  cause remains and one wording covers it.
+- `muxcode graph ui --render-once` accepts `--height N` for the run list and a run's DAG. With
+  `--prompt` or `--gates`, without `--render-once`, or with a non-positive value, it is an error.
+
+**Go tests reported** (`tui/graph_clamp_test.go`): `TestRenderGraphHeader_ClampsRunLine` (an
+overflowing run line clamped, a fitting sibling whole — the negative control),
+`TestRenderGraphHeader_ClampsRunIDWhenPathCannotFit`,
+`TestRenderGraphFrame_WrappedFrameFitsWidth`,
+`TestRenderGraphFrame_TallWrapFallsBackNamingHeight`; existing pins
+`TestRenderGraphFrame_ShortPaneStillFlattens` and `TestRenderWrappedLayers_FitsPaneWidth`.
+
+**`scripts/test-graph-tui.sh`.** It now builds muxcode from the tree first, so it tests the
+renderer it ships with. Its wide section went from 3 checks to 11: the grid overflows 60 cells
+(precondition); the grid at 250 (negative control); at 60 a wrap, done before failed, no line
+over 60, the run header within 60; the wrap is taller than 11 lines (precondition); at 60×11 the
+flat view, "too tall", failed first. Floor 34 to 42. Reported run, task
+`1795927992-spawn-840c948d-890cd7b7`: 54 passed, 0 failed.
+
+**`scripts/test-display-width.sh` section D — the re-activation finding held, and how it was
+met.** The clamp changed the ASCII DAG frame's run line at width 60, so the byte comparison with
+`85fc8ae` failed. The worker did not re-pin, since no commit holds the clamp yet. Section D's
+run-list and DAG comparison is instead `same_or_clamped`:
+
+- the line counts must match;
+- every line that fitted the width at `85fc8ae` must be byte-identical;
+- a changed line must have been over-width at `85fc8ae` and must fit now.
+
+Reported final run, task `1795928126-spawn-840c948d-ec3e272f`: 27 passed, 0 failed, one line
+clamped in the DAG at 60.
+
+Two things for `verify-spec` and for the user's eye:
+
+- **This loosens a control MUX-151 closed today.** There, on edit's call, section D was "byte
+  identical to `85fc8ae`". It now accepts a difference on a line that used to overflow. The rule
+  is narrow and says what changed, but it is a weaker statement than the one that spec ticked.
+  Re-pinning to the commit that ships this clamp would restore the byte comparison.
+- **An over-width line left unchanged still passes** — the run list's 138-cell column header,
+  which no spec covers. Whether the DAG view's summary row, also recorded as overflowing by
+  MUX-151, is now within the width is not stated in the report; criterion 3 covers every line of
+  that frame.
+
+**Docs written by plan.** `docs/agent-bus.md`: `--height` in the `graph ui` row, an example and
+a table of when it is an error. `docs/tui-style.md` rule 2: what each overflow does now, the
+notice, and the header clamp with the order parts give way in. The worker updated `CLAUDE.md`.
+
+**Verified 2026-11-29.** Read by plan in the tree and logs, not taken from the report:
+
+| Evidence | Result |
+|----------|--------|
+| `tui/graph_clamp_test.go` | Each test asserts its own overflow precondition before the behaviour: the run line over 80 cells, the grid row over 40. The fitting sibling is rendered whole with no ellipsis — the negative control |
+| `./test.sh`, 23:58–00:00, after the last code edit at 23:51 (log `/tmp/muxcode-test-logs/20261128-235810-70900/`) | 0 failures, `tui` and `cmd` uncached, the four new tests and the two existing pins passing |
+| `scripts/test-graph-tui.sh`, log `/tmp/test-graph-tui-run.log` (23:53:21, after the script's last edit at 23:53:10) | 54 passed, 0 failed, floor 42. The grid's node row is 201 cells against a 60-cell pane; the widest line of the wrapped frame is 60; the run header is 60; the wrap is 18 lines against an 11-line pane |
+| `scripts/test-display-width.sh`, log `/tmp/test-display-width-run4.log` | 27 passed, 0 failed. One line clamped in the DAG at 60; every other compared line byte-identical to `85fc8ae` |
+| Review, `/tmp/muxcode-review-1795928407.txt` | 0 must-fix, 0 should-fix, 1 nit — this spec's Status still ended "Nothing of Phase 2 has been built"; corrected. Static only |
+
+**The summary-row question is answered for the fixtures tested.** `test-display-width.sh`'s own
+note now reports the widest DAG line at width 60 as 60 cells; it was 66 before the clamp. That
+script's note still calls a wider line "the pre-existing unclamped summary row", which no longer
+describes what it prints. The run list's 138-cell column header is unchanged and outside this
+spec.
+
+**The loosened section D stands as recorded above** — narrow, and it names each clamped line —
+with re-pinning its baseline after this ships left as the way to restore the byte comparison.
+Review calls it the same.
+
+Ticked: all nine Phase 2 steps and criteria 2 to 7. Criterion 8, the script exiting 0 with every
+check passing, is evidenced by the run above and is left for Phase 3, whose first step is that
+run recorded.
+
+### Findings for Phase 3
+
+The two negative controls are a new script, `scripts/test-graph-tui-controls.sh`, which runs the
+real `test-graph-tui.sh` three times and reads its exit code and output. `test-graph-tui.sh`
+gained one override for it, `MUXCODE_GRAPH_TUI_WIDE_FIXTURE`, and its grid-row precondition now
+measures the first node's line alone, so a reduced fixture fails by fitting and not by a pattern
+that stopped matching.
+
+| Case | What the real script does |
+|------|---------------------------|
+| This tree's build | Passes: 54 passed, 0 failed, exit 0 |
+| The wide fixture replaced by a one-node graph that fits | Exits 1. Both overflow preconditions fail: the node row is 56 cells against a 60-cell pane, and the wrapped frame is 9 lines against an 11-line pane |
+| A build from a copy with `clampRunLine` bypassed and the run line's `fitWidth` removed | Exits 1. The run header is 101 cells at a 60-cell pane; both preconditions still pass, so the failure is the clamp and not the fixture |
+
+| Run | Result |
+|-----|--------|
+| `scripts/test-graph-tui-controls.sh`, run agent task `1795928623-spawn-840c948d-3848b501`, log `/tmp/test-graph-tui-controls-run.log` (00:03:59, after both scripts' last edits at 00:03:12 and 00:03:31) | 7 passed, 0 failed, floor 7 |
+| `bash scripts/test-all.sh graph-tui`, task `1795928650-spawn-840c948d-93098b39`, log `/tmp/test-all-graph-tui-run.log` | `test-graph-tui` and `test-graph-tui-controls` both pass; passed 2, failed 0; no checkout change reported |
+
+**Limit.** The `test-all.sh` run was filtered to the two graph-tui scripts. The full suite was
+not run for this spec, so nothing here says what else `test-all.sh` reports today.
+
+**Verified 2026-11-29.** No production file changed after 23:51 on 2026-11-28. `./test.sh` ran
+at 00:05 (log `/tmp/muxcode-test-logs/20261129-000515-46428/`): 0 failures. Review
+(`/tmp/muxcode-review-1795928725.txt`): 0 must-fix, 0 should-fix, 0 nits, static only. Ticked:
+Phase 3's four steps and criterion 8.
+
 ## Status
 
-**Backlog** — unparked 2026-11-24 on the user's decision, relayed by edit and recorded under
-[Decisions](#decisions-user-2026-11-24): the proposed restatement is adopted, with the header clamp in
-scope. Phase 1 is complete and criterion 1 met; criteria 2–3 and Phases 2–3 are rewritten to the
-decision. Nothing of Phase 2 has been built.
+**Complete** — closed out 2026-11-29 by `55-defect-backlog-loop` run 1795811929 at 24/24: 8
+acceptance criteria and 16 phase steps, none open, none deferred. Criteria 2–3 and Phases 2–3
+were rewritten on 2026-11-24 to the user's decision recorded under
+[Decisions](#decisions-user-2026-11-24): the restatement is adopted, with the header clamp in
+scope.
+
+### What shipped
+
+| Area | Behaviour |
+|------|-----------|
+| Header clamp | No line of a graph frame is wider than the pane. The run line gives up the graph path first, then the run id; state and progress stay whole. A line that fits is unchanged, byte for byte |
+| Overflow | A graph wider than the pane wraps in step order. One too tall gets the flat list, failed first, under `(graph too tall — flat view)` |
+| `--height` | `muxcode graph ui --render-once --height N`, for the run list and a run's DAG |
+| `scripts/test-graph-tui.sh` | Rewritten wide section with overflow preconditions; 54 passed, 0 failed, floor 42. It builds muxcode from the tree |
+| `scripts/test-graph-tui-controls.sh` | New: the real script fails on a fitting fixture and on a build without the clamp; 7 passed, 0 failed |
+| Docs | `docs/tui-style.md` rule 2, `docs/agent-bus.md` |
+
+### Left as found
+
+- `scripts/test-display-width.sh` section D accepts a changed line that overflowed at its
+  pinned baseline `85fc8ae` and fits now, in place of a full byte comparison. Re-pinning the
+  baseline to the commit that ships this clamp restores it. Not done here.
+- That script's note still calls a wide DAG line "the pre-existing unclamped summary row".
+- The run list's 138-cell column header row is unclamped. No spec covers it.
+- The full `test-all.sh` suite was not run for this spec.
 
 History: activated 2026-11-17 by `55-defect-backlog-loop` run
 `1794626267-55-defect-backlog-loop-15547e2e` (Defects rank 33) and parked the same day after Phase 1,
