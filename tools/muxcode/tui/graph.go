@@ -236,6 +236,7 @@ func loopAnnotation(run *bus.GraphRun, loops []bus.Edge, nodeID string) string {
 type cell struct {
 	r     rune
 	color string
+	tail  string // zero-width runes (combining marks, joiners, variation selectors) that follow r
 }
 
 type canvas struct {
@@ -289,15 +290,38 @@ func (c *canvas) set(x, y int, r rune, color string) {
 	c.cells[y][x] = cell{r: r, color: color}
 }
 
-// writeText places a text run, one color for the whole run.
+// writeText places a text run, one color for the whole run, by terminal cell:
+// a wide character takes two slots, and a zero-width one — a combining mark,
+// joiner or variation selector — joins the cell before it as its tail,
+// advancing nothing, so "e" + U+0301 renders as é in one column (MUX-151
+// review: skipping them lost the content). A zero-width rune with no cell
+// before it in the run is dropped.
 func (c *canvas) writeText(x, y int, s, color string) {
-	for i, r := range []rune(s) {
-		if x+i >= c.w || y < 0 || y >= c.h {
+	prev := -1
+	for _, r := range s {
+		w := bus.CellWidth(r)
+		if w == 0 {
+			if prev >= 0 && y >= 0 && y < c.h {
+				c.cells[y][prev].tail += string(r)
+			}
+			continue
+		}
+		if x+w > c.w || y < 0 || y >= c.h {
 			return
 		}
-		c.cells[y][x+i] = cell{r: r, color: color}
+		prev = x
+		c.cells[y][x] = cell{r: r, color: color}
+		if w == 2 {
+			c.cells[y][x+1] = cell{r: wideContinuation, color: color}
+		}
+		x += w
 	}
 }
+
+// wideContinuation fills the canvas slot a wide character's second cell
+// covers; String writes nothing for it, so every later slot stays under the
+// column it is drawn in (MUX-151).
+const wideContinuation rune = -1
 
 // String renders the canvas, grouping color runs and trimming trailing
 // blanks per row.
@@ -311,6 +335,9 @@ func (c *canvas) String() string {
 		cur := ""
 		for x := 0; x < end; x++ {
 			cl := c.cells[y][x]
+			if cl.r == wideContinuation {
+				continue
+			}
 			color := cl.color
 			if cl.r == ' ' {
 				color = cur // spaces never open a new color run
@@ -325,6 +352,7 @@ func (c *canvas) String() string {
 				cur = color
 			}
 			b.WriteRune(cl.r)
+			b.WriteString(cl.tail)
 		}
 		if cur != "" {
 			b.WriteString(RST)
@@ -379,7 +407,7 @@ func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, 
 	x := 2 // left margin
 	for i, layerIDs := range grid.Layers {
 		for _, id := range layerIDs {
-			if w := len([]rune(labels[id])) + 2; w > blockW[i] { // +2 for cursor prefix
+			if w := VisibleWidth(labels[id]) + 2; w > blockW[i] { // +2 for cursor prefix
 				blockW[i] = w
 			}
 		}
@@ -438,7 +466,7 @@ func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, 
 		if snap.edgeActive(e) {
 			color = Cyan
 		}
-		fromEnd := colX[fromL] + len([]rune(labels[e.From])) + 3 // past cursor prefix + label
+		fromEnd := colX[fromL] + VisibleWidth(labels[e.From]) + 3 // past cursor prefix + label
 		yF, yT := nodeY(e.From), nodeY(e.To)
 		if toL-fromL == 1 {
 			drawAdjacentEdge(c, fromEnd, colX[fromL]+blockW[fromL]+gutterWidth-2, yF, yT, color)
@@ -476,7 +504,7 @@ func frameWithDetails(top string, snap GraphSnapshot, width, height int, now tim
 	return top
 }
 
-// clampLabel truncates a node label to max runes, marking the cut with an
+// clampLabel truncates a node label to max terminal cells, marking the cut with an
 // ellipsis. Every cell reserves two columns for the selection cursor, so the
 // budget here is the column width minus that, and a selected oversized label
 // stays inside its column instead of pushing the row past the pane edge.
@@ -484,11 +512,10 @@ func clampLabel(label string, max int) string {
 	if max < 3 {
 		max = 3
 	}
-	r := []rune(label)
-	if len(r) <= max {
+	if VisibleWidth(label) <= max {
 		return label
 	}
-	return string(r[:max-1]) + "…"
+	return TruncateAnsi(label, max-1) + "…"
 }
 
 // renderWrappedLayers renders a DAG too wide for the pane as left-to-right
@@ -509,12 +536,12 @@ func renderWrappedLayers(layers [][]string, labels map[string]string, types map[
 	const arrow = " ─→ "
 	const indent = "  "
 	const contArrow = " ─→"
-	arrowW := len([]rune(arrow))
+	arrowW := VisibleWidth(arrow)
 
 	colW := make([]int, len(layers))
 	for i, ids := range layers {
 		for _, id := range ids {
-			if w := len([]rune(labels[id])) + 2; w > colW[i] { // +2 for the selection cursor
+			if w := VisibleWidth(labels[id]) + 2; w > colW[i] { // +2 for the selection cursor
 				colW[i] = w
 			}
 		}
@@ -522,7 +549,7 @@ func renderWrappedLayers(layers [][]string, labels map[string]string, types map[
 
 	// The continuation arrow is reserved on every band: whether a band is the
 	// last is not known while packing it, and an unreserved one overflows.
-	avail := width - len([]rune(indent)) - len([]rune(contArrow))
+	avail := width - VisibleWidth(indent) - VisibleWidth(contArrow)
 	if avail < 8 {
 		avail = 8
 	}
@@ -577,9 +604,9 @@ func renderWrappedLayers(layers [][]string, labels map[string]string, types map[
 					_, color := nodeGlyph(types[id], snap.nodeState(id), snap.nodeOutcome(id), snap.isHeld(id))
 					lbl := clampLabel(labels[id], colW[li]-2)
 					if id == selection {
-						cell, plain = Yellow+Bold+"▶ "+lbl+RST, len([]rune(lbl))+2
+						cell, plain = Yellow+Bold+"▶ "+lbl+RST, VisibleWidth(lbl)+2
 					} else {
-						cell, plain = color+lbl+RST, len([]rune(lbl))
+						cell, plain = color+lbl+RST, VisibleWidth(lbl)
 					}
 				}
 				if pad := colW[li] - plain; pad > 0 && ci < len(band)-1 {
@@ -978,15 +1005,14 @@ func resultsCellColor(results string) string {
 	}
 }
 
-// clampCol truncates s to w runes with a … marker — an overlong value in
+// clampCol truncates s to w terminal cells with a … marker — an overlong value in
 // a %-Ns cell shoves every later column right (user catch 2026-08-28: a
 // 41-rune run id broke the whole row's alignment).
 func clampCol(s string, w int) string {
-	r := []rune(s)
-	if len(r) <= w {
+	if VisibleWidth(s) <= w {
 		return s
 	}
-	return string(r[:w-1]) + "…"
+	return TruncateAnsi(s, w-1) + "…"
 }
 
 const launchedByWidth = 24
@@ -995,13 +1021,13 @@ const launchedByWidth = 24
 // agent actor.
 const autonomousSuffix = " (autonomous)"
 
-// clampLaunchedBy fits a DescribeRunCreator cell to w runes by shortening the
+// clampLaunchedBy fits a DescribeRunCreator cell to w cells by shortening the
 // actor and never the category: a plain clampCol cut "spawn-abcd1234
 // (autonomous)" to "spawn-abcd1234 (auton…" (MUX-182 review), clipping the
 // words that exist so an agent launch cannot be read as the user's.
 func clampLaunchedBy(s string, w int) string {
 	actor, ok := strings.CutSuffix(s, autonomousSuffix)
-	if !ok || len([]rune(s)) <= w {
+	if !ok || VisibleWidth(s) <= w {
 		return clampCol(s, w)
 	}
 	return clampCol(actor, w-len(autonomousSuffix)) + autonomousSuffix
@@ -1083,12 +1109,12 @@ func RenderRunListFrameH(rows []RunListRow, width, height, sel int) string {
 			badge = "  " + Yellow + Bold + "⚑ gate" + RST
 		}
 		results := clampCol(r.Results, 90)
-		line := fmt.Sprintf("  %s %s%-40s%s %s%-10s%s %d/%-7d %-9s %s%-28s%s %-*s %s%s%s%s",
-			cursor, idColor, clampCol(r.ID, 40), RST,
+		line := fmt.Sprintf("  %s %s%s%s %s%-10s%s %d/%-7d %-9s %s%s%s %s %s%s%s%s",
+			cursor, idColor, Pad(clampCol(r.ID, 40), 40), RST,
 			stateColor, r.State, RST,
 			r.Done, r.Total, r.Elapsed.String(),
-			Comment, clampCol(r.Template, 28), RST,
-			launchedByWidth, clampLaunchedBy(r.LaunchedBy, launchedByWidth),
+			Comment, Pad(clampCol(r.Template, 28), 28), RST,
+			Pad(clampLaunchedBy(r.LaunchedBy, launchedByWidth), launchedByWidth),
 			resultsCellColor(results), results, RST, badge)
 		b.WriteString(fitWidth(line, width) + "\n")
 	}
@@ -1462,11 +1488,10 @@ func labeledRowLines(label, value, color string, width int, compact bool) []stri
 // fitOneLine truncates s to w columns, marking the cut so a shortened
 // value is never read as the whole one.
 func fitOneLine(s string, w int) string {
-	r := []rune(s)
-	if len(r) <= w || w < 2 {
+	if VisibleWidth(s) <= w || w < 2 {
 		return s
 	}
-	return string(r[:w-1]) + "…"
+	return TruncateAnsi(s, w-1) + "…"
 }
 
 // plainActiveSpecChange is the pointer consequence without color, for the

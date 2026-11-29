@@ -116,7 +116,7 @@ the script's `wide` section to what the renderer is meant to do.
 The header (`renderGraphHeader`, `tui/graph.go:807`) takes `width` already; its run line — run id,
 state, graph path, progress, age — is written unclamped. Truncate the path first (it is the long and
 least identifying part), then the run id, keeping state and progress whole. Widths are measured in
-cells; [MUX-151](./MUX-151-display-width-runes-not-cells.md) owns the rune-versus-cell question and
+cells; [MUX-151](../completed/MUX-151-display-width-runes-not-cells.md) owns the rune-versus-cell question and
 this spec uses whatever measure the frame already uses.
 
 `--render-once` gains `--height` beside `--width` so the script can render a pane too short for the
@@ -285,7 +285,7 @@ intermediate state that fails differently.
   close-out that excluded this script
 - [MUX-031](../completed/MUX-031-graph-run-tui.md) — the spec the script belongs to, and the
   clamp-to-pane defect it pinned
-- [MUX-151](./MUX-151-display-width-runes-not-cells.md) — width measured in runes, not cells
+- [MUX-151](../completed/MUX-151-display-width-runes-not-cells.md) — width measured in runes, not cells
 
 ### Findings at activation (2026-11-17)
 

@@ -312,6 +312,63 @@ func TestRunListClampsOverlongRunID(t *testing.T) {
 	}
 }
 
+// MUX-151 review: the DAG canvas keeps zero-width runes — a combining accent,
+// a variation selector, a joiner — on the cell before them instead of
+// dropping them, and they advance no column: a glyph written after them lands
+// in the same cell it would after plain text. Control: a plain label is
+// unchanged.
+func TestCanvasKeepsZeroWidthRunes(t *testing.T) {
+	for _, c := range []struct{ name, label string }{
+		{"combining acute", "café"},
+		{"variation selector after a wide rune", "漢️a"},
+		{"joiner", "a‍b"},
+		{"control: plain", "plain"},
+	} {
+		cv := newCanvas(30, 1)
+		cv.writeText(2, 0, c.label, "")
+		cv.writeText(20, 0, "|", "")
+		got := cv.String()
+		if !strings.Contains(got, c.label) {
+			t.Errorf("%s: canvas %q lost part of %q", c.name, got, c.label)
+		}
+		if i := strings.Index(got, "|"); i < 0 || VisibleWidth(got[:i]) != 20 {
+			t.Errorf("%s: the column after the label is at cell %d, want 20: %q", c.name, VisibleWidth(got[:i]), got)
+		}
+	}
+	snap := snapshot(&bus.Graph{Name: "accents", Start: "café",
+		Nodes: []bus.Node{{ID: "café", Type: bus.NodeSend, Role: "build", Action: "build", Message: "m"}}}, nil)
+	if frame := RenderGraphFrame(snap, 80, 20, "", time.Unix(1100, 0)); !strings.Contains(frame, "café") {
+		t.Errorf("the rendered DAG lost the combining mark of node cafe\\u0301:\n%s", StripAnsi(frame))
+	}
+}
+
+// MUX-151 review: run-list columns align in terminal cells when the id,
+// template and launcher hold wide characters — %-Ns padded by rune count, so a
+// CJK template shifted every later column right by its extra cells. The
+// STATE and RESULTS columns start at the same cell on a CJK row and an ASCII
+// row (the control, laid out as before).
+func TestRunListColumnsAlignInCells(t *testing.T) {
+	rows := []RunListRow{
+		{ID: "run-ascii", State: bus.GraphRunRunning, Template: "spec-to-pr", Total: 1, Results: "RESULT-A", LaunchedBy: "user"},
+		{ID: "运行-漢字", State: bus.GraphRunComplete, Template: strings.Repeat("漢", 14), Total: 1, Results: "RESULT-B", LaunchedBy: "代理"},
+	}
+	frame := StripAnsi(RenderRunListFrame(rows, 300, 0))
+	cellCol := func(marker string) []int {
+		var cols []int
+		for _, ln := range strings.Split(frame, "\n") {
+			if idx := strings.Index(ln, marker); idx >= 0 {
+				cols = append(cols, VisibleWidth(ln[:idx]))
+			}
+		}
+		return cols
+	}
+	state := append(cellCol("running"), cellCol("complete")...)
+	results := append(cellCol("RESULT-A"), cellCol("RESULT-B")...)
+	if len(state) != 2 || state[0] != state[1] || len(results) != 2 || results[0] != results[1] {
+		t.Errorf("columns misaligned in cells: STATE %v, RESULTS %v\n%s", state, results, frame)
+	}
+}
+
 // TestRenderNodeDetails_WrapAndScroll pins the wrapped detail panel: long
 // results wrap onto continuation lines instead of clipping, a small
 // window hides the tail behind a ↓ marker (negative control), and

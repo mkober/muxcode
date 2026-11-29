@@ -6,7 +6,31 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/mkober/muxcode/tools/muxcode/bus"
 )
+
+// MUX-151 Phase 2: the two width tables must not disagree. narrowRune's list
+// is the repaint path's "surely one cell", so every rune it accepts must
+// measure 1 in bus.CellWidth — box drawing and the other ambiguous ranges it
+// holds included, which is the 1-cell decision of 2026-11-24. narrowRune
+// stays its own list: it is deliberately narrower (an allow-list of what is
+// certain, so anything else costs a row rewrite), and deriving it from the
+// full table would widen what the repaint path trusts.
+func TestNarrowRunesMeasureOneCell(t *testing.T) {
+	checked := 0
+	for _, rg := range narrowRanges {
+		for r := rg[0]; r <= rg[1]; r++ {
+			if w := bus.CellWidth(r); w != 1 {
+				t.Errorf("U+%04X is narrowRune but bus.CellWidth = %d", r, w)
+			}
+			checked++
+		}
+	}
+	if checked < 1000 {
+		t.Fatalf("checked only %d runes — narrowRanges is not being read", checked)
+	}
+}
 
 // An unchanged frame must write nothing: any write lands on top of an open
 // tmux menu.

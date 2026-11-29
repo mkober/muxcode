@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/mkober/muxcode/tools/muxcode/bus"
 )
 
 // Dracula palette — ANSI 256-color escape codes.
@@ -53,12 +55,15 @@ func ClearFrame(frame string) string {
 	return strings.ReplaceAll(frame, "\n", ClearEOL+"\n")
 }
 
-// Pad pads or truncates s to exactly width visible characters.
-// ANSI codes are preserved when truncating.
+// Pad pads or truncates s to exactly width terminal cells. ANSI codes are
+// preserved when truncating; a wide character the cut drops (TruncateAnsi
+// never splits one) leaves a cell that is padded, so the result is still
+// exactly width.
 func Pad(s string, width int) string {
 	vlen := VisibleWidth(s)
 	if vlen >= width {
-		return TruncateAnsi(s, width)
+		t := TruncateAnsi(s, width)
+		return t + strings.Repeat(" ", max(width-VisibleWidth(t), 0))
 	}
 	return s + strings.Repeat(" ", width-vlen)
 }
@@ -73,9 +78,14 @@ func StripAnsi(s string) string {
 	return ansiRe.ReplaceAllString(s, "")
 }
 
-// TruncateAnsi truncates s to maxWidth visible characters, preserving ANSI
+// TruncateAnsi truncates s to maxWidth terminal cells, preserving ANSI
 // escape codes encountered before the cut point. RST is appended when
-// truncation occurs to ensure no open color codes leak.
+// truncation occurs to ensure no open color codes leak. It cuts on cells
+// (bus.CellWidth), and a wide character that would straddle the budget is
+// dropped whole, leaving the result one cell short (MUX-151). A zero-width
+// mark at the budget still joins the character before it — "é" spelled e plus
+// U+0301 survives a one-cell budget — while a control character (a newline,
+// a tab) past the budget ends the cut, as every character did before.
 func TruncateAnsi(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
@@ -99,11 +109,12 @@ func TruncateAnsi(s string, maxWidth int) string {
 				continue
 			}
 		}
-		if visible >= maxWidth {
+		w := bus.CellWidth(runes[i])
+		if visible+w > maxWidth || (visible >= maxWidth && runes[i] < 0x20) {
 			break
 		}
 		b.WriteRune(runes[i])
-		visible++
+		visible += w
 		i++
 	}
 	// Reset open ANSI codes only if the string contained them and we truncated.
@@ -113,7 +124,9 @@ func TruncateAnsi(s string, maxWidth int) string {
 	return b.String()
 }
 
-// VisibleWidth returns the number of visible (non-ANSI) runes in s.
+// VisibleWidth returns the number of terminal cells s occupies once its ANSI
+// escapes are stripped — bus.DisplayWidth, the one width definition the TUIs
+// and the popup measurers share (MUX-151): a wide character counts two.
 func VisibleWidth(s string) int {
-	return len([]rune(StripAnsi(s)))
+	return bus.DisplayWidth(s)
 }

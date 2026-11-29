@@ -168,6 +168,22 @@ A confirm prompt states what will happen, including downstream consequences. Bet
 
 **Why (MUX-105):** `Shift-Tab` is `ESC [ Z`. `handleEscapeSequence()` peeks the following bytes and falls back to bare-Escape on timeout, which is also what lets unit tests (no key channel) treat `27` as Escape.
 
+### 10. Width is terminal cells, never runes or bytes
+
+Measure with `VisibleWidth` (which is `bus.DisplayWidth`), cut with `TruncateAnsi`, pad with `Pad`. Never `len(s)`, `len([]rune(s))`, `utf8.RuneCountInString`, or a `%-Ns` verb on text that can carry a user's content — `fmt` pads by rune.
+
+| Character | Cells | Examples |
+|-----------|-------|----------|
+| East Asian Wide and Fullwidth | 2 | CJK, kana, Hangul, most emoji (`✅`, `⚡`) |
+| Combining marks, joiners, variation selectors, controls | 0 | `e` + U+0301 is one cell |
+| Everything else, ambiguous-width included | 1 | `─`, `…`, `✓`, Greek, Cyrillic |
+
+A cut never splits a wide character: when the budget lands mid-character the result is one cell short, and `Pad` fills that cell. A grid that stores one rune per slot must give a wide rune two slots (the DAG canvas's `wideContinuation`). The table is `wideRanges` in `bus/width.go`, generated from Unicode 15.0.0 — regenerate it, never hand-edit it. Width is per rune, not per grapheme: a flag or ZWJ sequence measures wider than it renders, which over-fits rather than overflows.
+
+**Why ([MUX-151](requirements/completed/MUX-151-display-width-runes-not-cells.md)):** every width in the tree counted runes, so twenty CJK characters fitted to 20 columns occupied 40. Rule 2 was being honored against a wrong ruler — a renderer clamped to `width` and still overflowed. Fixing `VisibleWidth` alone was not enough: `TruncateAnsi`, `wrapPlain`, `fitPath` and `MeasureLines` each counted on their own, the run list clamped in cells but padded with `%-40s`, and the DAG canvas wrote a 2-cell label into 1 slot — found only when `scripts/test-display-width.sh` rendered a CJK graph through the real binary. The first hand-copied width table also missed six wide ranges while every test passed; only a code-point-by-code-point comparison against a second source showed it.
+
+Fixed-vocabulary fields (role names, node states) may still use `%-Ns`; the day one carries user text, it moves to `Pad`.
+
 ## Checklist
 
 Before merging a TUI change:
@@ -176,6 +192,7 @@ Before merging a TUI change:
 - [ ] State readable without color (glyph or text)
 - [ ] Renderer is pure; reachable via `--render-once`
 - [ ] Both `width` **and** `height` honored, with a fallback
+- [ ] Widths measured in cells (`VisibleWidth`, `Pad`, `TruncateAnsi`) — no rune counts or `%-Ns` on user text
 - [ ] Degradation tests include the negative control
 - [ ] Empty state is explicit, with header and footer intact
 - [ ] Selection restored by id, first-row fallback

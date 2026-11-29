@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // ContentMeasurer reports a modal's content size — the longest line and the
@@ -23,10 +22,10 @@ type ContentMeasurer func(session string) (cols, rows int)
 //
 // Colour is stripped before measuring — the fit-tier renderers emit Dracula
 // escapes, whose bytes would otherwise be counted as visible columns and
-// inflate every measurement several-fold. Width is counted in runes rather
-// than bytes so box-drawing and check-mark glyphs count as the one column they
-// occupy; this under-measures double-width CJK, which none of these modals
-// render.
+// inflate every measurement several-fold. Width is counted in terminal cells
+// (DisplayWidth): box-drawing and check-mark glyphs count the one cell they
+// occupy and a wide character two, so a popup sized to CJK or emoji content
+// fits it (MUX-151; it once counted runes and opened half as wide).
 func MeasureText(s string) (cols, rows int) {
 	if s == "" {
 		return 0, 0
@@ -37,7 +36,7 @@ func MeasureText(s string) (cols, rows int) {
 // MeasureLines is MeasureText for content already split into lines.
 func MeasureLines(lines []string) (cols, rows int) {
 	for _, ln := range lines {
-		if w := utf8.RuneCountInString(StripANSI(ln)); w > cols {
+		if w := DisplayWidth(ln); w > cols {
 			cols = w
 		}
 	}

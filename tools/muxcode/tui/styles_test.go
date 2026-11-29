@@ -1,6 +1,100 @@
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// MUX-151 (the Phase 1 characterization, inverted): VisibleWidth counts
+// terminal cells, so twenty CJK characters measure 40 — it counted runes and
+// said 20. Control: ASCII measures its byte length, the count no fix may move.
+func TestVisibleWidth_MeasuresCells(t *testing.T) {
+	if got := VisibleWidth(Green + strings.Repeat("漢", 20) + RST); got != 40 {
+		t.Errorf("VisibleWidth(20 CJK) = %d, want 40 cells", got)
+	}
+	if ascii := "muxcode-session-name"; VisibleWidth(Green+ascii+RST) != len(ascii) {
+		t.Errorf("control: ASCII width %d, want %d", VisibleWidth(Green+ascii+RST), len(ascii))
+	}
+}
+
+// MUX-151: wrapPlain wraps on cells — no line is wider than w and no wide
+// character is split. Control: ASCII wraps exactly as the rune wrap did.
+func TestWrapPlain_WrapsOnCells(t *testing.T) {
+	for _, line := range wrapPlain(strings.Repeat("漢", 15)+" tail", 10) {
+		if VisibleWidth(line) > 10 {
+			t.Errorf("wrapped line %q is %d cells, over 10", line, VisibleWidth(line))
+		}
+	}
+	if got := strings.Join(wrapPlain(strings.Repeat("漢", 7), 5), "|"); got != "漢漢|漢漢|漢漢|漢" {
+		t.Errorf("wrapPlain(7 CJK, 5) = %q, want 2 per line (a third would split at 5)", got)
+	}
+	if got := strings.Join(wrapPlain("the quick brown fox jumps", 10), "|"); got != "the quick|brown fox|jumps" {
+		t.Errorf("control: ASCII wrap = %q", got)
+	}
+}
+
+// MUX-151: TruncateAnsi and Pad cut on cells and never split a wide
+// character — a budget landing mid-character fits one cell short. Control:
+// ASCII truncates exactly as it always has.
+func TestTruncateAnsi_CutsOnCells(t *testing.T) {
+	cjk := strings.Repeat("漢", 10)
+	for _, c := range []struct {
+		budget int
+		want   string
+	}{
+		{6, "漢漢漢"},
+		{7, "漢漢漢"}, // mid-character: one cell short, never half a glyph
+		{20, cjk},
+	} {
+		if got := TruncateAnsi(cjk, c.budget); got != c.want {
+			t.Errorf("TruncateAnsi(10 CJK, %d) = %q, want %q", c.budget, got, c.want)
+		}
+	}
+	if got := Pad("漢字ab", 7); got != "漢字ab " || VisibleWidth(got) != 7 {
+		t.Errorf("Pad(漢字ab, 7) = %q (%d cells), want one trailing space to 7", got, VisibleWidth(got))
+	}
+	if got := Pad("漢字漢字", 7); got != "漢字漢 " || VisibleWidth(got) != 7 {
+		t.Errorf("Pad(4 CJK, 7) = %q (%d cells), want 3 CJK and a space — exactly 7", got, VisibleWidth(got))
+	}
+	if got := TruncateAnsi(Green+"hello world"+RST, 5); got != Green+"hello"+RST {
+		t.Errorf("control: ASCII truncate = %q", got)
+	}
+}
+
+// MUX-151 review: a zero-width mark at the budget joins the character before
+// it — "é" spelled e + U+0301 fits one cell whole, and Pad keeps it — while
+// the next positive-width rune is still cut, and a control character past the
+// budget (a newline) still ends the cut as it always did.
+func TestTruncateAnsi_KeepsZeroWidthMarksAtBudget(t *testing.T) {
+	for _, c := range []struct {
+		in    string
+		width int
+		want  string
+	}{
+		{"é", 1, "é"},
+		{"éx", 1, "é"},
+		{"ab\ncd", 2, "ab"},
+	} {
+		if got := TruncateAnsi(c.in, c.width); got != c.want {
+			t.Errorf("TruncateAnsi(%q, %d) = %q, want %q", c.in, c.width, got, c.want)
+		}
+	}
+	if got := Pad("é", 1); got != "é" {
+		t.Errorf("Pad(e+U+0301, 1) = %q, want the mark kept", got)
+	}
+}
+
+// MUX-151 review: padVisible fills to exactly w cells — an odd budget over a
+// wide character leaves a cell to pad, not a separator pulled one cell left.
+// Control: ASCII pads as before.
+func TestPadVisible_FillsWideCuts(t *testing.T) {
+	if got := padVisible("漢漢", 3); got != "漢 " || VisibleWidth(got) != 3 {
+		t.Errorf("padVisible(2 CJK, 3) = %q (%d cells), want one CJK and a space", got, VisibleWidth(got))
+	}
+	if got := padVisible("ab", 4); got != "ab  " {
+		t.Errorf("control: ASCII padVisible = %q", got)
+	}
+}
 
 func TestStripAnsi(t *testing.T) {
 	tests := []struct {
