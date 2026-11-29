@@ -232,8 +232,10 @@ cat > "$WORK/mirror.json" <<'EOF'
    {"id": "suite", "type": "send", "role": "test", "action": "test",
     "message": "Run the suite and report"},
    {"id": "after", "type": "send", "role": "review", "action": "review",
-    "message": "Review once the suite is green"}],
- "edges": [{"from": "suite", "to": "after"}]}
+    "message": "Review once the suite is green"},
+   {"id": "after-triage", "type": "wait_human", "message": "Triage the review's findings"}],
+ "edges": [{"from": "suite", "to": "after"},
+   {"from": "after", "to": "after-triage", "outcome": "failure"}]}
 EOF
 
 # The cite shape, mirroring commit-pr-review-loop's gate2 -> c -> push-fixes -> d.
@@ -251,10 +253,12 @@ cat > "$WORK/cite.json" <<'EOF'
    {"id": "push", "type": "send", "role": "commit", "action": "commit",
     "message": "Stage and commit the review-feedback changes, push them, and report the commit sha"},
    {"id": "d", "type": "send", "role": "commit", "action": "comment",
-    "message": "Reply to the PR comments, citing the commit sha reported upstream"}],
+    "message": "Reply to the PR comments, citing the commit sha reported upstream"},
+   {"id": "c-triage", "type": "wait_human", "message": "Triage the failed feedback pass"}],
  "edges": [
    {"from": "gate2", "to": "c"},
    {"from": "c", "to": "push"},
+   {"from": "c", "to": "c-triage", "outcome": "failure"},
    {"from": "push", "to": "d"}]}
 EOF
 

@@ -18,7 +18,7 @@ func linearGraph() *bus.Graph {
 		Nodes: []bus.Node{
 			{ID: "build", Type: bus.NodeSend, Role: "build", Action: "build", Message: "m"},
 			{ID: "test", Type: bus.NodeSend, Role: "test", Action: "test", Message: "m"},
-			{ID: "review", Type: bus.NodeSend, Role: "review", Action: "review", Message: "m"},
+			{ID: "review", Type: bus.NodeSend, Role: "analyze", Action: "analyze", Message: "m"},
 		},
 		Edges: []bus.Edge{
 			{From: "build", To: "test"},
@@ -34,7 +34,7 @@ func fanOutJoinGraph() *bus.Graph {
 		Nodes: []bus.Node{
 			{ID: "start", Type: bus.NodeSend, Role: "build", Action: "build", Message: "m"},
 			{ID: "worker-a", Type: bus.NodeSend, Role: "test", Action: "test", Message: "m"},
-			{ID: "worker-b", Type: bus.NodeSend, Role: "review", Action: "review", Message: "m"},
+			{ID: "worker-b", Type: bus.NodeSend, Role: "analyze", Action: "analyze", Message: "m"},
 			{ID: "barrier", Type: bus.NodeJoin, Join: bus.JoinAll},
 		},
 		Edges: []bus.Edge{
@@ -74,6 +74,7 @@ func gateGraph() *bus.Graph {
 		},
 		Edges: []bus.Edge{
 			{From: "review", To: "gate"},
+			{From: "review", To: "gate", Outcome: bus.OutcomeFailure},
 			{From: "gate", To: "ship"},
 		},
 	}
@@ -164,7 +165,7 @@ func TestRenderGraphFrame_ContainsEveryNode(t *testing.T) {
 		}
 	}
 	// Grid labels name who runs each node — terse ids alone are unreadable.
-	for _, who := range []string{"build:build", "test:test", "review:review"} {
+	for _, who := range []string{"build:build", "test:test", "analyze:analyze"} {
 		if !strings.Contains(frame, who) {
 			t.Errorf("grid label missing agent:task %q:\n%s", who, frame)
 		}

@@ -157,6 +157,7 @@ cat > "$WORK/phaseparse.json" <<'EOF'
  "edges": [
    {"from": "implement", "to": "review"},
    {"from": "review", "to": "update-spec"},
+   {"from": "review", "to": "stuck-gate", "outcome": "failure"},
    {"from": "update-spec", "to": "phase-gate"},
    {"from": "phase-gate", "to": "commit"},
    {"from": "commit", "to": "loop-check"},

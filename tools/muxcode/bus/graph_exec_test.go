@@ -1733,7 +1733,7 @@ func TestExecGateRequestNamesLauncher(t *testing.T) {
 		Name: "t", Start: "gate",
 		Nodes: []Node{
 			{ID: "gate", Type: NodeWaitHuman, Message: "approve"},
-			{ID: "b", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			{ID: "b", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "go"},
 		},
 		Edges: []Edge{{From: "gate", To: "b"}},
 	}
@@ -2114,7 +2114,7 @@ func TestExecJoinQuorumBarrier(t *testing.T) {
 		Nodes: []Node{
 			{ID: "a", Type: NodeSend, Role: "build", Action: "build", Message: "go"},
 			{ID: "b1", Type: NodeSend, Role: "test", Action: "test", Message: "go"},
-			{ID: "b2", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			{ID: "b2", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "go"},
 			{ID: "j", Type: NodeJoin, Join: JoinQuorum, Quorum: 2},
 			{ID: "c", Type: NodeSend, Role: "deploy", Action: "deploy", Message: "go"},
 		},
@@ -2178,7 +2178,7 @@ func TestExecJoinHoldsUntilUnknownMembersApproved(t *testing.T) {
 		Nodes: []Node{
 			{ID: "a", Type: NodeSend, Role: "build", Action: "build", Message: "go"},
 			{ID: "b1", Type: NodeSend, Role: "test", Action: "test", Message: "go"},
-			{ID: "b2", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			{ID: "b2", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "go"},
 			{ID: "j", Type: NodeJoin, Join: JoinAll},
 			{ID: "c", Type: NodeSend, Role: "deploy", Action: "deploy", Message: "go"},
 		},
@@ -2667,7 +2667,7 @@ func TestExecHumanGateNeverPopsModal(t *testing.T) {
 		Name: "t", Start: "gate",
 		Nodes: []Node{
 			{ID: "gate", Type: NodeWaitHuman, Message: "approve"},
-			{ID: "b", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			{ID: "b", Type: NodeSend, Role: "analyze", Action: "analyze", Message: "go"},
 		},
 		Edges: []Edge{{From: "gate", To: "b"}},
 	}
@@ -5649,8 +5649,9 @@ func TestExecMapTaskCarriesOwnership(t *testing.T) {
 		Nodes: []Node{
 			{ID: "fan", Type: NodeMap, Role: "edit", Items: "one,two", Workers: 2, Message: "Handle ${item}"},
 			{ID: "review", Type: NodeSend, Role: "review", Action: "review", Message: "go"},
+			{ID: "triage", Type: NodeWaitHuman, Message: "triage the findings"},
 		},
-		Edges: []Edge{{From: "fan", To: "review"}},
+		Edges: []Edge{{From: "fan", To: "review"}, {From: "review", To: "triage", Outcome: OutcomeFailure}},
 	}
 	run := createTestRun(t, g)
 	tasks := fakeSpawns(t, runTestSession)

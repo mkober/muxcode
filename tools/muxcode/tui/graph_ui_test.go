@@ -1100,7 +1100,7 @@ func nonMutatingGateGraph() *bus.Graph {
 		Nodes: []bus.Node{
 			{ID: "start", Type: bus.NodeSend, Role: "test", Action: "test", Message: "m"},
 			{ID: "gate", Type: bus.NodeWaitHuman, Message: "release the verify step?"},
-			{ID: "after", Type: bus.NodeSend, Role: "review", Action: "review", Message: "m"},
+			{ID: "after", Type: bus.NodeSend, Role: "analyze", Action: "analyze", Message: "m"},
 		},
 		Edges: []bus.Edge{
 			{From: "start", To: "gate"},
