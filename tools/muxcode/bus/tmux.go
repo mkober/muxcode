@@ -55,9 +55,13 @@ func TmuxOutput(args ...string) (string, error) {
 	return tmuxOutputRunner(args...)
 }
 
-// TmuxHasSession checks if a tmux session with the given name exists.
+// TmuxHasSession reports whether tmux has a session named exactly session —
+// the question for a caller that goes on to address it by name. It asks in the
+// exact-match form: a bare name also matches by prefix, so a closed `mux`
+// beside a live `muxcode` read as live (MUX-231). Whether a session is still
+// running, renamed or not, is CheckSession's question.
 func TmuxHasSession(session string) bool {
-	return TmuxRunQuiet("has-session", "-t", session) == nil
+	return TmuxRunQuiet("has-session", "-t", tmuxExact(session)) == nil
 }
 
 // SessionIdleSeconds returns the number of seconds since the most recent tmux

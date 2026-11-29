@@ -240,7 +240,7 @@ func FilterDaemonProcs(procs []DaemonProc, session string) []DaemonProc {
 // relaunch), and marks sessions whose daemon already runs the installed
 // build as Current. A daemon that recorded no identity — one launched from a
 // binary older than the stamp — is never current. sessionExists and
-// daemonBuild are injectable for tests; pass TmuxHasSession and
+// daemonBuild are injectable for tests; pass sessionNotGone and
 // ReadDaemonVersion.
 func PlanUpgrades(procs []DaemonProc, sessionExists func(string) bool, daemonBuild func(string) (Info, bool), installed Info) []UpgradePlan {
 	bySession := map[string]*UpgradePlan{}
@@ -286,7 +286,7 @@ func PlanUpgrades(procs []DaemonProc, sessionExists func(string) bool, daemonBui
 func UpgradeDaemons(opts UpgradeOptions) ([]UpgradeResult, error) {
 	procs, psErr := discoverDaemonProcs()
 	installed := BuildInfo()
-	sessionExists, cycle := TmuxHasSession, relaunchFromHere
+	sessionExists, cycle := sessionNotGone, relaunchFromHere
 	if psErr != nil {
 		sessionExists, cycle = func(string) bool { return true }, restartByRequest
 	}

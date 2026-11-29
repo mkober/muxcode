@@ -445,6 +445,7 @@ muxcode upgrade-daemons [--dry-run] [--force] [--session <name>]
 - Long-lived daemons keep executing the code loaded at their launch — a `make install` that fixes daemon behavior does not reach already-running sessions until they cycle. This command discovers every running `muxcode watch` daemon and monitor process (across all sessions on the machine via `ps`, or via held owner locks when `ps` cannot run — below) and re-launches each from the binary currently on `PATH`.
 - Per session, the **monitor is killed first** (so it cannot resurrect the old daemon mid-cycle), then the daemon, then both are relaunched. Kills use `SIGTERM` with a 2s grace period, escalating to `SIGKILL`.
 - **Orphan cleanup**: daemons whose tmux session no longer exists are killed without relaunch (logged as `daemon-orphan-killed`). Successful upgrades log `daemon-upgraded`.
+- **A renamed session is not an orphan** ([MUX-231](requirements/completed/MUX-231-rename-session-strands-a-live-session.md)). The orphan test is "positively gone" (`bus.CheckSession`): a session whose recorded tmux session id is still listed under another name has its daemon cycled like any other, never killed without relaunch. Before this, `tmux rename-session` followed by `./build.sh` killed the session's daemon for good. See [what a rename does](architecture.md#what-tmux-rename-session-does).
 - **A killed daemon stops its harness first** (MUX-184). The daemon traps `SIGTERM` and `SIGINT`: it stops the headless prompt harness it started — by its own process handle, and any harness its owner locks prove — with TERM, 1.5 s, then KILL, logs `daemon-stopped`, releases its locks and exits. The relaunched daemon starts a fresh harness. Before this, the `SIGTERM` this command sends orphaned the harness to pid 1 on every upgrade. Background `muxcode proc` children are not the daemon's — the CLI starts them — and are left running. A `SIGKILL` gives the daemon no chance; its harness is then found by the orphan reaper through its owner lock.
 - **A daemon whose session is gone ends itself** (MUX-184). Every 10 s, once it has recorded its tmux server's socket, the daemon asks that server whether its session still exists (`checkSessionGone`, `bus.SessionPositivelyGone`). On a positive "no" it stops its harness, reaps the session's other processes through the orphan reaper, logs `daemon-session-gone` and exits — so an orphaned daemon no longer waits for the next `./build.sh` to be killed here as `daemon-orphan-killed`. An unanswered probe, a missing socket record or another server's record all read as "not gone". `MUXCODE_ORPHAN_REAP=0` turns the check off. It leaves the bus directory in place; removing it is the close hook's or `muxcode cleanup`'s.
 - `--dry-run` (`-n`) — list the daemons that would be restarted (and orphans that would be killed) without touching any process.
@@ -617,6 +618,14 @@ Behavior:
   | Bound | At most 10 requests and 4000 bytes, cut between whole requests; the first is always shown, and `[N more re-driven request(s) not shown]` counts the rest. Only the requests shown are counted as delivered (`force-redrive … <shown> of <n> in-flight task(s)`) |
 
   The stall watchdog and the graph executor's own re-drive type the same text. The watchdog re-drives one stalled task at a time with that task placed first (`ForceDeliverFor`), so the task whose retry is being spent is always the one shown, never one cut off by the bound. Before MUX-232 it was the wake notification — the payload cut at 80 characters, no id, no reply command — which an agent could act on and not answer.
+
+**A renamed session** ([MUX-231](requirements/completed/MUX-231-rename-session-strands-a-live-session.md)): after `tmux rename-session`, `deliver` cannot reach the panes by the name it has, and says so rather than "not found":
+
+```
+session "<old>" is renamed to "<new>": its panes cannot be reached by name until it is renamed back (tmux rename-session -t =<new> <old>)
+```
+
+The session stays supervised meanwhile — its monitor and inbox listeners keep running — and renaming it back re-delivers what queued, with no restart. A `muxcode send` into a renamed session still succeeds and prints the same remedy on stderr. One helper answers "is this session there?" for every caller, `bus.CheckSession`; see [what a rename does](architecture.md#what-tmux-rename-session-does).
 
 **Prefer `muxcode deliver` over manual `tmux send-keys` wake-ups** — manual text+Enter in one pty write is the known dropped-Enter pitfall.
 
@@ -1731,7 +1740,10 @@ Before this, `--since` kept the default limit: `lifecycle show --since 8h` retur
 | daemon | agent-health-fail | warn | Agent health check failed |
 | daemon | agent-restart | warn | Agent restart attempted |
 | daemon | agent-recovered | info | Agent came back |
-| monitor | session-gone | info | tmux session gone, monitor exiting |
+| monitor | session-gone | info | tmux session positively gone, monitor exiting. Not written for a renamed session or a tmux that could not be asked (MUX-231) |
+| daemon | session-renamed | warn | The daemon found its session's recorded id under another name: `<old> → <new>; wake-ups and deliver wait on: <remedy>`. Once per rename, with one `session-renamed` event to edit |
+| daemon | session-renamed-back | info | The session carries its own name again; every role's notified markers were cleared so queued messages are re-woken |
+| daemon | session-renamed-state-failed | warn | The daemon could not write or remove `<bus dir>/session-renamed`, the file that keeps a rename reported once across daemon restarts |
 | monitor | stale-detected | warn | Daemon keepalive stale |
 | monitor | watcher-restart | info | Daemon restarted by monitor |
 | cleanup | session-cleanup | info | Bus directory removed, after the session's processes were reaped |

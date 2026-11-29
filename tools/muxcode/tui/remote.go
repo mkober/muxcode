@@ -510,7 +510,9 @@ func (ui *RemoteUI) renderSessionDetail() string {
 	// Session header
 	writeLine("")
 	sessionStatus := fmt.Sprintf("%sdead%s", Red, RST)
-	if bus.TmuxHasSession(ui.detailSession) {
+	if live := bus.CheckSession(ui.detailSession); live.RenamedTo != "" {
+		sessionStatus = fmt.Sprintf("%srenamed to %s%s", Yellow, live.RenamedTo, RST)
+	} else if !live.Gone {
 		sessionStatus = fmt.Sprintf("%salive%s", Green, RST)
 	}
 	writeLine(fmt.Sprintf("  %s%s%s%s  %s",

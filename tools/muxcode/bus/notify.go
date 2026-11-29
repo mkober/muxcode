@@ -580,12 +580,8 @@ func Notify(session, role string) error {
 	// works regardless of tmux state.
 	writeTriggerNotify(session, role)
 
-	// Guard: verify the tmux session exists before any tmux commands.
-	// Without this, tmux display-message silently falls through to the
-	// current pane, causing test/demo sessions to leak notifications
-	// into the user's live session.
-	if err := exec.Command("tmux", "has-session", "-t", session).Run(); err != nil {
-		return nil // session doesn't exist — nothing to notify
+	if !CheckSession(session).Present {
+		return nil // no pane by this name: tmux would fall through to the caller's own pane
 	}
 
 	// Skip harness panes — the harness polls inbox directly
@@ -1034,7 +1030,7 @@ func composerHasText(content string) bool {
 // Best-effort: errors are logged but not returned, since the message is
 // already in the inbox and will be seen on the next inbox read or poll.
 func notifyDisplayMessage(session, role string) error {
-	if err := exec.Command("tmux", "has-session", "-t", session).Run(); err != nil {
+	if !CheckSession(session).Present {
 		return nil
 	}
 
