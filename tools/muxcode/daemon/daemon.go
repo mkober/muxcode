@@ -80,8 +80,9 @@ type Daemon struct {
 	taskLastPaneContent map[string]string // role → last pane hash, skips identical re-processing
 
 	lastIdleTaskCheck int64
-	idleTaskFirstSeen map[string]int64 // taskID → when first observed idle with in-flight task
-	idleTaskRetried   map[string]bool  // taskID → request already re-queued once
+	idleTaskFirstSeen map[string]int64  // taskID → when first observed idle with in-flight task
+	idleTaskRetried   map[string]bool   // taskID → request already re-queued once
+	idleTaskDeclined  map[string]string // taskID → why its idle-task-rescue-declined row was written this episode (MUX-240)
 
 	lastHeartbeatCheck int64
 	heartbeatInterval  int // seconds; 0 = disabled
@@ -237,6 +238,7 @@ func New(session string, pollSecs, debounceSecs int) *Daemon {
 		taskLastPaneContent:   make(map[string]string),
 		idleTaskFirstSeen:     make(map[string]int64),
 		idleTaskRetried:       make(map[string]bool),
+		idleTaskDeclined:      make(map[string]string),
 		lastHeartbeatCheck:    now,
 		heartbeatInterval:     bus.AgentHeartbeatInterval(),
 		lastDiskPressureCheck: now,
@@ -4062,6 +4064,12 @@ func idleRescueExcluded(role string) bool {
 // capped, loud failure) owns them — see bus.GraphOwnsTask for the hold this
 // watchdog caused by acting first.
 //
+// A role that owns live background work — a running proc, or a spawn worker
+// it started (bus.LiveBackgroundWork) — is waiting on it, not ignoring the
+// request, and a pane showing an agent exit banner is dead, the agent-health
+// road's to report: either declines the rescue (declineIdleRescue), and a
+// rescue resumed after live work ends starts a fresh grace period (MUX-240).
+//
 // An active interval resets only idleTaskFirstSeen; idleTaskRetried
 // deliberately survives it. The re-queue is one per task: an agent that
 // consumes each re-queue (going active), then idles again without
@@ -4077,6 +4085,10 @@ func (d *Daemon) checkIdleTaskCompletion() {
 // without tmux, where IsAgentIdle reads every agent as active.
 var agentIdleFn = bus.IsAgentIdle
 
+// rescuePaneCaptureFn captures the idle role's pane for the no-answer notice
+// and the dead-pane check; a seam for the same reason as agentIdleFn.
+var rescuePaneCaptureFn = bus.TmuxCapturePaneLines
+
 func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 	if now-d.lastIdleTaskCheck < 10 {
 		return
@@ -4086,12 +4098,14 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 	// Find in-flight tasks
 	tasks, err := bus.ListTasks(d.session, bus.TaskInFlight)
 	if err != nil || len(tasks) == 0 {
-		// Clean up tracking state when no in-flight tasks exist
 		for k := range d.idleTaskFirstSeen {
-			delete(d.idleTaskFirstSeen, k)
+			d.forgetIdleTask(k)
 		}
 		for k := range d.idleTaskRetried {
-			delete(d.idleTaskRetried, k)
+			d.forgetIdleTask(k)
+		}
+		for k := range d.idleTaskDeclined {
+			d.forgetIdleTask(k)
 		}
 		return
 	}
@@ -4107,8 +4121,7 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			continue
 		}
 		if _, _, owned := bus.GraphOwnsTask(d.session, task.ID); owned {
-			delete(d.idleTaskFirstSeen, task.ID)
-			delete(d.idleTaskRetried, task.ID)
+			d.forgetIdleTask(task.ID)
 			continue // executor-owned — see doc comment
 		}
 
@@ -4122,6 +4135,13 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			// Agent is active — reset tracking for this task
 			delete(d.idleTaskFirstSeen, task.ID)
 			continue
+		}
+		if work := bus.LiveBackgroundWork(d.session, task.To); work != "" {
+			d.declineIdleRescue(task, declinedLiveWork, "it owns live background work: "+work)
+			continue
+		}
+		if d.idleTaskDeclined[task.ID] == declinedLiveWork {
+			delete(d.idleTaskDeclined, task.ID) // the work ended: a later decline is a new episode
 		}
 
 		// Agent is idle with an in-flight task — track grace period
@@ -4141,8 +4161,7 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 		// case CompleteTask already flipped the status.
 		freshTask, freshErr := bus.ReadTask(d.session, task.ID)
 		if freshErr != nil || freshTask.Status != bus.TaskInFlight {
-			delete(d.idleTaskFirstSeen, task.ID)
-			delete(d.idleTaskRetried, task.ID)
+			d.forgetIdleTask(task.ID)
 			continue
 		}
 
@@ -4178,17 +4197,20 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 		}
 
 		// Phase 2: retry exhausted — a no-answer notice, never a response.
+		target := bus.PaneTarget(d.session, task.To)
+		paneContent, err := rescuePaneCaptureFn(target, 50)
+		if err != nil {
+			paneContent = "(pane capture failed)"
+		}
+		if bus.PaneShowsExitBanner(paneContent) {
+			d.declineIdleRescue(task, declinedDeadPane, "its pane shows an agent exit banner — a dead agent is the agent-health road's to report")
+			continue
+		}
 		fmt.Printf("  %s  Detected idle %s with unresponded task %s (idle %ds, retried) — sending no-answer notice\n",
 			ts, task.To, task.Action, now-firstSeen)
 		bus.LogLifecycle(d.session, "warn", "daemon", "idle-task-rescue",
 			fmt.Sprintf("%s idle with unresponded task %s from %s (idle %ds, retry exhausted)",
 				task.To, task.Action, task.From, now-firstSeen))
-
-		target := bus.PaneTarget(d.session, task.To)
-		paneContent, err := bus.TmuxCapturePaneLines(target, 50)
-		if err != nil {
-			paneContent = "(pane capture failed)"
-		}
 
 		// Truncate for the message payload
 		payload := paneContent
@@ -4210,9 +4232,7 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 		// Log to console history so the left-pane console view updates.
 		logTaskToConsoleHistory(d.session, task.To, task.Action, payload, false)
 
-		// Clean up tracking state
-		delete(d.idleTaskFirstSeen, task.ID)
-		delete(d.idleTaskRetried, task.ID)
+		d.forgetIdleTask(task.ID)
 
 		// Notify the requester
 		_ = bus.Notify(d.session, task.From)
@@ -4233,6 +4253,41 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			delete(d.idleTaskRetried, k)
 		}
 	}
+	for k := range d.idleTaskDeclined {
+		if !taskIDs[k] {
+			delete(d.idleTaskDeclined, k)
+		}
+	}
+}
+
+// forgetIdleTask drops every piece of the idle rescue's bookkeeping for one task.
+func (d *Daemon) forgetIdleTask(id string) {
+	delete(d.idleTaskFirstSeen, id)
+	delete(d.idleTaskRetried, id)
+	delete(d.idleTaskDeclined, id)
+}
+
+// The two reasons the idle rescue declines a task (MUX-240).
+const (
+	declinedLiveWork = "live-work"
+	declinedDeadPane = "dead-pane"
+)
+
+// declineIdleRescue holds the idle rescue off one task (MUX-240): no re-queue,
+// no no-answer notice, no timeout from this road — the task's own timeout still
+// bounds it. The grace period restarts, so a rescue that later proceeds waits a
+// full grace period from the moment the reason ends. One
+// idle-task-rescue-declined row per task per episode, not one per 10 s check;
+// an episode is one kind of reason, so a dead pane that stays dead is not
+// re-reported each grace cycle, and live work ending opens a new one.
+func (d *Daemon) declineIdleRescue(task bus.Task, kind, reason string) {
+	delete(d.idleTaskFirstSeen, task.ID)
+	if d.idleTaskDeclined[task.ID] == kind {
+		return
+	}
+	d.idleTaskDeclined[task.ID] = kind
+	bus.LogLifecycle(d.session, "info", "daemon", "idle-task-rescue-declined",
+		fmt.Sprintf("%s idle with unresponded task %s (%s) from %s — not rescued: %s", task.To, task.ID, task.Action, task.From, reason))
 }
 
 // logTaskToConsoleHistory writes a history entry to the role's console history
