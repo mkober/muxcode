@@ -47,9 +47,16 @@ here (tables below). Each parked defect keeps its Defects rank.
 | MUX-243 | 0/20 | [#256](https://github.com/mkober/muxcode/issues/256) | Parked at filing 2026-11-24 by plan, not on a user decision: five design questions unanswered (surface, what a halt stops, a graph-owned dispatch, who may halt, a resumed conversation) |
 | MUX-244 | 1/18 | [#257](https://github.com/mkober/muxcode/issues/257) | Parked at filing 2026-11-24 by plan, not on a user decision: the check's mechanical form is undecided. Phase 1 (prose) could be worked without it |
 | MUX-245 | 0/12 | [#258](https://github.com/mkober/muxcode/issues/258) | Parked at filing 2026-11-24 by plan, not on a user decision: whether the rule is enforced, where, and how authorship is known. Phase 1 (prose) could be worked without them |
+| MUX-250 | 0/15 | [#289](https://github.com/mkober/muxcode/issues/289) | Parked at filing 2026-11-30 by plan, not on a user decision: split from MUX-247 on edit's call, it carries that spec's two open decisions — skip under the sandbox or fix the fixtures, and how the sandbox is detected — which are the user's. MUX-247's cause-per-test table, which they read, was recorded 2026-11-30 |
 
 MUX-223 and MUX-225 were parked at filing and unparked 2026-11-14 once the user's decisions,
 relayed by edit, were recorded in each spec.
+
+MUX-247 was parked 2026-11-29 by plan, not on a user decision, and unparked 2026-11-30 on the
+user's request relayed by edit to run and ship its Phase 1. Closed the same day at 25/25, diagnosed and not
+fixed: 15 of the ticks are its remedy — 10 steps and five criteria — deferred to MUX-250, a split
+that was edit's call and is flagged for the user. The other ten are one criterion, Phase 1 and
+its integration test, all done.
 
 **Unparked 2026-11-15** on the user's decisions, relayed by edit and recorded in each spec with its
 criteria and phases rewritten to them:
@@ -129,7 +136,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | 4 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 5 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 6 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 7 | 6 | [`MUX-247`](./MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) | The bus suite fails under Codex's opt-in `workspace-write` sandbox | Medium | — |
+| 7 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 
 ### Reliability & observability
 
@@ -173,7 +180,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-247`](./MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) | The Bus Suite Fails Under Codex's Opt-In Workspace-Write Sandbox | Medium | — |
+| [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Make the Suite Pass Under Codex's Opt-In Workspace-Write Sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 | [`MUX-201`](./MUX-201-non-hook-prompt-and-generated-body-drift.md) | Non-Hook Prompt Text and Generated Agent Bodies Drift From the Definition | Medium | [MUX-142](../completed/MUX-142-spawn-worker-delegates-into-wrong-tree.md) |
 | [`MUX-140`](./MUX-140-jira-issue-creation.md) | Jira Issue Creation From MuxCode | High | — |
 | [`MUX-017`](./MUX-017-gemini-cli-provider.md) | Gemini CLI provider | High | — |
@@ -407,6 +414,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-240`](../completed/MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md) | Idle-Task Rescue Re-Queues and Times Out a Task Whose Role Still Has Live Background Work |
 | [`MUX-239`](../completed/MUX-239-validate-accepts-a-review-node-with-no-failure-route.md) | `Validate()` Accepts a Graph Whose Review Node Has No Failure Route |
 | [`MUX-238`](../completed/MUX-238-nothing-fails-when-a-test-binds-a-socket.md) | Nothing Fails When a Test Binds a Socket |
+| [`MUX-247`](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) | The Bus Suite Fails Under Codex's Opt-In Workspace-Write Sandbox |
 
 ## Ideas without specs
 
