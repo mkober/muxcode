@@ -131,7 +131,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 0 | [`MUX-215`](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) | `./test.sh` fails, passes on rerun, and nothing recorded which test failed | High | — · ⇄ [MUX-213](../completed/MUX-213-unrequested-test-runs-fire-review-chain-and-reviews-answer-twice.md) |
-| 2 | 1 | [`MUX-251`](./MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured branch time never reaches the spec's Time Tracking table: a graph-run review gets no daemon `verify-spec`, and no graph node asks for time | High | ⇄ [MUX-219](../completed/MUX-219-graph-run-review-fires-verify-spec-twice.md) |
+| 2 | 1 | [`MUX-251`](./MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured branch time never reaches the spec's Time Tracking table: a graph-run review gets no daemon `verify-spec`, and no graph node asks for time; close-out records it too | High | ⇄ [MUX-219](../completed/MUX-219-graph-run-review-fires-verify-spec-twice.md) |
 | 3 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 | 4 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
 | 5 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |

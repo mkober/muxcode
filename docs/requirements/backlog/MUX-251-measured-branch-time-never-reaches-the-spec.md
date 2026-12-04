@@ -107,22 +107,52 @@ in `cmd/branchtime.go`, where it is computed. The loss is silent by construction
 
 ## Decisions
 
-### Proposed by plan, not confirmed by the user
+### Confirmed by the user, 2026-12-04
 
-| # | Proposal | Why |
+Relayed by edit, in the user's words: "use plan proposals, record at close out, need to verify
+that the specs are being closed before a PR is created, sometimes it stays in drafts".
+
+| # | Decision | Why |
 |---|----------|-----|
-| 1 | A run owns a review's verification only when a `verify-spec` node is reachable from that review node in the run's own graph. Otherwise the daemon fires as it does for a hand-requested review | It is the assumption `graphOwnedReview` already states, checked instead of assumed. MUX-219's single-verify result is unchanged for 50 and 55 |
-| 2 | A graph `verify-spec` dispatch names the branch for time recording under the daemon's rule: omitted on an ignored branch, omitted when the repo directory cannot be resolved | One rule for both senders, so plan's procedure needs no second case |
+| 1 | A run owns a review's verification only when a `verify-spec` node is reachable from that review node in the run's own graph. Otherwise the daemon fires as it does for a hand-requested review | Plan's proposal, confirmed. It is the assumption `graphOwnedReview` already states, checked instead of assumed. MUX-219's single-verify result is unchanged for 50 and 55 |
+| 2 | A graph `verify-spec` dispatch names the branch for time recording under the daemon's rule: omitted on an ignored branch, omitted when the repo directory cannot be resolved | Plan's proposal, confirmed. One rule for both senders, so plan's procedure needs no second case |
+| 3 | Time is also recorded at close-out. Closing a spec writes its `## Time Tracking` row from the ledger, whatever happened at `verify-spec` | The user's choice ("record at close out"). Close-out is the one step every finished spec passes, so a spec whose reviews never fired a `verify-spec` still gets its row |
 
-Both restore behaviour the docs already describe; neither adds a surface. If the user wants
-either done differently, this section is where it is recorded.
+**How Decision 3 is carried out — plan's reading, for the user to correct.**
 
-### Open — the user's, not blocking this spec
+- A graph `close-spec` dispatch names the branch under the same rule as Decision 2, from the
+  same shared function.
+- Plan records time on every close-out, by graph or by hand. When the message names no branch,
+  plan reads the current branch itself and skips only an ignored one.
+- Folding Decision 3 into this spec, not a new one, was edit's call: lost time is the defect.
 
-| # | Question | What bears on it |
-|---|----------|------------------|
-| 3 | Should time recording stop depending on `verify-spec` at all? | Roads that never fire one still lose time after this fix: no active spec, a review that never passes, a PR closed without review, a session with no review cycle. A record at close-out or ship, or a notice when a branch ships with unrecorded seconds, would cover them. That is a design, not a repair, and would be its own spec |
-| 4 | Backfill the three completed specs and bring PBP1-5340 up to date? | The ledger holds every figure. Plan in each of those sessions can record them on request. Not done by this spec |
+**What close-out recording does not reach.**
+
+- A spec that never closes out. A PR opened with its spec still in `drafts/` records nothing
+  here. [MUX-252](./MUX-252-pr-created-with-spec-still-in-drafts.md) covers that road.
+- `55-defect-backlog-loop` works each defect on `main` and creates the branch at ship. `main` is
+  on the ignore list, so its close-out names no branch. Whether the ledger holds any time for a
+  55-shipped defect is not established; Phase 1 checks it.
+- Time spent after close-out, such as PR review fixes. The ledger keeps it; no later step
+  copies it.
+
+### Decision 4: backfill — decided and done, 2026-12-04
+
+The user, relayed by edit: "backfill the four specs too". Plan wrote each row from the ledger
+that day at 12:33 and marked it recorded. All four edits are uncommitted in their own repos.
+
+| Story | Spec | Row written | Ledger seconds | Repo's branch at the time |
+|-------|------|-------------|----------------|---------------------------|
+| PBP1-5348 | is-advising-gateway, `completed/` | 1h 47m, new section | 6447 | `PBP1-5101-appstate-registrations` |
+| PBP1-5343 | is-advising-gateway, `completed/` | 1h 43m, new section | 6198 | `PBP1-5101-appstate-registrations` |
+| PBP1-5336 | is-admissions-gateway, `completed/` | 1h 35m, new section | 5708 | `PBP1-5336-add-studentinfo-aps` |
+| PBP1-5340 | is-service-providers-gateway, `drafts/` | 1h 12m, was 40m | 4338 | `PBP1-5340-disable-appstate-elsmere-api` |
+
+- PBP1-5348 and PBP1-5336 read higher than in the table under "What was observed": their
+  ledgers accrued between 2026-12-03 and the backfill.
+- PBP1-5336 is that repo's current branch and still accrues, so its row goes stale again until
+  this spec ships.
+- The two is-advising-gateway edits sit in a tree checked out on another story's branch.
 
 ## Requirements
 
@@ -139,6 +169,16 @@ either done differently, this section is where it is recorded.
       `## Time Tracking` row equals the ledger's `formatted` total and `unrecordedSeconds` is 0
 - [ ] **Negative control:** a failing review in a run with no verify node still sends plan nothing
       and writes `plan-verify-withheld` — the verdict gate is unchanged
+- [ ] A graph `close-spec` dispatch on a tracked branch asks for time recording and names the
+      branch; on an ignored branch it does not
+- [ ] A spec closed out with no `verify-spec` ever answered for it has a `## Time Tracking` row
+      equal to the ledger's `formatted` total, and `unrecordedSeconds` is 0
+- [ ] A close-out by hand, whose message names no branch, records the current branch's time the
+      same way
+- [ ] **Negative control:** a close-out on an ignored branch writes no row and creates no
+      `## Time Tracking` section
+- [ ] **Negative control:** a close-out refused for open items records no time and changes
+      nothing in the spec
 - [ ] Phase 1's table records, for each of the four stories, which road its reviews took, or that
       the evidence is gone
 - [ ] `docs/architecture.md` and `CLAUDE.md` state when a run owns a review's verification, and
@@ -184,15 +224,27 @@ either done differently, this section is where it is recorded.
       conditions, from one shared function
 - [ ] Unit tests: tracked branch named; ignored branch omitted; unresolvable repo directory omitted
 
-### Phase 4: Docs
+### Phase 4: Close-out records time
 
-- [ ] `docs/architecture.md`: the spec-verification section states the ownership test and that
-      both senders carry the time request
-- [ ] `CLAUDE.md`: the Spec verification constraint, the same two facts
+- [ ] The `close-spec` nodes of `50-spec-to-pr` and `55-defect-backlog-loop` carry the time
+      request from Phase 3's shared function, under the same conditions
+- [ ] `agents/planner.md`: close-out records branch time before the spec moves, by the existing
+      recording procedure; with no branch named, plan reads the current branch and skips only an
+      ignored one; a refused close-out records nothing
+- [ ] Plan's close-out reply states the total recorded, or why none was
+- [ ] Unit tests: both builtin `close-spec` messages name a tracked branch and omit an ignored one
+- [ ] Record what Phase 1 found for 55-shipped defects and, if they lose their time on `main`,
+      stop for the user before Phase 5
+
+### Phase 5: Docs
+
+- [ ] `docs/architecture.md`: the spec-verification section states the ownership test, that
+      both senders carry the time request, and that close-out records time
+- [ ] `CLAUDE.md`: the Spec verification constraint, the same three facts
 - [ ] `agents/planner.md`: say that a graph `verify-spec` may name a branch and is handled like
       the daemon's
 
-### Phase 5: Integration test
+### Phase 6: Integration test
 
 - [ ] Create `scripts/test-graph-owned-verify-time.sh`: scratch daemon on a private tmux server, a
       committed scratch repo on a tracked branch with an active spec, the script playing review
@@ -203,7 +255,11 @@ either done differently, this section is where it is recorded.
       run's, and it names the branch
 - [ ] Test: plan's stand-in follows the recording procedure against a seeded ledger; the spec row
       equals the ledger total and `unrecordedSeconds` reads 0
-- [ ] **Negative control:** on `main` neither `verify-spec` names a branch
+- [ ] Test: a spec closed out by a graph `close-spec` with no `verify-spec` answered before it
+      gets its row from the ledger, and `unrecordedSeconds` reads 0
+- [ ] **Negative control:** a close-out refused for an open item leaves the spec byte-identical
+      and the ledger's `lastRecordedSeconds` unchanged
+- [ ] **Negative control:** on `main` neither `verify-spec` nor `close-spec` names a branch
 - [ ] **Negative control:** a failing review in the no-verify-node run sends plan nothing
 - [ ] **Control:** a build from a copy with Phase 2's reachability test removed writes
       `plan-verify-graph-owned` for the `30`-shaped run and sends plan nothing — the 2026-11-20 row
@@ -211,12 +267,15 @@ either done differently, this section is where it is recorded.
 
 ## Out of scope
 
-- Recording time on roads that fire no `verify-spec` — Decision 3.
-- Backfilling specs in other repositories — Decision 4.
+- Making a PR wait for close-out —
+  [MUX-252](./MUX-252-pr-created-with-spec-still-in-drafts.md).
+- Recording time for a spec that never closes out, or for work after close-out.
+- Backfilling specs in other repositories. Done by hand on 2026-12-04 — Decision 4.
 - Jira worklogs. `branch-time log-jira` reads the ledger, not the spec.
 - PBP1-5338, which has no spec and no ledger row.
 
 ## Status
 
-**Backlog** — filed 2026-12-03, 0/27, not started. Not parked: Decisions 1 and 2 are plan's
-proposals for a repair and are flagged for the user; Decisions 3 and 4 block nothing here.
+**Backlog** — filed 2026-12-03, 0/39, not started. Not parked: the user confirmed Decisions 1
+to 3 on 2026-12-04, and Decision 4, the backfill, was decided and done the same day. Recording
+at close-out added 12 items that day.
