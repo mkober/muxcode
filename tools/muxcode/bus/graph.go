@@ -372,6 +372,12 @@ func (g *Graph) validateReviewRoutes(v *GraphValidation) {
 	}
 }
 
+// isPlanRole reports whether a node's role reaches plan's inbox — plan itself,
+// an alias, or the hosted docs role, which delivers to plan.
+func isPlanRole(role string) bool {
+	return WindowForRole(NormalizeBusRole(role)) == "plan"
+}
+
 // VerifyNodeReachable reports a plan verify-spec send node reachable from
 // reviewNode along the graph's edges, any outcome and loop edges included — the
 // node that owns that review's verification (MUX-251). With none the run
@@ -394,7 +400,7 @@ func (g *Graph) VerifyNodeReachable(reviewNode string) (string, bool) {
 				continue
 			}
 			seen[to] = true
-			if n := g.node(to); n != nil && n.Type == NodeSend && n.Action == "verify-spec" && NormalizeBusRole(n.Role) == "plan" {
+			if n := g.node(to); n != nil && n.Type == NodeSend && n.Action == "verify-spec" && isPlanRole(n.Role) {
 				return to, true
 			}
 			queue = append(queue, to)

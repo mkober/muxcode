@@ -108,3 +108,23 @@ func TestGraphSendMessage_BuiltinCloseSpecCarriesBranchTime(t *testing.T) {
 		})
 	}
 }
+
+// A verify-spec or close-spec addressed to the hosted docs role reaches plan,
+// so it carries the time request too.
+func TestGraphSendMessage_DocsRoleCarriesBranchTime(t *testing.T) {
+	t.Setenv("MUXCODE_BRANCH_TIME_IGNORE", "main")
+	g, err := ParseGraph([]byte(`{"name":"d","start":"verify","nodes":[
+		{"id":"verify","type":"send","role":"docs","action":"verify-spec","message":"Verify the spec"},
+		{"id":"close","type":"send","role":"docs","action":"close-spec","message":"Close the spec"}],
+		"edges":[{"from":"verify","to":"close"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := createTestRun(t, g)
+	branchRepo(t, "MUX-251-docs")
+	for _, id := range []string{"verify", "close"} {
+		if m := graphSendMessage(runTestSession, run, g.node(id)); !strings.Contains(m.Payload, "record active time for branch MUX-251-docs") {
+			t.Errorf("%s to docs does not name the branch: %q", id, m.Payload)
+		}
+	}
+}

@@ -40,7 +40,7 @@ private_tmux_init() {
   mkdir -p "$1"
   local sockdir
   sockdir="$(cd "$1" && pwd -P)/tmux-$(id -u)"
-  if [ "${#sockdir}" -gt 80 ]; then
+  if [ "$(printf %s "$sockdir" | wc -c)" -gt 80 ]; then
     PRIVATE_TMUX_OWNED_DIR="$(mktemp -d /tmp/mxt.XXXXXX)"
     export TMUX_TMPDIR="$PRIVATE_TMUX_OWNED_DIR"
   else

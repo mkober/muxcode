@@ -1568,7 +1568,7 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 // daemon's duplicate; close-out is the one step every finished spec passes.
 func graphSendMessage(session string, run *GraphRun, n *Node) Message {
 	body := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
-	if (n.Action == "verify-spec" || n.Action == "close-spec") && NormalizeBusRole(n.Role) == "plan" {
+	if (n.Action == "verify-spec" || n.Action == "close-spec") && isPlanRole(n.Role) {
 		body += BranchTimeInstruction(session, SessionRepoDir(session))
 	}
 	msg := seedVerdictToken(n.Action, body)

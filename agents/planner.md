@@ -301,7 +301,7 @@ Every close-out records the branch's time, whatever happened at `verify-spec` �
    - `accruesTo` set (on `main` during a `55-defect-backlog-loop` run, the defect's ship branch) — record **that** branch: re-read `muxcode branch-time show --branch <accruesTo> --json` and use its totals, never `main`'s `seconds` or `formatted`.
    - `ignored` false — record `branch`.
    - `ignored` true with no `accruesTo`, or no branch (detached HEAD) — skip recording, and never create a `## Time Tracking` section.
-3. **Record before the spec moves**, by the procedure under "Recording branch active time" above: upsert the row from the ledger's `formatted`, never regress, then `muxcode branch-time record --branch <branch>` naming the branch from step 2.
+3. **Record before the spec moves**, by the procedure under "Recording branch active time" above: upsert the row from the ledger's `formatted`, never regress, then `muxcode branch-time record --secs <n> --branch <branch>` naming the branch from step 2, where `<n>` is the total you actually wrote into the row (step 4 of that procedure) — without `--secs` the command exits 1, the watermark never moves and `unrecordedSeconds` stays positive.
 4. **State the result in the reply**: the total recorded and the branch, or why none was — `main` is ignored, detached HEAD, or the close-out was refused.
 
 ### What to check off

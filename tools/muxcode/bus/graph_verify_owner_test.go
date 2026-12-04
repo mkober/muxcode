@@ -69,3 +69,26 @@ func TestVerifyNodeReachable_UserTemplates(t *testing.T) {
 		})
 	}
 }
+
+// A verify-spec addressed to the hosted docs role reaches plan's inbox, so it
+// owns the review as plan's own would; another role's verify-spec does not.
+func TestVerifyNodeReachable_HostedDocsRole(t *testing.T) {
+	for _, tc := range []struct {
+		role  string
+		owned bool
+	}{{"docs", true}, {"plan", true}, {"edit", false}} {
+		t.Run(tc.role, func(t *testing.T) {
+			g, err := ParseGraph([]byte(`{"name":"u","start":"review","nodes":[
+				{"id":"review","type":"send","role":"review","action":"review","message":"r"},
+				{"id":"verify","type":"send","role":"` + tc.role + `","action":"verify-spec","message":"v"},
+				{"id":"fix","type":"send","role":"edit","action":"fix","message":"f"}],
+				"edges":[{"from":"review","to":"verify"},{"from":"review","to":"fix","outcome":"failure"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := g.VerifyNodeReachable("review"); ok != tc.owned {
+				t.Errorf("owned = %v, want %v", ok, tc.owned)
+			}
+		})
+	}
+}
