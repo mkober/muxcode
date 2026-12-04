@@ -84,7 +84,9 @@ A send takes its payload from exactly one source (MUX-010; `resolvePayload`, `pa
 
 **The warning block.** An inline payload that holds a newline or exceeds 500 characters prints a block on stderr, every line prefixed `!! `: a `WARNING` header, one `cause:` line per cause, the consequence — a command line carrying it misses the `Bash(muxcode *)` permission glob, so the agent gets a permission prompt instead of the send — and the two remedies (`--payload-file <path>` or `-`; a `/tmp/<name>.md` file plus a one-line pointer). The payload is still sent: a warning is not a refusal, so do not send that message again — a second copy duplicates the work once the dedup window has passed. Send the next one by reference.
 
-**Strict mode.** With `MUXCODE_SEND_STRICT` on, that same payload is refused instead: the block is printed, then `NOT SENT`, exit 1, and nothing is written to either inbox or the bus log. The refusal reads the warning's own predicate, so the two never disagree. It is off by default; see [Configuration](configuration.md) for the values.
+**Strict mode.** With `MUXCODE_SEND_STRICT` on, that same payload is refused instead: the block is printed, then `NOT SENT`, exit 1, and nothing is written to either inbox or the bus log. The refusal reads the warning's own predicate, so the two never disagree. It is off by default; see [Configuration](configuration.md) for the values. `MUXCODE_SEND_STRICT` is on unless empty, `0`, `false`, `no` or `off`.
+
+**Delegation message hygiene.** Sends are short, single-line and intent-level — `validatePayload()` flags newlines or >500 chars, and such a payload misses the `Bash(muxcode *)` glob and prompts instead of delivering. The `!!`-prefixed stderr block is `payloadWarningBlock`; strict mode refuses instead — NOT SENT, exit 1, nothing written (MUX-010). Delegate intent, not pre-baked commit messages or file lists. Prefer `--track`; `--wait` only when the result is needed next — a blocking `--wait` prints `still waiting on <role> (<n>s elapsed)` to stderr every 30 s, liveness, not failure. Re-requests must state what changed — an identical re-send reads as a duplicate. Long content goes **by reference** — `muxcode send <to> <action> --payload-file <path>` or `-` for stdin, one source only, sent byte for byte with no warning — or in `/tmp/<name>.md` with a one-line pointer. A multi-line payload is flattened (` ⏎ `) on every road that types it into a pane, and `FormatMessage` indents its continuation lines so none can forge a `To reply:` header. Reply IDs are looked up, never reconstructed; a reply whose action does not match your request is suspect.
 
 **How a receiver sees a multi-line payload.**
 
@@ -115,6 +117,7 @@ A send takes its payload from exactly one source (MUX-010; `resolvePayload`, `pa
 | Nothing can read the addressed role's inbox (MUX-145; any message type) | `bus.Send` → `ErrNoConsumer` (`refuseWithoutConsumer`, `bus/consumer.go`) | Written to an inbox nobody read |
 | A **response** carries a `--reply-to` naming no message, and the sender holds no single open request from the role it is replying to (MUX-225) | `bus.ResolveResponseReplyTo` → `ErrReplyToUnknown` (`bus/reply_to.go`), before the message is built; a `reply-to-unknown` lifecycle row; a reply command printed for each open request. With exactly one such request the reply is attached to it instead (`reply-to-repaired`) | `Sent`, correlated to nothing — the request it meant stayed open until its task expired; on 2026-11-14 a passing test run failed its graph node that way |
 | A **response** repeats the last response delivered on the same `(from, to, action)` within the window (MUX-175) | `bus.Send` → `ErrResponseSuppressed` (`brakeRepeatedResponse`, `bus/response_brake.go`); a `response-suppressed` lifecycle row; the message ends "a response with nothing new needs no reply" | Delivered — two agents could acknowledge each other indefinitely |
+| A **build, test or review request** is issued from a different git tree than the receiving agent's pane (`muxcode send`; [MUX-142](requirements/completed/MUX-142-spawn-worker-delegates-into-wrong-tree.md)) | `CheckCrossTree` (`bus/cross_tree.go`); a `cross-tree-refused` lifecycle row. Fails open on an unresolvable tree; `MUXCODE_CROSS_TREE_GUARD=0` opts out. A bus message carries no tree, so the request was answered silently about main | Delivered |
 | An **inline** payload holds a newline or exceeds 500 characters and `MUXCODE_SEND_STRICT` is on (MUX-010) | The CLI, before the message is built (`sendStrict`, `cmd/send.go`); the warning block is printed first. `--force` does not deliver it; send it by `--payload-file` or stdin | Warned about and sent — as it still is with strict mode off |
 | The addressed inbox already holds 50 unconsumed messages (MUX-180; any message type, a reply or an agent's own startup message included) | `bus.Send` → `ErrInboxFull` (`appendCapped`, `bus/inbox_cap.go`); one `inbox-full` lifecycle row per episode and one `inbox-full` event to edit. Nothing queued is dropped; sends are accepted again once the role's consumer drains it below 50 | Appended without limit — an inbox nobody read reached 109 |
 
@@ -410,7 +413,7 @@ muxcode v0.1.0 (a1b2c3d, 2026-09-02, go1.22.0 darwin/arm64)
   ```
 
   **Path spelling is the escape hatch.** A directory whose name shadows a subcommand is launched by path — `muxcode ./agents`, `muxcode /repos/agents`, `muxcode ~/repos/agents` — because `isPathLike` exempts anything containing a separator or starting with `.` or `~`; `muxcode launch <path> [<name>]` stays unguarded as well. Ordinary project names (`my-project`, `muxcode`) are not near-misses and launch as before, and every name in `knownSubcommands` still dispatches to its handler — the guard sits behind that check, pinned by `TestEveryKnownSubcommandStillDispatches`. It joins the refusals added on 2026-09-14, when a test agent guessing the calling convention started four stray sessions: a help flag prints usage, any other leading `-` is a flag and never a directory, and a call carrying more than `<path> [<name>]` (or naming a subcommand where the session name goes) is a subcommand call that lost its subcommand, refused with `To launch anyway: muxcode launch …`. The residue of both incidents is ignored wherever a stray launch puts it — `.gitignore` carries `**/.codex/AGENTS.md`, `**/.codex/hooks.json` and `**/.opencode/agents/*.md`, because the root-anchored patterns left `agents/.codex/` untracked for `git add -A` to stage. Routing is pinned by `TestRouteFor` (`main_test.go`).
-- `--at-least vX.Y.Z` exits by **comparison outcome, not success/failure** — the tri-state is the point:
+- `--at-least vX.Y.Z` exits by **comparison outcome, not success/failure** — the tri-state is the point, for script preconditions (`2` is an untagged dev build):
 
   | Exit | Meaning |
   |------|---------|
@@ -448,6 +451,7 @@ muxcode upgrade-daemons [--dry-run] [--force] [--session <name>]
 - **A renamed session is not an orphan** ([MUX-231](requirements/completed/MUX-231-rename-session-strands-a-live-session.md)). The orphan test is "positively gone" (`bus.CheckSession`): a session whose recorded tmux session id is still listed under another name has its daemon cycled like any other, never killed without relaunch. Before this, `tmux rename-session` followed by `./build.sh` killed the session's daemon for good. See [what a rename does](architecture.md#what-tmux-rename-session-does).
 - **A killed daemon stops its harness first** (MUX-184). The daemon traps `SIGTERM` and `SIGINT`: it stops the headless prompt harness it started — by its own process handle, and any harness its owner locks prove — with TERM, 1.5 s, then KILL, logs `daemon-stopped`, releases its locks and exits. The relaunched daemon starts a fresh harness. Before this, the `SIGTERM` this command sends orphaned the harness to pid 1 on every upgrade. Background `muxcode proc` children are not the daemon's — the CLI starts them — and are left running. A `SIGKILL` gives the daemon no chance; its harness is then found by the orphan reaper through its owner lock.
 - **A daemon whose session is gone ends itself** (MUX-184). Every 10 s, once it has recorded its tmux server's socket, the daemon asks that server whether its session still exists (`checkSessionGone`, `bus.SessionPositivelyGone`). On a positive "no" it stops its harness, reaps the session's other processes through the orphan reaper, logs `daemon-session-gone` and exits — so an orphaned daemon no longer waits for the next `./build.sh` to be killed here as `daemon-orphan-killed`. An unanswered probe, a missing socket record or another server's record all read as "not gone". `MUXCODE_ORPHAN_REAP=0` turns the check off. It leaves the bus directory in place; removing it is the close hook's or `muxcode cleanup`'s.
+- **Runs automatically on two roads**: `build.sh` after `make install`, and `muxcode <dir>` when it attaches to an **already-running** session, scoped to that session alone (`MUXCODE_AUTO_UPGRADE_DAEMONS_DISABLE=1` opts out). A fresh `LaunchSession` always starts its daemon from the binary on PATH, so attaching is the only road on which one drifts behind an install — and a session is launched once but attached many times. The attach check is also the road that survives MUX-161: `build.sh`'s call runs in the build agent's sandbox where `ps` is denied, while attaching runs in the user's own terminal.
 - `--dry-run` (`-n`) — list the daemons that would be restarted (and orphans that would be killed) without touching any process.
 - **Version-aware**: each daemon records its build identity in `daemon.version` at startup, and one already on this binary's build (version, commit **and** build date, so a dirty-tree rebuild still cycles) is **skipped**. `--dry-run` names both sides per session (`daemon vA → installed vB`), so a stale session is visible at a glance.
 - `--force` — cycle every discovered daemon even when its recorded build already matches the installed one.
@@ -493,6 +497,7 @@ muxcode upgrade [--check] [--force] [--json] [--events <file>] [--expect-tag <ta
 - `--force` — rebuild and reinstall the latest release even when current, ahead or unknown. A dev build past the latest tag is never downgraded without it.
 - **Dev-build warning.** When the installed binary is an *unreleased* build — a `git describe` suffix (`v0.1.20-9-g7d339be`), a `-dirty` tree, or no rank at all — `Check` warns that upgrading replaces it with the release and drops whatever the release lacks (`UpgradeCheck.DevBuildWarning`): `Check: warning — installed <v> is an unreleased dev build — upgrading replaces it with release <tag> and drops any changes that release does not have` on `--check` (the exit code is unchanged), the same sentence in a full run's `Check` step note, and a `⚠` line on the modal's confirm screen. Version order alone cannot see this case — a branch build can be *behind* the latest tag in version yet *ahead* in features, and on 2026-10-07 one was replaced without a word. An exact release tag gets no warning.
 - `--events <file>`, `--expect-tag <tag>`, `--expect-session <name>` — the modal's detached run (below). `--events` appends each step and the run's end to the file as JSON lines; `--expect-tag` binds the run to the release the user confirmed, and each `--expect-session` to a daemon they were shown. `--expect-session` needs `--expect-tag`.
+- **Mechanics** (MUX-202): `Check` reads `releases/latest` and gives a verdict — current/ahead/newer/unknown — via `CompareSemver`; `Download` fetches the source tarball to `$XDG_CACHE_HOME`/`~/.cache/muxcode/upgrade/<tag>/`, where `download.json`, written last, marks a cache hit; `Build` + `Install` are `make build` then `make install` with one `VERSION`/`DATE` and explicit absolute `BINDIR`/`CONFIGDIR`; `Verify` requires `<BINDIR>/muxcode version --json` to report the tag **and** be the `muxcode` on PATH; `Restart daemons` runs the **new** binary's `upgrade-daemons` with BINDIR first on its PATH — never in-process. One per-user lock (`~/.config/muxcode/upgrade.lock`) serializes runs; each step writes an `upgrade-*` lifecycle row. The **Check for Updates** modal (`prefix + b`, `U`; `muxcode upgrade-ui`) runs it as a detached `upgrade --events` child bound to what was confirmed (`--expect-tag`, `--expect-session`), so `q` closes the modal and the upgrade carries on.
 - Where it writes: the release source and build log under `~/.cache/muxcode/upgrade/<tag>/`, the binary and configs where `make install` puts them (`BINDIR`/`CONFIGDIR`). Every step writes a lifecycle row — see [Configuration → Self-upgrade](configuration.md#self-upgrade) for the cache layout, limits and overrides, and [Architecture → Self-upgrade flow](architecture.md#self-upgrade-flow) for why `Build` and `Install` are separate and why the daemon restart runs the *new* binary.
 
 ### `muxcode upgrade-ui`
@@ -628,6 +633,15 @@ session "<old>" is renamed to "<new>": its panes cannot be reached by name until
 The session stays supervised meanwhile — its monitor and inbox listeners keep running — and renaming it back re-delivers what queued, with no restart. A `muxcode send` into a renamed session still succeeds and prints the same remedy on stderr. One helper answers "is this session there?" for every caller, `bus.CheckSession`; see [what a rename does](architecture.md#what-tmux-rename-session-does).
 
 **Prefer `muxcode deliver` over manual `tmux send-keys` wake-ups** — manual text+Enter in one pty write is the known dropped-Enter pitfall.
+
+**Keep agents deliverable.** The daemon delivers only to idle agents, so never run a blocking command (`gh pr checks --watch`, `tail -f`, interactive watchers) in an agent's own pane — route it to **watch** or a background `muxcode proc`. Recovery, by state:
+
+| State | Recovery |
+|-------|----------|
+| Busy | Returns to idle on its own |
+| At the prompt but stuck (dropped Enter, stale markers, parked input) | `muxcode deliver <role> [--force]` — never a hand-rolled `send-keys "You have new messages" Enter` |
+| Genuinely frozen TUI | Kill the OS process (`-TERM`, then `-KILL`) and let the daemon restart it |
+| A Claude agent dead at its shell | `muxcode resume <role>` relaunches it into its conversation with the full launch flags (`--force` exits a live one first); not `muxcode session resume`, which prints memory summaries |
 
 ### `muxcode delivery-ack`
 
@@ -1592,7 +1606,7 @@ muxcode subscribe disable <id>
 - `<notify-role>` — role to notify when matched
 - `<action>` — action name for the sent message
 - `[message-template]` — optional template with `${event}`, `${outcome}`, `${exit_code}`, `${command}`, `${branch}`, `${changed_files}` (default: `"${event} ${outcome}: ${command}"`)
-- `--conditions JSON` — optional JSON object with condition expressions (same types as chain conditions: `files_match`, `branch_match`, `env_set`, `env_equals`, `output_contains`, `output_token`, `exit_code`, etc. — 19 types, tabled in [Hooks](hooks.md#condition-types)). All conditions must pass for the subscription to fire.
+- `--conditions JSON` — optional JSON object with condition expressions (same types as chain conditions: `files_match`, `branch_match`, `env_set`, `env_equals`, `output_contains`, `output_token`, `exit_code`, etc. — 20 types, tabled in [Hooks](hooks.md#condition-types)). All conditions must pass for the subscription to fire.
 
 **Examples:**
 ```bash
@@ -2219,6 +2233,17 @@ request's reply (MUX-170).
 
 See [Architecture](architecture.md#graph-orchestration-control-plane) for the mechanism.
 
+**Adoption is by ownership** (MUX-170): every dispatch is sent as `daemon`, so a dispatch the bus suppresses as a duplicate adopts the in-flight task only when the task's `GraphRun`/`GraphNode` (copied from the dispatch by `CreateTask`) are this run's and node's; another run's or node's task, or one carrying neither, holds the node `ready` with one `graph-dispatch-deferred` row per blocking task (`deferBehindForeignDispatch`), bounded by the node's timeout from the hold's start (`DeferredSince`, checked before any send, so a blocker clearing late still fails the node) with a failure naming the blocker, where adopting it completed the node on a reply to a request it never sent.
+
+#### Graph runtime notes
+
+- **What edit is told**: `graph-approval` when a `wait_human` gate needs releasing, `graph-complete` when a run completes, and `graph-failed` when a run fails — one request naming the run, its template, the node and the reason, with `muxcode graph status <run>` and `muxcode graph retry <run> --from <node>`, plus a wake (`notifyRunFailed`, `bus/graph_exec.go`, since 2026-12-04; before it a failed run wrote only a lifecycle row, and one sat unnoticed for 30 minutes). See [Architecture](architecture.md#graph-orchestration-control-plane).
+- The daemon executes edges as ordinary bus messages, so profiles, receipts, scrub and watchdogs still apply. The review-route check is `validateReviewRoutes` (MUX-239).
+- **Runtime backstop**: a dispatch carries its run and node id (`Message.GraphRun`/`GraphNode`) and `CheckCommitAuthorityForMessage` reads the **raw** sender, so a git-mutating `daemon` send is judged on the upstream `wait_human` gate's recorded approval; with no provenance, an unreadable run or a hand-forged marker it is refused and logged `commit-authority-refused` — the backstop fails closed, because absence of evidence that a human approved is not evidence of approval. The daemon→edit normalization itself is untouched, so replies still reach edit and non-git daemon sends are unaffected.
+- **Delegated cancel**: when the gate authority names the cancelling agent, `graph cancel` files `graphs/<run>/cancel-request.json` (`ErrCancelDelegated`, `graph-cancel-delegated`, exit 0 "Cancel requested"); the daemon's graph tick (`ProcessCancelRequests`, `bus/cancel_request.go`) consumes it and cancels as that agent only if its **sealed** list names it; a request naming the user, the daemon or an unknown actor is refused (`graph-cancel-refused`).
+- **Workers**: `CheckGraphNodeAuthority` (`bus/graph_authority.go`, at `Send`) refuses a spawn's request to any role:action its still-running run holds as a send node, while peers the run does not own (run, plan, research) stay reachable. A graph spawn worker is persistent — it answers, then idles at its prompt until the next iteration re-seeds it, and `muxcode spawn list|status` show it as `parked` (`SpawnDisplayStatus`); it is not stuck, and `graph cancel` is how work is stopped. Executor redrives skip a busy pane (`graphAgentIdleFn`) — an un-receipted dispatch to a working agent whose listener died was redriven into its running turn twice.
+- **`55-defect-backlog-loop`**: its loop edge is capped by `max_iterations_from_backlog` (the ranked row count of the `Defects — prioritized` table at run creation, `BacklogDefectCount`) and resets every inner loop; its phase loop by `max_iterations_from_active_spec` (the phase count of the spec active when the edge fires — `edgeIterationLimits`; never frozen, since each defect's spec differs). Its nodes never use `${spec}`/`${spec_title}`, which freeze the launch text. The `implement`/`fix` workers verify through the run agent (the phase's `scripts/test-*.sh`), never `go test` — the graph's test node owns the suite. Time limits: see [Node time limits](#node-time-limits) (`nodeTimeoutSecs`, 600 s default).
+
 #### Branch-derived intent
 
 `muxcode graph run <template>` with **no intent** derives one from the branch. A branch whose
@@ -2363,7 +2388,8 @@ check (`refresh`, since 2026-11-25), a fix spawn fed
 `${output:read-ci}` and `${failure_report}`, the build/test/review loop capped at 3, then
 `push-fixes`. `110-pr-merge` — `find-pr` → `pr-exists` → `read-comments` → `no-comments` (the
 review read shared with `80-pr-review-fix`, below) **before** `ci-watch` (the watch role on
-`gh pr checks --watch`, `CI-GREEN`), `merge-gate` → `recheck-comments` → `still-clear` → `merge`
+`gh pr checks --watch`, `CI-GREEN`), `spec-closed` (`spec_closed_out`; a spec still in `drafts/`
+parks at the `wait_human` gate `spec-gate`, MUX-252), `merge-gate` → `recheck-comments` → `still-clear` → `merge`
 (`gh pr merge`, branch deleted, `main` pulled), then `tracker` (plan `jira-write`: the story to Done
 when the branch tracks one — a gated Atlassian node, so it sits downstream of `merge-gate` as
 validation demands). The read runs first because it takes seconds and a CI watch takes minutes. Any
@@ -2399,6 +2425,10 @@ Not actionable: resolved threads, and bot summaries or chatter that ask for no c
 **`55-defect-backlog-loop` shape.** Works the `### Defects` table of
 `docs/requirements/backlog/backlog.md` one defect per lap, on `main`'s working tree, with one human
 gate per defect.
+
+**A defect found during a run is fixed in that run** (the user's rule, 2026-12-04): it is fixed in
+the change the run is shipping and recorded in the active spec, not filed as a new spec — the
+loop works through existing defects and must not grow the backlog.
 
 | Stage | Nodes | Notes |
 |-------|-------|-------|
@@ -2537,6 +2567,23 @@ muxcode atlassian confluence search <SPACE-KEY> <CQL-QUERY>
 
 Core code: `bus/atlassian.go` (config loading, HTTP client, API handlers, ADF text extraction), `cmd/atlassian.go` (CLI dispatcher).
 
+### `muxcode pr-override`
+
+```bash
+muxcode pr-override <branch>      # let one `gh pr create` through for a branch whose spec is in drafts/
+```
+
+The user's override of the [PR spec close-out guard](architecture.md#pr-spec-close-out-guard)
+(MUX-252; `GrantPROverride`, `bus/pr_spec_guard.go`, `cmd/pr_override.go`). Only the user, or edit
+relaying the user, may grant it. It is single-use per branch.
+
+| Row | When |
+|-----|------|
+| `pr-override-granted` | The user or edit granted one for the branch |
+| `pr-override-refused` | Any other actor asked, the commit agent included |
+| `pr-override-spent` | The guard let that one `gh pr create` through |
+| `pr-spec-refused` | The guard refused a `gh pr create` — a draft spec, a call it could not read with certainty, or an unreadable spec |
+
 ### `muxcode pii-scrub`
 
 Pipe-through PII and secret scrubber for stdin.
@@ -2615,11 +2662,33 @@ muxcode spec                      # same as get
 muxcode spec get                  # print the active spec, or "No active spec set"
 muxcode spec set <path|id>        # set it
 muxcode spec clear                # remove it
+muxcode spec stale [--fetch] [--json]   # list specs a merge left behind
 ```
 
 `set` takes a path, a tracking id in any spelling (`144`, `mux-144`, `MUX-144`) or a slug fragment,
 resolved by `ResolveSpecQuery`. An absolute path is stored relative to the working directory. A spec
 outside `docs/requirements/drafts/` is accepted with a warning that verification may not trigger.
+
+`stale` is the stale-drafts report (MUX-252; `StaleSpecReport`, `FormatStaleReport`,
+`bus/stale_specs.go`) for the checkout holding the working directory. It lists:
+
+- each `drafts/` spec whose id leads a commit subject on the fetched `origin/main` — spec, open
+  count, commit, and the PR number when the subject carries `(#N)`
+- each `completed/` spec with items open under `### Post-merge`
+
+It writes nothing and fetches only with `--fetch`. An unreadable history or a missing `origin/main`
+is an error, never "No stale specs".
+
+**Freshness.** `origin/main` is known fresh only when this run fetched it ("fetched just now").
+Otherwise the report gives `FETCH_HEAD`'s age, labelled as the last fetch of anything, which does
+not prove `origin/main` was fetched then.
+
+| `--json` key | Meaning |
+|--------------|---------|
+| `repo` | The checkout |
+| `fetched` | Whether this run fetched |
+| `last_fetch_any_secs` | Age of the last fetch of anything; `-1` when none is recorded |
+| `specs[]` | `path`, `kind` (`merged-draft` or `post-merge-open`), `open`, `post_merge`, `commit`, `subject`, `pr` |
 
 Every change to the pointer leaves a lifecycle row ([MUX-168](requirements/completed/MUX-168-reinit-purges-active-spec-graph-run-survives.md)).
 Sets and clears come from source `spec`; the daemon's close-out repoint is logged from source
@@ -2818,6 +2887,8 @@ muxcode reload --all --cli opencode --model opencode-go/minimax-m3
 muxcode reload --all --provider claude --cli opencode --model opencode-go/minimax-m3
 ```
 
+Windowless roles are configured, not reloaded. Reload markers suppress health checks, so a marker left by an interrupted reload makes a healthy agent read `excluded`. `reload --all`'s live-only, no-edit/auto selection is untouched by the operator restart (`--resume`), which never writes a `--cli`/`--model` override and sends other providers through a same-provider `ReloadAgent`; the modal form is `prefix + b` → `Restart Agents` (`muxcode restart-select`). Selector modal: `prefix + R`.
+
 Core code: `bus/reload.go`, `bus/reload_batch.go`, `cmd/reload.go`.
 
 ### `muxcode config`
@@ -2837,6 +2908,8 @@ muxcode config list
 | `list` | Show all roles with their effective CLI and model |
 
 The `--reload` flag on `set` triggers an immediate agent reload after writing the config.
+
+Resolution order: runtime override (`$MUXCODE_BUS_DIR/config/{role}.env`, written by `muxcode reload`) → per-role env → global env → config file → default.
 
 Core code: `bus/config_file.go` (`SetShellConfigValue`, `ResolveConfigPath`), `bus/launch.go` (`EffectiveConfig`), `cmd/config.go`.
 

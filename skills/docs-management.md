@@ -100,6 +100,20 @@ An item that stays **open in this spec** but must not hold the loop — one wait
 - [ ] Populate the prod role list — only on a user decision
 ```
 
+A step that can only follow the **merge** — Jira to Done, a post-deploy check, production validation — goes under a `### Post-merge` heading at the end of `## Implementation` (MUX-252). It ends the phase as `### Deferred` does, but close-out **accepts** its boxes open: the spec moves to `completed/` before the PR, and its status line names the open count. Tick them in `completed/` once done, and drop the count:
+
+```markdown
+### Post-merge
+- [ ] Transition PROJ-123 to Done
+- [ ] Verify the dashboard in prod
+
+## Status
+
+Complete (2 post-merge open)
+```
+
+Close out before the PR: `gh pr create` on a branch whose spec is still in `drafts/` is refused, and `110-pr-merge` parks at a gate before merging one. `muxcode spec stale` lists drafts whose PR already merged and completed specs with post-merge items open.
+
 ### Update phase status tables
 
 Some specs use tables to track phase status:

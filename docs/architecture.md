@@ -115,6 +115,21 @@ Core code: `cmd/hook.go` (hook gating), `bus/prompt.go` (role-specific manual bu
 13. Review agent reviews diff, replies to edit
 ```
 
+### Edit agent delegation
+
+The edit agent never runs build, test, deploy, dev servers, API requests, log tailing, AWS commands, git (even `git status`) or `gh` — everything goes through the bus. It is enforced by the `muxcode hook guard` PreToolUse hook on Claude and by `DenyTools` plus the daemon pane audit on OpenCode. Routing:
+
+| Work | Delegate to |
+|------|-------------|
+| Dev servers | **serve** |
+| AWS execution and ad-hoc scripts (`scripts/test-*.sh`) | **run** |
+| Log tailing only | **watch** |
+| API testing (`prefix + i`) | **api** |
+| PR reads | **commit** with action `pr-read` (never review) |
+| All docs, and Jira/Confluence | **plan** with `update-docs` — `CheckDocFileGuard` blocks edit from `docs/**/*.md`; root `CLAUDE.md` and `README.md` stay editable |
+
+`MUXCODE_EDIT_CLI=opencode|claude` switches edit's provider (see [Configuration](configuration.md)).
+
 ### Documentation Update (edit → plan)
 
 ```
@@ -127,7 +142,9 @@ Core code: `cmd/hook.go` (hook gating), `bus/prompt.go` (role-specific manual bu
 7. --wait detects response, prints summary to edit's Bash tool result
 ```
 
-The plan agent (F1) is scoped exclusively to docs directories (`docs/`, `CLAUDE.md`, `README.md`). It maintains requirements specs, architecture docs, and planning artifacts. The `docs` hosted role is mapped to `plan` — messages to `docs` deliver to the plan agent's inbox.
+The plan agent (F1) is scoped exclusively to docs directories (`docs/`, `CLAUDE.md`, `README.md`). It maintains requirements specs, architecture docs, and planning artifacts. The `docs` hosted role is mapped to `plan` — messages to `docs` deliver to the plan agent's inbox. It reads source but never writes elsewhere.
+
+Plan also owns GitHub issues: the plan guard carves `gh issue create/edit/delete/close/reopen/comment/view/list/status` (`planGitHubIssueVerbs`, `bus/hook.go`, a single unchained statement only) out of its `gh` block, and writes follow the Atlassian rule — only on a user request relayed from edit (`issue-write`), or a gate-approved graph dispatch verified at the send — with one standing exception: filing a new defect spec also finds or creates its GitHub issue and links it on the spec's `**Tracking:**` line. Every other `gh` command stays with commit.
 
 Actions: `update-docs`, `update-status`, `check-phase`, `add-decision`, `review-docs`, `create-spec`, `move-spec`, `verify-spec`. The plan agent responds to explicit requests — with one automated exception: the daemon's `verify-spec` notification when the build→test→review chain succeeds (see below).
 
@@ -225,6 +242,9 @@ It is omitted when the repo directory cannot be resolved, and on an ignored bran
 | `muxcode branch-time show` on `main` | Prints the row time is accruing to and the run; `--json` carries `accruesTo` |
 | What stops it | A failed, canceled or completed run, or no active spec — on the next tick. A run parked on a gate is still running |
 | What stays ignored | Other graphs' runs and hand work on `main` |
+| The ship-branch name | `bus.DefectLoopShipBranch` derives `<id>-<slug>` from the active spec's filename |
+
+Before this, a 55-shipped defect's implementation time was never measured at all.
 
 **The pointer's lifetime.** The active-spec pointer survives a session re-init (see [Session re-init](#session-re-init)); it is removed only by `muxcode spec clear`, or by a failed graph launch rolling back the pointer that launch itself wrote (`UnpointSpecForLaunch`, `bus/intent.go` — it clears only a pointer still holding the value it set). The daemon's `checkActiveSpec` keeps it honest each poll through `ReconcileActiveSpec`:
 
@@ -232,12 +252,44 @@ It is omitted when the repo directory cannot be resolved, and on an ignored bran
 |---------|----------------------|
 | The spec moved from `drafts/` to `completed/` | Follows it and logs `spec-repoint` |
 | The file is gone with no `completed/` counterpart | Leaves the pointer — never silently cleared — and, once it has stayed that way for the debounce, logs `spec-dangling` and tells edit. The debounce (`MUXCODE_SPEC_DANGLING_DEBOUNCE_SECS`, default 30 s; `specDanglingSettled`, MUX-228) counts from the first of consecutive checks that saw this path dangling; a check that finds the file present, or a pointer naming a different path, restarts it. Before it, the first sighting alerted, so a ship raised a false alert in the few seconds between checking out main and the pull that brings a closed-out spec back, and so did a spec moved back to `backlog/` a moment before its pointer changed |
-| No pointer is set, and a running graph run's **frozen** template has `requires_spec` | Logs a `spec-unset-live-run` warn row (detail: the run id) and sends edit one `event` naming the run, at most once per run per 300 s (`alertSpecUnsetLiveRun`, `shouldSendEvent`). The run cannot notice this itself: `spec_phases_remaining` reads "no spec" as "nothing remaining" |
+| No pointer is set, and a running graph run's **frozen** template has `requires_spec` (`RequiresSpec`) | Logs a `spec-unset-live-run` warn row (detail: the run id) and sends edit one `event` naming the run, at most once per run per 300 s (`alertSpecUnsetLiveRun`, `shouldSendEvent`). The run cannot notice this itself: `spec_phases_remaining` reads "no spec" as "nothing remaining" |
 | No pointer is set and no such run exists | Nothing — an unset pointer is normal |
 
-So a deliberate `spec clear` under a live run is announced rather than absorbed ([MUX-168](requirements/completed/MUX-168-reinit-purges-active-spec-graph-run-survives.md)).
+Every pointer write also writes a `spec-set` or `spec-clear` lifecycle row naming actor and path (`LogSpecPointerChange`; launch, rollback, branch and picker writes add `via=`, the close-out repoint logs `spec-repoint`), and a re-init that keeps the pointer writes `spec-kept` (see [Agent Bus CLI](agent-bus.md)). So a deliberate `spec clear` under a live run is announced rather than absorbed ([MUX-168](requirements/completed/MUX-168-reinit-purges-active-spec-graph-run-survives.md)).
 
 Branches with no active spec, and repos without a `docs/requirements/` structure, **degrade quietly**: time accumulates in the ledger but nothing is written to docs. Quietly no longer means silently: a passing review that finds no active spec writes a `plan-verify-skipped` row, `no active spec: review <id>` (MUX-251) — it returned with no row before, and three stories' reviews recorded no time with nothing saying why. Integration coverage: `scripts/test-branch-time-recording.sh` (JSON shape, idempotent upsert, never-regress reconciliation, no-active-spec degrade).
+
+### PR spec close-out guard
+
+**The rule** ([MUX-252](requirements/completed/MUX-252-pr-created-with-spec-still-in-drafts.md)): a PR is
+not opened, or merged, around a spec still in `docs/requirements/drafts/`.
+
+**One answer.** `BranchSpecCloseout` (`bus/spec_closeout.go`) returns `none`, `closed` or `draft`
+for a branch. The spec is the active pointer's, else the `drafts/` file whose name starts with the
+branch's id. The pointer wins, and a stale pointer falls back to the id. It only locates the
+spec; the classification is `SpecFileCloseout(repoDir, rel)`, which reads one spec file (`draft`
+under `drafts/`, else `closed`, with its status, open and post-merge items) and which the
+stale-drafts report calls directly. A closed spec is read too, so an unreadable `completed/` spec
+found for a branch is an error that refuses the PR.
+
+| Road | What carries the check |
+|------|------------------------|
+| By hand | `CheckPRSpecGuard` (`bus/pr_spec_guard.go`) runs from `hook guard` on every Bash call. Each `gh pr create` statement is judged in the directory its `cd` statements reach, on its `--head` branch, else the checkout's. A draft is refused with the spec path, the open-item count, the first open items and the close-out remedy (`muxcode send plan update-docs "Close out <path>"`), and writes a `pr-spec-refused` row. It also refuses when it cannot read the call with certainty (a `cd` or `--head` holding an expansion, a missing target) or cannot read the spec |
+| `110-pr-merge` | A `spec-closed` condition (`spec_closed_out`) between `ci-green` and `merge-gate`. A draft routes to the `wait_human` gate `spec-gate`, which the user's approval releases. A closed or absent spec reaches the merge with no added gate |
+| `50-spec-to-pr`, `55-defect-backlog-loop` | They open their PR only after `close-spec`, so the check passes them with no prompt |
+| The report | `muxcode spec stale` lists what slipped through anyway. See [Agent Bus](agent-bus.md#muxcode-spec) |
+
+**The override.** `muxcode pr-override <branch>` (`GrantPROverride`) lets one `gh pr create` through
+for that branch. Only the user, or edit relaying the user, may grant it; any other actor, the commit
+agent included, gets `pr-override-refused`. It is single-use per branch: `pr-override-granted`, then
+`pr-override-spent` when the guard lets that one create through. A refused call spends nothing.
+**Known limit:** an agent able to write files could forge the override file under the bus
+directory's `pr-overrides/`. That is a cost, not a boundary, as with gate approval markers.
+
+**`### Post-merge`.** A heading at the end of `## Implementation` for work that can only happen after
+the merge. It ends the phase like `### Deferred`, but close-out accepts its open boxes
+(`SpecOpenItemSets` returns them apart). The spec then moves to `completed/` before the PR, with its
+status line naming the open count, for example `Complete (2 post-merge open)`.
 
 ### Deploy-Run-Watch Chain
 
@@ -253,6 +305,12 @@ Branches with no active spec, and repos without a `docs/requirements/` structure
 ```
 
 Note: preview commands (`cdk diff`, `terraform plan`, `pulumi preview`) are logged to deploy history but do **not** trigger the chain.
+
+### Commit policy
+
+- **User-initiated commits**: commits, pushes and PRs are never auto-triggered; the chain stops at review. Commit only when asked or when a complete logical unit is finished — no micro-commits.
+- **Attribution stripping**: `LaunchSession()` installs an idempotent `commit-msg` hook (`InstallCommitMsgHook()`) that strips `Co-authored-by` trailers; it chains with existing hooks and respects `core.hooksPath`.
+- **Pre-commit safeguard**: commit delegation is blocked while any agent has a pending inbox, is busy, or has running procs/spawns; `--force` bypasses (see [Agent Bus CLI](agent-bus.md#muxcode-send)).
 
 ### File Edit Event Flow
 
@@ -351,7 +409,7 @@ The bus daemon (implemented in `daemon/daemon.go`) uses `daemon` as its message 
 - **Bus messages**: the daemon sends messages with `from: daemon` (e.g. loop-detected, compact-recommended, agent-down alerts)
 - **Role normalization**: `NormalizeBusRole("daemon")` maps to `edit`, so reply instructions in daemon-originated messages point agents to reply to the edit agent (a valid interactive role) rather than to `daemon` (which has no inbox)
 - **Lifecycle logs**: daemon events appear with source `daemon` in the lifecycle JSONL
-- **Loop detection**: `daemon` is filtered out of message loop detection to prevent false positives from the daemon's frequent system events
+- **Loop detection**: `daemon` is filtered out of message loop detection to prevent false positives from the daemon's frequent system events; likewise `isSystemAction()` excludes `loop-detected`, `compact-recommended`, `proc-`/`spawn-complete`, `ollama-*` and `agent-*` events
 
 ### Loop detection and the two brakes
 
@@ -373,6 +431,24 @@ The daemon uses a two-phase approach to coalesce burst edits:
 
 This means rapid consecutive edits (e.g. Claude writing multiple files) are coalesced into a single analyst event containing all affected file paths, rather than firing once per edit.
 
+### Provider and model changes are user-approved only
+
+Never run `reload --cli` or `reload --model` without explicit user approval, not even as recovery. A plain same-provider `muxcode reload <role>` is fine, but ask before restarting an agent the user is watching. See [Agent Bus CLI](agent-bus.md#muxcode-reload).
+
+### Resume-first agent-health restarts
+
+Agent-health restarts are resume-first (MUX-139 Phase 2). When the daemon restarts a dead Claude agent (`restartDeadAgent`, `daemon/daemon.go`; `bus.RestartLocalAgent`, `bus/health.go`) it relaunches with `--resume <id>` whenever the pane's last exit banner names a session not already relaunched (`PaneResumeID`), logging `agent-resume id=<uuid> source=pane`; with no id it launches fresh and says so.
+
+| Rule | Detail |
+|------|--------|
+| First sighting | A non-stale banner is **proof of exit**, so the restart happens on first sighting rather than after the 3-strike wait (`ResumeFirstSighting`; `MUXCODE_RESUME_FIRST_SIGHTING=0` opts out) |
+| `edit` is resume-only | `ResumeOnlyRole` (Claude `edit`): a fresh launch would discard the conversation the user was in, so with no resumable session it is left down with an `agent-resume-unavailable` row and the `agent-down` alert, spending no restart attempt |
+| Definition-unavailable banner | A daemon-relaunched agent whose pane then shows Claude's definition-unavailable banner is **stopped** (stop marker) and an `agent-resume-unrestricted` alert raised (`refuseUnrestricted`) — it must never run on default tools (MUX-136) |
+| Failed pane capture | **Defers** that verification rather than clearing it, with the check still pending (`agent-resume-verify-deferred`) |
+| Failed stop | The role stays `pendingStop` — checked ahead of the stop-marker skip, never recovered or restarted, retried every sweep (`agent-resume-stop-failed`), so `checkAgentHealth` cannot resume it straight back — and edit is told "stopped" only once it is |
+
+`MUXCODE_AUTO_RESUME_DISABLE=1` restores the old fresh-relaunch behaviour exactly; manual `muxcode resume` is unaffected (see [Configuration](configuration.md)). The relaunch itself is verified, below.
+
 ### Verified agent restart
 
 A relaunch is verified, not assumed ([MUX-008](requirements/completed/MUX-008-unverified-daemon-auto-restart.md)). `scrapeAndRelaunch` (`bus/health.go`) is the one road for the daemon's health restart (`restartDeadAgent`, `daemon/daemon.go`), `muxcode resume` and the operator restart, and it waits twice:
@@ -382,7 +458,7 @@ A relaunch is verified, not assumed ([MUX-008](requirements/completed/MUX-008-un
 | The old process has exited | `restartExitWait`, 5 s, polled every 250 ms after `C-c` | tmux names the pane's foreground process as a shell (`#{pane_current_command}`, `isShellCommand`: `$SHELL` or a fixed list) — asked of tmux, not the screen, and needing no `ps` | `agent-relaunch-unverified` naming the foreground process, `ErrRestartUnverified`, and **no launch line typed** |
 | A started agent is in the pane | `restartReadyWait`, 20 s, after the launch line | `paneShowsStartedAgent`: a readable non-shell foreground process **and** the provider's own evidence read only below the typed launch line — Claude `resumedSessionReady`, Codex and OpenCode `ClassifyPane` other than not-ready; a local model `IsHarnessActive` | `agent-relaunch-unverified`, `ErrRestartUnverified` |
 
-A launch line typed into a dying process is swallowed, and one left unexecuted at the prompt reads alive to the liveness heuristic — so neither counts as ready. Before, a fixed 500 ms sleep typed the line regardless and returned nil.
+A launch line typed into a dying process is swallowed, and one left unexecuted at the prompt reads alive to the liveness heuristic — so neither counts as ready. Before, a fixed 500 ms sleep typed the line regardless and returned nil, and a non-Claude pane holding the unexecuted line was announced `agent-recovered`.
 
 | Caller | On the error |
 |--------|--------------|
@@ -463,7 +539,7 @@ The guard sits at `ForceDeliver` **entry**, above the unnotified-inbox branch, s
 
 ### Agent diagnostics
 
-`muxcode diagnose <role>` is the operator's root-cause tool for an agent that is not responding. It collects evidence from five sources — agent state, inbox, the notification pipeline, daemon health, and the lifecycle timeline — and pattern-matches against eighteen known failure modes: `no-consumer`, `consumed-unanswered`, stale notified IDs, missed send-keys, idle detection failure, daemon not waking, post-restart wake gap, provider mismatch, reload marker stuck, pending input blocking, active with stale messages, `wake-blocked-by-task`, no actionable messages, daemon dead, agent down, receipt gap, `binary-daemon-version-mismatch`, and unexplained stuck inbox. The report also lists the role's **in-flight tasks** (`in_flight_tasks` in `--json`), each with any answer already found and whether the shared wake gate blocks on it. For a provider whose `IsIdle` is a constant rather than a pane reading (Codex, OpenCode — `idleProbeConstant`), `active-with-stale-messages` is not emitted: "not idle" is no evidence about such an agent, and on 2026-09-25 that finding sent the operator to look for a busy agent while the real blocker — an in-flight task the unforced wake refused on — went unnamed ([MUX-192](requirements/completed/MUX-192-stale-in-flight-task-starves-codex-delivery.md)). Those roles get `wake-blocked-by-task` instead, which fires only on the gate's own decision, names the blocking task and the listenerless road, keeps other tasks as context, and recommends `deliver --force` by task. Output is a Dracula-coloured report by default or JSON (`--json`); `--all` renders a summary table for every agent; the exit code is non-zero on a critical finding. Any agent may run it on a peer — edit runs `muxcode diagnose commit` when a delegation times out.
+`muxcode diagnose <role>` is the operator's root-cause tool for an agent that is not responding. It collects evidence from five sources — agent state, inbox, the notification pipeline, daemon health, and the lifecycle timeline — and pattern-matches against eighteen known failure modes: `no-consumer`, `consumed-unanswered`, stale notified IDs, missed send-keys, idle detection failure, daemon not waking, post-restart wake gap, provider mismatch, reload marker stuck, pending input blocking, active with stale messages, `wake-blocked-by-task`, no actionable messages, daemon dead, agent down, receipt gap, `binary-daemon-version-mismatch`, and unexplained stuck inbox. The report also lists the role's **in-flight tasks** (`in_flight_tasks` in `--json`), each with any answer already found and whether the shared wake gate blocks on it (fields `blocks_wake`, `received`, `stalled`, `redrives` and `watchdog_gave_up`). For a provider whose `IsIdle` is a constant rather than a pane reading (Codex, OpenCode — `idleProbeConstant`), `active-with-stale-messages` is not emitted: "not idle" is no evidence about such an agent, and on 2026-09-25 that finding sent the operator to look for a busy agent while the real blocker — an in-flight task the unforced wake refused on — went unnamed ([MUX-192](requirements/completed/MUX-192-stale-in-flight-task-starves-codex-delivery.md)). Those roles get `wake-blocked-by-task` instead, which fires only on the gate's own decision, names the blocking task and the listenerless road, keeps other tasks as context, and recommends `deliver --force` by task. Output is a Dracula-coloured report by default or JSON (`--json`); `--all` renders a summary table for every agent; the exit code is non-zero on a critical finding. Any agent may run it on a peer — edit runs `muxcode diagnose commit` when a delegation times out.
 
 Three design rules keep the verdict honest, each learned from a wrong one:
 
@@ -819,10 +895,19 @@ run caught them, and both are worth remembering whenever the executor changes. G
 unknown-outcome completions must count toward a join barrier, or any join with a non-hook
 provider upstream (OpenCode/Codex infer outcomes) hangs forever — which is the barrier rule above.
 
-**What edit actually receives** — exactly two bus actions, which is the O(gates)-not-O(nodes)
-property made concrete: `graph-approval` when a `wait_human` gate needs releasing, and
-`graph-complete` when a run reaches a terminal state. Per-node traffic never reaches edit;
-node dispatch goes to the target role via `SendNoCC`, so it is not auto-CC'd either.
+**What edit actually receives** — three bus actions (two until 2026-12-04), which is the
+O(gates)-not-O(nodes) property made concrete: `graph-approval` when a `wait_human` gate needs
+releasing, `graph-complete` when a run completes, and `graph-failed` when a run fails. Per-node
+traffic never reaches edit; node dispatch goes to the target role via `SendNoCC`, so it is not
+auto-CC'd either.
+
+**`graph-failed` is the failure counterpart of `graph-complete`.** On a run failure
+`notifyRunFailed` (`bus/graph_exec.go`) sends edit one `graph-failed` request naming the run, its
+template, the node and the reason, with the commands to read and resume it
+(`muxcode graph status <run>`, `muxcode graph retry <run> --from <node>`), and wakes edit
+(`Notify`). It is sent with `SendNoCC`; a completed run sends none. On 2026-12-04
+`55-defect-backlog-loop` run `1796412411` failed on an exhausted fix cap with only a lifecycle
+row, and sat unnoticed for 30 minutes until the user asked for status.
 
 Lifecycle events per transition — fourteen in all: `graph-node-start`, `graph-node-done`,
 `graph-gate-pending`, `graph-run-complete`, `graph-run-failed`, `graph-run-canceled`,
@@ -863,7 +948,7 @@ request:
 | 80 | `80-pr-review-fix` | Find the branch's PR, read its review comments, gated fix loop, push the fixes, reply to every comment |
 | 90 | `90-ci-fix` | Find the branch's PR, read its failing CI checks, gated fix loop, push the fixes |
 | 100 | `100-docs-sync` | Verify spec alignment, update spec/architecture docs and README, gated commit |
-| 110 | `110-pr-merge` | Find the branch's PR, read its review (unresolved comments end at a `NOT MERGING` hold), wait for CI green, gated merge — the review is re-read after approval and a new comment stops it — branch delete, `main` update, tracker story move |
+| 110 | `110-pr-merge` | Find the branch's PR, read its review (unresolved comments end at a `NOT MERGING` hold), wait for CI green, park at `spec-gate` when the branch's spec is still in `drafts/` ([guard](#pr-spec-close-out-guard)), gated merge — the review is re-read after approval and a new comment stops it — branch delete, `main` update, tracker story move |
 | 120 | `120-deploy-verify` | Deploy, run a verification invocation, watch logs |
 
 `req-code-pr` was renamed `spec-to-pr` and `story-lifecycle` removed as a duplicate of its arc
@@ -987,6 +1072,12 @@ recorded" until the node runs again. Only the named nodes are touched. An id tha
 validation error, not a silent no-op that would leave the stale report in place; a clear that fails
 at run time logs `graph-output-clear-failed` and the edge still fires. `merge → select` clears
 `criteria`.
+
+**The defect loop does not grow the backlog** (the user's rule, 2026-12-04). A defect found
+during a `55-defect-backlog-loop` run is fixed in that run, in the change it is shipping, and
+recorded in the active spec — not filed as a new spec. The loop works through existing defects.
+The first two fixed this way are recorded in MUX-251 (the private tmux socket length) and
+MUX-252 (`graph-failed`).
 
 **The defect loop: one gate per defect.** `55-defect-backlog-loop` wraps the phase loop in an outer
 loop over the backlog's prioritized defects, `merge → select`, capped by
@@ -1449,7 +1540,8 @@ The [delivery-acknowledgement](requirements/completed/MUX-050-delivery-acknowled
 | Provider | Receipt kind | Written by |
 |----------|--------------|-----------|
 | Claude Code, local harness | `acked` — true consume-ack | The agent's own `muxcode inbox` read (Claude keeps `muxcode inbox --poll --loop` alive via the [Stop hook](hooks.md#hook-stop-self-poll-re-launch); the harness consumes in-process) |
-| OpenCode, Codex CLI | `delivered` — verified-inject | Daemon's `SendWakeUp()` → `confirmInjectionAndConsume()` (`bus/inject_verify.go`): confirms the injected text left the composer, then consumes and writes the receipt. Not a true consume-ack — the TUI can't run `muxcode inbox` in-process |
+| Codex on the hook road | `acked` — written by `hook stop` / `hook prompt-submit` when delivery rides the hook (the payload is never typed into the pane) |
+| OpenCode, scrape-road Codex | `delivered` — verified-inject | Daemon's `SendWakeUp()` → `confirmInjectionAndConsume()` (`bus/inject_verify.go`): confirms the injected text left the composer, then consumes and writes the receipt. Not a true consume-ack — the TUI can't run `muxcode inbox` in-process |
 
 A daemon backstop, **`checkPollHealth`**, watches for a growing **receipt gap** (inbox messages un-receipted past a threshold) — a positive signal a self-poll loop or delivery sidecar died — and re-drives delivery through `ForceDeliver` with `force` for **every** provider, alerting edit with a `delivery-gap` event if the gap persists. Forced means it bypasses the unforced wake's in-flight-task skip while keeping MUX-171's busy gate (`AgentIsWorking`): a mid-turn pane is still refused, and that refusal writes `delivery-gap-skip` once per gap episode, not per poll. It used to call the listenerless providers' *unforced* `SendWakeUp` — the same call that had just refused — so on 2026-09-25 a codex review agent idle behind an already-answered in-flight task was refused every 15 s until the 600 s task timeout, with the daemon logging "will retry" each time ([MUX-192](requirements/completed/MUX-192-stale-in-flight-task-starves-codex-delivery.md)). The unforced wake itself is now bounded by one shared gate (`unforcedWakeGate`, `bus/wake_gate.go`): a task withholds a wake only while it is under the 5 s send grace, unanswered, and not itself the pending request; every refusal is a `wake-skipped` row naming role, task and age. And `checkTrackedTasks` completes an in-flight task whose answer arrived under **another request id** for the same `(from, to, action)` (`TaskAnsweredElsewhere` — the chain's review request and edit's tracked one, answered once) instead of holding it to the timeout, logging `task-answered-elsewhere`.
 
@@ -1480,7 +1572,7 @@ The `--wait` flag on `send` provides inline response delivery for agents that ne
 4. When a response arrives, `--wait` consumes it and prints it to stdout
 5. The response appears as part of the Bash tool result — no separate inbox check needed
 
-Timeout is controlled by `MUXCODE_INBOX_POLL_TIMEOUT` (default: 600 seconds). If no response arrives before timeout, `--wait` exits with a timeout message.
+Timeout is controlled by `MUXCODE_INBOX_POLL_TIMEOUT` (default: 600 seconds). If no response arrives before timeout, `--wait` exits with a timeout message. `--track` instead returns at once and the daemon wakes the sender when the response lands. Both record a task under `tasks/` (`muxcode tasks`).
 
 **Why not PostToolUse hooks?** Hook stdout is never seen by Claude Code — hooks are fire-and-forget side effects. A previous approach using a PostToolUse inbox-polling hook consumed the inbox but the output went nowhere. The `--wait` flag solves this by keeping the poll inside the original Bash tool invocation, so the response is part of the same tool result stream.
 
@@ -1531,7 +1623,7 @@ Hooks are Claude Code shell hooks configured in `.claude/settings.json`. They ru
 
 ### Hook Chain Guarantee
 
-The build-test-review and deploy-run-watch chains are **deterministic** — driven by bash hooks detecting command exit codes, not by LLM decisions. Chain actions support conditional expressions (19 condition types evaluated as AND logic, including `command_match`/`command_not_match` on the triggering command, `first_command_match` on that command's first shell statement alone (`firstStatement`) and `grep_files_match` on a grep's input-file operands — the watch chain's log-reader gate, which a `cd … &&` wildcard, a later `;` statement or a search pattern that merely says `.log` cannot reach (MUX-177; PR #177 review) — `swiftpm_query` — a boolean predicate, not a glob, true for a SwiftPM query such as `swift test --list-tests`, `spec_phases_remaining` for spec-driven loops, `spec_phase_committable` for the per-phase commit check `spec_branch` for the start-of-run branch check, `branch_behind` and `upstream_touches_spec_files` for the branch-freshness gate, and `output_token` — the graph sentinel test, the token as a whole word in an occurrence the preceding word does not negate, which every builtin template's sentinel condition uses since 2026-11-27 in place of the substring `output_contains`) with first-match-wins semantics on action arrays. This ensures the chains fire reliably regardless of how the agent phrases its output.
+The build-test-review and deploy-run-watch chains are **deterministic** — driven by bash hooks detecting command exit codes, not by LLM decisions. Chain actions support conditional expressions (20 condition types evaluated as AND logic, including `command_match`/`command_not_match` on the triggering command, `first_command_match` on that command's first shell statement alone (`firstStatement`) and `grep_files_match` on a grep's input-file operands — the watch chain's log-reader gate, which a `cd … &&` wildcard, a later `;` statement or a search pattern that merely says `.log` cannot reach (MUX-177; PR #177 review) — `swiftpm_query` — a boolean predicate, not a glob, true for a SwiftPM query such as `swift test --list-tests`, `spec_phases_remaining` for spec-driven loops, `spec_phase_committable` for the per-phase commit check `spec_branch` for the start-of-run branch check, `branch_behind` and `upstream_touches_spec_files` for the branch-freshness gate, `spec_closed_out` for `110-pr-merge`'s `spec-gate` check ([PR spec close-out guard](#pr-spec-close-out-guard)), and `output_token` — the graph sentinel test, the token as a whole word in an occurrence the preceding word does not negate, which every builtin template's sentinel condition uses since 2026-11-27 in place of the substring `output_contains`) with first-match-wins semantics on action arrays. This ensures the chains fire reliably regardless of how the agent phrases its output.
 
 ### Atlassian write authority
 
@@ -2027,8 +2119,8 @@ Killing a tmux session kills its panes and nothing else. The daemon and its head
 
 | Question | Answer |
 |----------|--------|
-| Is the session dead? | Positive absence, asked of **the tmux server the session ran on**. Each daemon records its server's socket in `<bus dir>/tmux.socket` at start (`RecordTmuxSocket`) — the socket on line one, the tmux **session id** on line two; a session is judged only when that record names the server being asked, and is dead only when **neither its name nor its id** is listed there. The id survives `tmux rename-session`, so a renamed session reads as live ("renamed: its session id … is still listed") and is never reaped; a record written before the id was added has one line and is judged on the name alone until its daemon next restarts. No record, an unreadable one, or another server's socket → not judged, its processes logged `orphan-unproven`. A tmux that cannot be asked at all → nothing is reaped (`orphan-sweep-skipped`). Without the socket rule, a launch from inside a test's private tmux server would read every real session as gone |
-| Whose process is it? | A **kernel-held owner lock** under the dead session's bus directory — `lock/daemon.owner`, `lock/monitor.owner`, or one file per process in `lock/owners/` (`<family>.<role>.<pid>.owner`, held for the process's life by the listener, the webhook, the harness and every `muxcode proc` child, which is launched through `muxcode proc exec-held` so the lock survives the exec). The kernel names the holder, so a recycled pid is never mistaken for it. Or **the session name in argv**, from a `ps` census: a daemon, a monitor, a launch helper, or a legacy `inbox-listener.sh` whose path runs through one of this installation's bus directories. Nothing else counts — never a bare process name, never an environment probe |
+| Is the session dead? | Positive absence, asked of **the tmux server the session ran on**. Each daemon records its server's socket in `<bus dir>/tmux.socket` at start (`RecordTmuxSocket`) — the socket on line one, the tmux **session id** on line two, read from `list-sessions` because `display-message -t` returns an empty id with no client; a session is judged only when that record names the server being asked, and is dead only when **neither its name nor its id** is listed there. The id survives `tmux rename-session`, so a renamed session reads as live ("renamed: its session id … is still listed") and is never reaped; a record written before the id was added has one line and is judged on the name alone until its daemon next restarts. No record, an unreadable one, or another server's socket → not judged, its processes logged `orphan-unproven`. A tmux that cannot be asked at all → nothing is reaped (`orphan-sweep-skipped`). Without the socket rule, a launch from inside a test's private tmux server would read every real session as gone |
+| Whose process is it? | A **kernel-held owner lock** under the dead session's bus directory — `lock/daemon.owner`, `lock/monitor.owner`, or one file per process in `lock/owners/` (`<family>.<role>.<pid>.owner`, held for the process's life by the listener, the webhook, the harness and every `muxcode proc` child, which is launched through `muxcode proc exec-held` so the lock survives the exec). The kernel names the holder, so a recycled pid is never mistaken for it. Or **the session name in argv**, from a `ps` census: a daemon, a monitor, a launch helper, or a legacy `inbox-listener.sh` whose path runs through one of this installation's bus directories. Nothing else counts — never a bare process name, never an environment probe, never a `proc.jsonl` time match |
 | What if it cannot be proved? | It is left running and logged `orphan-unproven` with the reason — a `bash -c` listener loop, a harness or listener at pid 1 that no owner lock accounts for, a `proc.jsonl` entry with no lock |
 | In what order? | Monitor, then daemon, then the rest. TERM, a 2 s grace, then KILL — the proof and the session's absence re-checked before each signal. A kill counts only once the process, or for a proc its whole process group, is confirmed gone; otherwise `orphan-kill-failed`. A surviving monitor holds back that session's daemon and everything after it |
 | Without `ps`? | The argv census is skipped (`orphan-census-unavailable`); the owner-lock road still runs |

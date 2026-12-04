@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -93,8 +94,45 @@ func Spec(args []string) {
 		bus.LogSpecPointerChange(session, "spec-clear", cleared, "")
 		fmt.Println("Active spec cleared")
 
+	case "stale":
+		specStale(args[1:])
+
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown spec subcommand: %s\nUsage: muxcode spec [set <path> | get | clear]\n", args[0])
+		fmt.Fprintf(os.Stderr, "Unknown spec subcommand: %s\nUsage: muxcode spec [set <path> | get | clear | stale [--fetch] [--json]]\n", args[0])
 		os.Exit(1)
 	}
+}
+
+// specStale prints the stale-drafts report (bus.StaleSpecReport) for the
+// checkout holding the working directory: --fetch fetches origin/main first,
+// --json prints the report as JSON. It writes nothing.
+func specStale(args []string) {
+	fetch, asJSON := false, false
+	for _, a := range args {
+		switch a {
+		case "--fetch":
+			fetch = true
+		case "--json":
+			asJSON = true
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown option: %s\nUsage: muxcode spec stale [--fetch] [--json]\n", a)
+			os.Exit(1)
+		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	r, err := bus.StaleSpecReport(wd, fetch)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if asJSON {
+		out, _ := json.MarshalIndent(r, "", "  ")
+		fmt.Println(string(out))
+		return
+	}
+	fmt.Print(bus.FormatStaleReport(r))
 }

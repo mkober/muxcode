@@ -582,6 +582,9 @@ func TestExecLinearRun(t *testing.T) {
 	if wakes != 1 {
 		t.Errorf("edit received %d graph-complete wakes, want 1", wakes)
 	}
+	if n := len(graphFailedFor(t, run.ID)); n != 0 {
+		t.Errorf("a completed run sent edit %d graph-failed requests, want 0", n)
+	}
 }
 
 // conditionOutputGraph is a send → condition(output_contains PR-CONFIRMED)
@@ -688,6 +691,65 @@ func TestExecFailureWithNoEdgeFailsRun(t *testing.T) {
 	}
 	if s := nodeState(t, runTestSession, run.ID, "b"); s != GraphNodePending {
 		t.Errorf("b state %q, want pending — failed run must not dispatch", s)
+	}
+	assertOneGraphFailed(t, run.ID, "at node a: failed with no live edge")
+}
+
+// TestExecParallelFailuresNotifyOnce fails two parallel nodes in one tick:
+// the run fails once and edit gets one graph-failed request, not one per node.
+func TestExecParallelFailuresNotifyOnce(t *testing.T) {
+	g := &Graph{Name: "fan", Start: "a",
+		Nodes: []Node{
+			{ID: "a", Type: NodeSend, Role: "build", Action: "build", Message: "go"},
+			{ID: "b", Type: NodeSend, Role: "test", Action: "test", Message: "go"},
+			{ID: "c", Type: NodeSend, Role: "deploy", Action: "deploy", Message: "go"},
+		},
+		Edges: []Edge{{From: "a", To: "b"}, {From: "a", To: "c"}}}
+	run := createTestRun(t, g)
+
+	step(t, runTestSession, run.ID)
+	completeSendNode(t, runTestSession, run.ID, "a", OutcomeSuccess)
+	step(t, runTestSession, run.ID)
+	completeSendNode(t, runTestSession, run.ID, "b", OutcomeFailure)
+	completeSendNode(t, runTestSession, run.ID, "c", OutcomeFailure)
+	step(t, runTestSession, run.ID)
+
+	if !runFailed(t, run.ID) {
+		t.Fatal("two failures with no live edge must fail the run")
+	}
+	if n := len(graphFailedFor(t, run.ID)); n != 1 {
+		t.Errorf("edit received %d graph-failed requests for one failed run, want 1", n)
+	}
+}
+
+// graphFailedFor returns the graph-failed requests in edit's inbox naming runID.
+func graphFailedFor(t *testing.T, runID string) []Message {
+	t.Helper()
+	edit, err := Peek(runTestSession, "edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Message
+	for _, m := range edit {
+		if m.Action == "graph-failed" && strings.Contains(m.Payload, runID) {
+			got = append(got, m)
+		}
+	}
+	return got
+}
+
+// assertOneGraphFailed requires exactly one graph-failed request to edit for
+// runID, carrying want and the retry command.
+func assertOneGraphFailed(t *testing.T, runID, want string) {
+	t.Helper()
+	msgs := graphFailedFor(t, runID)
+	if len(msgs) != 1 {
+		t.Fatalf("edit received %d graph-failed requests for %s, want 1", len(msgs), runID)
+	}
+	for _, s := range []string{want, "muxcode graph retry " + runID} {
+		if !strings.Contains(msgs[0].Payload, s) {
+			t.Errorf("graph-failed payload %q does not name %q", msgs[0].Payload, s)
+		}
 	}
 }
 
@@ -1213,6 +1275,8 @@ func TestPRMergeRechecksReviewBeforeMerge(t *testing.T) {
 				t.Fatalf("parse: %v", err)
 			}
 			run := createTestRun(t, g)
+			branchRepo(t, "feature-with-no-spec") // spec-closed passes: MUX-252's gate is not this test's
+			_ = ClearActiveSpec(runTestSession)
 			settle := func() {
 				for i := 0; i < 3; i++ {
 					step(t, runTestSession, run.ID)

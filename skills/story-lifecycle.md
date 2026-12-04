@@ -156,11 +156,24 @@ This ensures that if the agent is interrupted or restarted, it can read the doc,
 4. Delegate to review: `muxcode send review review "Review changes on current branch" --wait`
 5. Address review feedback if needed
 
-### Phase 6: Implementation PR
+### Phase 6: Close-out, then the implementation PR
 
-1. Stage, commit, and push via commit agent: `muxcode send commit commit "Stage all changes, commit with message '{KEY} {summary}', and push" --force --wait`
-2. Create implementation PR: `muxcode send commit commit "Create PR titled '{KEY} {summary}'" --force --wait`
-3. Comment on Jira with implementation PR link
+The spec is closed out **before** the PR is created. The commit agent refuses a PR whose
+branch's spec is still in `drafts/` (MUX-252), naming the spec and its open items.
+
+1. **Close out the requirements doc**: tick every item the implementation finished; move each
+   item that can only be done after the merge (Jira to Done, post-deploy checks, production
+   validation) under a `### Post-merge` heading at the end of `## Implementation` — close-out
+   accepts those open; set Status to `Complete`, noting the open post-merge count
+2. Move it: `docs/requirements/drafts/{KEY}-{slug}.md` to `docs/requirements/completed/`
+   (`muxcode send plan update-docs "Close out docs/requirements/drafts/{KEY}-{slug}.md" --wait`)
+3. Stage, commit, and push via commit agent — the close-out included: `muxcode send commit commit "Stage all changes, commit with message '{KEY} {summary}', and push" --force --wait`
+4. Create implementation PR: `muxcode send commit commit "Create PR titled '{KEY} {summary}'" --force --wait`
+5. Comment on Jira with implementation PR link
+
+If close-out is refused for an item that is neither done nor post-merge, finish it or report to
+the user; only the user can let one PR through with the spec in drafts
+(`muxcode pr-override <branch>`).
 
 ### Phase 7: Implementation review
 
@@ -171,13 +184,15 @@ This ensures that if the agent is interrupted or restarted, it can read the doc,
 
 ### Phase 8: Story completion
 
-1. **Update the requirements doc**: check off all remaining items, set Status to `Complete`
-2. Transition Jira to Done: list transitions, then execute the Done transition
-3. Move requirements doc: `docs/requirements/drafts/{KEY}-{slug}.md` to `docs/requirements/completed/`
-4. Commit and push the move via commit agent
-5. Comment on Jira with completion summary
-6. Save progress to memory: `muxcode memory write "agent" "Completed {KEY}: {summary}"`
-7. Loop back to Phase 1 for the next story
+The spec is already in `completed/` (Phase 6). This phase does only the post-merge work.
+
+1. Transition Jira to Done: list transitions, then execute the Done transition
+2. Comment on Jira with completion summary
+3. **Tick the post-merge items** in `docs/requirements/completed/{KEY}-{slug}.md` under its
+   `### Post-merge` heading as each is done, and drop the open post-merge count from its Status
+4. Commit and push the ticks via commit agent
+5. Save progress to memory: `muxcode memory write "agent" "Completed {KEY}: {summary}"`
+6. Loop back to Phase 1 for the next story
 
 ### Delegation reference
 
@@ -236,6 +251,10 @@ Always use `--force --wait` on commit/push/PR delegations. Use `--wait` on all o
 - [ ] Test step 1: {describe specific verifiable behavior}
 - [ ] Test step 2: {describe specific verifiable behavior}
 - [ ] Run integration test and verify all steps pass
+
+### Post-merge
+- [ ] Transition {KEY} to Done
+- [ ] {any step that can only follow the merge — post-deploy check, production validation}
 
 ## Status
 

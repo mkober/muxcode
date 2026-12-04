@@ -14,15 +14,16 @@ import (
 // Built by ProcessBashHook() from ToolEvent fields, or by the CLI from flags.
 // When nil is passed to ResolveChain(), conditions are skipped (backward compatible).
 type ChainContext struct {
-	Session      string    // muxcode session name (for resolving serve state)
-	ChangedFiles []string  // cached from git diff --name-only HEAD
-	Branch       string    // current branch (git rev-parse --abbrev-ref HEAD)
-	ExitCode     int       // numeric exit code from ToolEvent
-	Command      string    // command string from ToolEvent.ToolInput.Command
-	Output       string    // stdout/stderr from ToolEvent.ToolResult (for output_contains)
-	GraphRun     *GraphRun // set by the executor for condition nodes; nil on every other road
-	Graph        *Graph    // set with GraphRun; spec_phase_committable fails closed without both
-	freshness    *Freshness
+	Session        string    // muxcode session name (for resolving serve state)
+	ChangedFiles   []string  // cached from git diff --name-only HEAD
+	Branch         string    // current branch (git rev-parse --abbrev-ref HEAD)
+	ExitCode       int       // numeric exit code from ToolEvent
+	Command        string    // command string from ToolEvent.ToolInput.Command
+	Output         string    // stdout/stderr from ToolEvent.ToolResult (for output_contains)
+	GraphRun       *GraphRun // set by the executor for condition nodes; nil on every other road
+	Graph          *Graph    // set with GraphRun; spec_phase_committable fails closed without both
+	freshness      *Freshness
+	closeoutOutput string // spec_closed_out's answer, the gate text on its failure edge
 }
 
 // ConditionResult records per-condition evaluation details for --verbose output.
@@ -55,6 +56,7 @@ var knownConditionTypes = map[string]bool{
 	CondBranchBehind:             true,
 	CondUpstreamTouchesSpecFiles: true,
 	CondOutputToken:              true,
+	CondSpecClosedOut:            true,
 }
 
 // IsKnownCondition returns true if the condition type is recognized.
@@ -136,6 +138,8 @@ func evaluateCondition(condType string, value any, ctx *ChainContext) ConditionR
 		return evalUpstreamTouchesSpecFiles(value, ctx)
 	case CondOutputToken:
 		return evalOutputToken(value, ctx)
+	case CondSpecClosedOut:
+		return evalSpecClosedOut(value, ctx)
 	default:
 		return ConditionResult{
 			Type:   condType,
