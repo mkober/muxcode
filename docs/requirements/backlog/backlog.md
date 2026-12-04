@@ -131,15 +131,14 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 0 | [`MUX-215`](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) | `./test.sh` fails, passes on rerun, and nothing recorded which test failed | High | — · ⇄ [MUX-213](../completed/MUX-213-unrequested-test-runs-fire-review-chain-and-reviews-answer-twice.md) |
-| 2 | 1 | [`MUX-252`](./MUX-252-pr-created-with-spec-still-in-drafts.md) | A PR is created, and merged, with its spec still in `drafts/`: only the two spec-shipping graphs wait for close-out. Unparked 2026-12-04 on the user's five decisions: the commit agent refuses the PR (user-overridable), post-merge items sit under `### Post-merge`, `110-pr-merge` gates, and a stale-drafts report | Medium | ⇄ [MUX-251](../completed/MUX-251-measured-branch-time-never-reaches-the-spec.md) |
-| 3 | 2 | [`MUX-253`](./MUX-253-idle-rescue-times-out-an-agent-waiting-on-a-background-shell.md) | The idle rescue re-queues and times out a Claude agent waiting on its own background shell: `LiveBackgroundWork` counts only `muxcode proc` and spawn records. Unparked 2026-12-04 on the user's decision: the signal is the process tree | High | ⇄ [MUX-240](../completed/MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md) |
-| 4 | 2 | [`MUX-254`](./MUX-254-tmux-server-fd-exhaustion-fails-spawns-as-exit-status-1.md) | A tmux server out of file descriptors fails spawns as a bare "exit status 1": tmux's stderr is discarded and nothing warns before the limit (launchd's 256, about eight sessions) | High | — |
-| 5 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 6 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
-| 7 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 8 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 9 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 10 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 2 | 2 | [`MUX-253`](./MUX-253-idle-rescue-times-out-an-agent-waiting-on-a-background-shell.md) | The idle rescue re-queues and times out a Claude agent waiting on its own background shell: `LiveBackgroundWork` counts only `muxcode proc` and spawn records. Unparked 2026-12-04 on the user's decision: the signal is the process tree | High | ⇄ [MUX-240](../completed/MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md) |
+| 3 | 2 | [`MUX-254`](./MUX-254-tmux-server-fd-exhaustion-fails-spawns-as-exit-status-1.md) | A tmux server out of file descriptors fails spawns as a bare "exit status 1": tmux's stderr is discarded and nothing warns before the limit (launchd's 256, about eight sessions) | High | — |
+| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 5 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
+| 6 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 7 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 8 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 9 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 
 ### Reliability & observability
 
@@ -161,7 +160,6 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-252`](./MUX-252-pr-created-with-spec-still-in-drafts.md) | A PR Is Created With Its Spec Still in Drafts | Medium | ⇄ [MUX-251](../completed/MUX-251-measured-branch-time-never-reaches-the-spec.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
 | [`MUX-011`](./MUX-011-opencode-plugin-hook-bridge.md) | OpenCode Plugin Hook Bridge | High | — |
@@ -422,6 +420,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-238`](../completed/MUX-238-nothing-fails-when-a-test-binds-a-socket.md) | Nothing Fails When a Test Binds a Socket |
 | [`MUX-247`](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) | The Bus Suite Fails Under Codex's Opt-In Workspace-Write Sandbox |
 | [`MUX-251`](../completed/MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured Branch Time Never Reaches the Spec's Time Tracking Table |
+| [`MUX-252`](../completed/MUX-252-pr-created-with-spec-still-in-drafts.md) | A PR Is Created With Its Spec Still in Drafts |
 
 ## Ideas without specs
 

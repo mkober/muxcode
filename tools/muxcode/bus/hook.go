@@ -1446,7 +1446,7 @@ func GuardDecisionFor(role string, ev *ToolEvent) *GuardDecision {
 		return d
 	}
 	if cmd := ev.ToolInput.Command; cmd != "" {
-		for _, check := range []func(string, string) *GuardDecision{CheckAtlassianCommandGuard, CheckGuard, CheckHistoryWriteGuard, CheckSourceShellWriteGuard, CheckEvidenceGuard, CheckListenerGuard, CheckPIIPipeGuard} {
+		for _, check := range []func(string, string) *GuardDecision{CheckAtlassianCommandGuard, CheckGuard, CheckHistoryWriteGuard, CheckSourceShellWriteGuard, CheckEvidenceGuard, CheckListenerGuard, CheckPIIPipeGuard, CheckPRSpecGuard} {
 			if d := check(role, cmd); d != nil && d.Blocked {
 				return d
 			}
@@ -1540,16 +1540,39 @@ func stripQuotedSegments(command string) string {
 // and still detected — only the payload between the delimiter line and its
 // terminator is dropped.
 func stripHeredocBodies(command string) string {
+	return stripHeredocs(command, false)
+}
+
+// stripHeredocKeepRedirect is stripHeredocBodies keeping each `<<DELIM`
+// operator on the command line, for a reader that parses the line's words and
+// must see the delimiter as a redirection, not an argument.
+func stripHeredocKeepRedirect(command string) string {
+	return stripHeredocs(command, true)
+}
+
+func stripHeredocs(command string, keepOp bool) string {
+	from := 0
 	for {
-		idx := strings.Index(command, "<<")
-		if idx < 0 {
+		rel := strings.Index(command[from:], "<<")
+		if rel < 0 {
 			return command
 		}
+		idx := from + rel
+		prefix := command[:idx]
 		rest := command[idx+2:]
+		if keepOp {
+			prefix += "<<"
+			if strings.HasPrefix(rest, "-") {
+				prefix += "-"
+			}
+		}
 		rest = strings.TrimPrefix(rest, "-")
 		nl := strings.Index(rest, "\n")
 		if nl < 0 {
 			// No body present (single-line command); keep what precedes it.
+			if keepOp {
+				return command
+			}
 			return command[:idx]
 		}
 		// Only the FIRST token is the delimiter. Taking the whole line broke the
@@ -1560,7 +1583,7 @@ func stripHeredocBodies(command string) string {
 		if f := strings.Fields(rest[:nl]); len(f) > 0 {
 			delim = strings.Trim(f[0], `"'`)
 		}
-		head := command[:idx] + rest[:nl]
+		head := prefix + rest[:nl]
 		if delim == "" {
 			return head
 		}
@@ -1584,6 +1607,9 @@ func stripHeredocBodies(command string) string {
 		// single missing byte defeated both detectors at once — the fused path
 		// still looked /tmp-scratch, and sed was no longer segment-initial.
 		command = head + "\n" + body[end:]
+		if keepOp {
+			from = len(head) // the kept operator is not searched again
+		}
 	}
 }
 

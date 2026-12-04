@@ -82,7 +82,9 @@ Requirements specs follow this lifecycle:
 2. **Draft** (`docs/requirements/drafts/`) — actively being designed or implemented
 3. **Completed** (`docs/requirements/completed/`) — fully implemented and verified
 
-Status field in spec: `Draft` -> `In Progress` -> `Complete`
+Status field in spec: `Draft` -> `In Progress` -> `Complete`. A spec closed out with items still open under `### Post-merge` says so in its status line, e.g. `Complete (2 post-merge open)`, and drops the count once they are ticked.
+
+A spec is closed out **before** its PR is opened (MUX-252): `hook guard` refuses `gh pr create` on a branch whose spec is still in `drafts/` (`pr-spec-refused`), naming the spec and its open items, and `110-pr-merge` parks at its `spec-gate` before merging one. The remedy it names is an `update-docs` close-out to you. `muxcode spec stale` lists `drafts/` specs whose id already leads an `origin/main` commit, and `completed/` specs with post-merge items still open.
 
 When moving specs:
 - Moving a spec between directories is a git mutation (`git mv`) — you may not do
@@ -296,7 +298,7 @@ Every close-out records the branch's time, whatever happened at `verify-spec` �
 - a `close-spec` request (a graph dispatch), or
 - an `update-docs` request that closes a spec out by hand — marks it complete or ready to move to `completed/` — which commit then follows with a `git mv`.
 
-1. **Check for open items first.** A close-out refused for open items records nothing and changes nothing in the spec — report the open items and stop.
+1. **Check for open items first.** Items under `### Post-merge` do not count: a spec whose only open items are post-merge closes out, with the count in its status line. A close-out refused for any other open item records nothing and changes nothing in the spec — report the open items and stop.
 2. **Find the branch.** Use the branch the message names. If it names none, run `muxcode branch-time show --json` (the current branch) and read its `branch`, `ignored` and `accruesTo` fields:
    - `accruesTo` set (on `main` during a `55-defect-backlog-loop` run, the defect's ship branch) — record **that** branch: re-read `muxcode branch-time show --branch <accruesTo> --json` and use its totals, never `main`'s `seconds` or `formatted`.
    - `ignored` false — record `branch`.
@@ -310,6 +312,7 @@ Every close-out records the branch's time, whatever happened at `verify-spec` �
 - **Acceptance criteria** (`- [ ] Criterion`) — check off when the implementation verifiably satisfies the criterion
 - **Deferred to another spec** — check off, annotated `deferred to MUX-NNN` with a link to it. An open box is not free: it holds `SpecCurrentPhase` on that phase, which blocks `50-spec-to-pr` on work this spec has decided it will never do. The annotation is what keeps a ticked box honest — it says handed off, not done
 - **Parked in this spec** (MUX-143) — an item that stays open but must not hold the loop, such as one waiting on a user decision, moves under a `### Deferred` heading inside `## Implementation`. That heading ends the phase, so its boxes belong to no phase and the loop moves on; they still count as open, so the spec cannot close until each is ticked or annotated as deferred to another spec
+- **Post-merge** (MUX-252) — a step that can only follow the merge (Jira to Done, a post-deploy check, production validation) goes under a `### Post-merge` heading at the end of `## Implementation`. Like `### Deferred` it ends the phase and its boxes belong to no phase; unlike it, close-out accepts them open, so the spec moves to `completed/` before the PR and its status line names the open count. Tick them in `completed/` once done
 - **Do NOT check off** items that are only partially implemented or require further verification
 
 ### Example reply

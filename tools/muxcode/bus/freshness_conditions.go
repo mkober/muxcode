@@ -65,6 +65,21 @@ func (ctx *ChainContext) branchFreshness() *Freshness {
 
 // freshnessOutput is the measurement's summary when this evaluation took
 // one, else "" — a condition node records it as its output for gate text.
+// conditionOutput is a condition node's output: the freshness summary and
+// the spec close-out answer, whichever the node evaluated.
+func (ctx *ChainContext) conditionOutput() string {
+	if ctx == nil {
+		return ""
+	}
+	parts := []string{}
+	for _, s := range []string{ctx.freshnessOutput(), ctx.closeoutOutput} {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
 func (ctx *ChainContext) freshnessOutput() string {
 	if ctx == nil || ctx.freshness == nil {
 		return ""

@@ -1522,7 +1522,7 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 			outcome = OutcomeSuccess
 		}
 		// See finishCondition: a branch selection finishes done.
-		finishCondition(session, run, n, outcome, ctx.freshnessOutput())
+		finishCondition(session, run, n, outcome, ctx.conditionOutput())
 
 	case NodeJoin:
 		// The barrier was satisfied at arming — a join completes immediately.
@@ -3185,6 +3185,7 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 		// never a run that looks complete with work unattempted (MUX-121
 		// plan finding: gate-retries silently costing the last phase).
 		if fired == 0 && (st.Outcome == OutcomeFailure || exhausted > 0) {
+			firstFailure := run.State != GraphRunFailed
 			run.State = GraphRunFailed
 			_ = WriteGraphRun(session, run)
 			PurgeSessionArtifacts(session, "graph run "+run.ID+" failed")
@@ -3194,12 +3195,29 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 			}
 			LogLifecycle(session, "warn", "daemon", "graph-run-failed",
 				fmt.Sprintf("%s: node %s %s", run.ID, id, reason))
+			if firstFailure {
+				notifyRunFailed(session, run, id, reason)
+			}
 		}
 
 		_ = MutateNodeStatus(session, run.ID, id, func(s *GraphNodeStatus) {
 			s.Routed = true
 		})
 	}
+}
+
+// notifyRunFailed sends edit one graph-failed request naming the node, the
+// reason and the retry command, and wakes it — the failure counterpart of
+// settleRun's graph-complete. Sent once per run: when parallel nodes fail in
+// one tick, only the first to fail the run is named. On 2026-12-04 a 55-defect-backlog-loop run failed
+// on an exhausted fix cap with only a lifecycle row, and sat unnoticed for 30
+// minutes until the user asked for status.
+func notifyRunFailed(session string, run *GraphRun, nodeID, reason string) {
+	msg := NewMessage(graphSender, "edit", "request", "graph-failed",
+		fmt.Sprintf("Graph run %s (%s) FAILED at node %s: %s. Status: muxcode graph status %s. Resume once fixed: muxcode graph retry %s --from <node>",
+			run.ID, run.Template, nodeID, reason, run.ID, run.ID), "")
+	_ = SendNoCC(session, msg)
+	_ = Notify(session, "edit")
 }
 
 // edgeIterationLimits returns the cap each edge enforces as it fires. A

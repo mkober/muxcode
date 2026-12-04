@@ -60,7 +60,7 @@ hold no `## Time Tracking` section. The rest is recorded as reported.
 | PBP1-5343 | is-advising-gateway | 12-02 13:31–13:41: passes `1796236305`, `1796236328`, `1796236404`, `1796236870`; failures `1796236736`, `1796236798` (`plan-verify-withheld`) | None — all hook-chain (test→review) or edit-requested | None — `spec-none` at re-init 12-02 11:18, no `spec-set` row since | None sent | No active spec: `notifyPlanOnReview` returns at `specPath == ""` with no lifecycle row |
 | PBP1-5348 | is-advising-gateway | 12-03 12:20 pass `1796318416`; 17:01 failure `1796335273` (withheld); 17:02 `1796335329`; 17:03 pass `1796335393`. The 17:0x reviews were on `PBP1-5101-appstate-registrations` | None | None | None sent | No active spec (silent) |
 | PBP1-5336 | is-admissions-gateway | 12-02 13:31 failure `1796236284` (withheld); passes 13:55, 14:08, 14:09 (×2), 14:10 (×2); 12-03 09:54 pass `1796309685` | None | None — `spec-none` at re-init 12-02 13:23, no `spec-set` row since | None sent | No active spec (silent) |
-| PBP1-5340 | is-service-providers-gateway | 12-01 14:15 failure (withheld); passes 14:19, 14:20, 16:52, 17:01, 17:02 | None — the `50-spec-to-pr` run `1796150802-…-7e4fe0e6` failed at 13:50 ("node fix failed with no live edge") before any review | Yes — `spec-set` 12-01 13:46 `via=graph-launch` | Two, 14:19 and 17:01, each asking for the branch's active time; plan recorded 40m (2420 s) | The daemon road worked. 1918 s (32m) accrued after the last `verify-spec` at 17:01, and the spec was never closed out (still in `drafts/` — the [MUX-252](../backlog/MUX-252-pr-created-with-spec-still-in-drafts.md) road) |
+| PBP1-5340 | is-service-providers-gateway | 12-01 14:15 failure (withheld); passes 14:19, 14:20, 16:52, 17:01, 17:02 | None — the `50-spec-to-pr` run `1796150802-…-7e4fe0e6` failed at 13:50 ("node fix failed with no live edge") before any review | Yes — `spec-set` 12-01 13:46 `via=graph-launch` | Two, 14:19 and 17:01, each asking for the branch's active time; plan recorded 40m (2420 s) | The daemon road worked. 1918 s (32m) accrued after the last `verify-spec` at 17:01, and the spec was never closed out (still in `drafts/` — the [MUX-252](./MUX-252-pr-created-with-spec-still-in-drafts.md) road) |
 
 Every review reply in the three bus logs has an empty `graph_run` and `graph_node`. There is no
 `plan-verify-graph-owned` row for any of the four stories.
@@ -213,7 +213,7 @@ that the specs are being closed before a PR is created, sometimes it stays in dr
 **What close-out recording does not reach.**
 
 - A spec that never closes out. A PR opened with its spec still in `drafts/` records nothing
-  here. [MUX-252](../backlog/MUX-252-pr-created-with-spec-still-in-drafts.md) covers that road.
+  here. [MUX-252](./MUX-252-pr-created-with-spec-still-in-drafts.md) covers that road.
 - `55-defect-backlog-loop` works each defect on `main` and creates the branch at ship. `main` is
   on the ignore list, so its close-out names no branch. Phase 1 established that this time is
   never measured. Decision 7 measures it; Phase 5 builds that.
@@ -493,7 +493,7 @@ every tmux call fails "File name too long".
 ## Out of scope
 
 - Making a PR wait for close-out —
-  [MUX-252](../backlog/MUX-252-pr-created-with-spec-still-in-drafts.md).
+  [MUX-252](./MUX-252-pr-created-with-spec-still-in-drafts.md).
 - Recording time for a spec that never closes out, or for work after close-out.
 - Backfilling specs in other repositories. Done by hand on 2026-12-04 — Decision 4.
 - Jira worklogs. `branch-time log-jira` reads the ledger, not the spec.

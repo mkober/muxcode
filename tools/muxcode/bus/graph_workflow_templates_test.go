@@ -396,8 +396,18 @@ func TestPRMergeTemplate(t *testing.T) {
 	if gate := g.node("merge-gate").Message; !strings.Contains(gate, "CI is green") || !strings.Contains(gate, "no unresolved review comments") {
 		t.Errorf("merge-gate must state both checks it was reached on, got %q", gate)
 	}
-	onlyReachedFrom(t, g, "merge-gate", "ci-green", OutcomeSuccess)
-	onlyReachedFrom(t, g, "recheck-comments", "merge-gate", OutcomeSuccess)
+	onlyReachedFrom(t, g, "spec-closed", "ci-green", OutcomeSuccess)
+	onlyReachedFrom(t, g, "merge-gate", "spec-closed", OutcomeSuccess)
+	onlyReachedFrom(t, g, "spec-gate", "spec-closed", OutcomeFailure)
+	var recheckFrom []string
+	for _, e := range g.Edges {
+		if e.To == "recheck-comments" {
+			recheckFrom = append(recheckFrom, e.From+"/"+e.Outcome)
+		}
+	}
+	if got := strings.Join(recheckFrom, ","); got != "merge-gate/,spec-gate/" {
+		t.Errorf("recheck-comments must be reached only on the success of merge-gate or spec-gate (MUX-252), got %s", got)
+	}
 	onlyReachedFrom(t, g, "merge", "still-clear", OutcomeSuccess)
 	onlyReachedFrom(t, g, "new-comments", "still-clear", OutcomeFailure)
 	for _, e := range g.Edges {
@@ -864,6 +874,35 @@ func TestBuiltinSendNodesAreBoundedDelegations(t *testing.T) {
 	}
 	if fix := mustTemplate(t, "80-pr-review-fix").node("fix"); fix == nil || fix.Type != NodeSpawn || fix.TimeoutSec != 0 {
 		t.Errorf("80-pr-review-fix fix must be a spawn with no timeout_secs — it ends on its reply, not a clock; got %+v", fix)
+	}
+}
+
+// loopFixesFoundDefects is the sentence every 55-defect-backlog-loop worker
+// carries: the loop exists to work the backlog down, so a defect a worker
+// finds is fixed in the run rather than filed (user rule, 2026-12-04).
+const loopFixesFoundDefects = "never filed as a new spec or issue: this loop works through the backlog, it does not grow it"
+
+// TestDefectLoopWorkersFixFoundDefectsInPlace requires the sentence in every
+// spawn message of 55-defect-backlog-loop, both forms. Another template's
+// spawn is the negative control: the check must be able to fail.
+func TestDefectLoopWorkersFixFoundDefectsInPlace(t *testing.T) {
+	if strings.Contains(mustTemplate(t, "80-pr-review-fix").node("fix").Message, loopFixesFoundDefects) {
+		t.Fatal("negative control: 80-pr-review-fix's fix carries the sentence — the check below could never fail")
+	}
+	spawns := 0
+	for _, n := range mustTemplate(t, "55-defect-backlog-loop").Nodes {
+		if n.Type != NodeSpawn {
+			continue
+		}
+		spawns++
+		for form, msg := range map[string]string{"message": n.Message, "message_no_open_phase": n.MessageNoOpenPhase} {
+			if msg != "" && !strings.Contains(msg, loopFixesFoundDefects) {
+				t.Errorf("55-defect-backlog-loop %s %s does not tell the worker to fix found defects in place", n.ID, form)
+			}
+		}
+	}
+	if spawns < 3 {
+		t.Errorf("found %d spawn nodes in 55-defect-backlog-loop, want implement, fix and pr-fix at least", spawns)
 	}
 }
 

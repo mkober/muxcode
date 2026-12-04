@@ -16,22 +16,48 @@ import (
 var openItemRe = regexp.MustCompile(`^\s*- \[ \]\s*(.*)`)
 
 // SpecOpenItems reads a requirements spec and returns how many checkbox
-// items remain unchecked, along with their texts in file order. Lines
-// inside fenced code blocks are skipped — specs quote checkbox examples in
-// fences, and counting those would block a legitimate close-out.
+// items remain unchecked, along with their texts in file order — every open
+// box except those under a `### Post-merge` heading (see SpecOpenItemSets),
+// which close-out accepts open. Lines inside fenced code blocks are skipped —
+// specs quote checkbox examples in fences, and counting those would block a
+// legitimate close-out.
 func SpecOpenItems(path string) (int, []string, error) {
+	open, _, err := SpecOpenItemSets(path)
+	return len(open), open, err
+}
+
+// SpecOpenItemSets reads a requirements spec's unchecked boxes in file order,
+// split in two: postMerge holds those under a `### Post-merge` heading inside
+// the `## Implementation` section — work that can only happen after the PR
+// merges (MUX-252 Decision 2) — and open holds every other. The heading runs to
+// the next heading of level 3 or shallower; like `### Deferred` it ends the
+// phase above it, but unlike Deferred its boxes do not block close-out. The
+// same heading outside the implementation section marks nothing.
+func SpecOpenItemSets(path string) (open, postMerge []string, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
-	var names []string
-	inFence := false
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+	open, postMerge = splitOpenItems(string(data))
+	return open, postMerge, nil
+}
+
+func splitOpenItems(content string) (open, postMerge []string) {
+	inFence, inImpl, inPostMerge := false, false, false
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
 			continue
 		}
 		if inFence {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "####") {
+			if boundary, impl := sectionBoundary(trimmed); boundary {
+				inImpl = impl
+			}
+			inPostMerge = inImpl && isPostMergeHeading(trimmed)
 			continue
 		}
 		if m := openItemRe.FindStringSubmatch(line); m != nil {
@@ -39,10 +65,20 @@ func SpecOpenItems(path string) (int, []string, error) {
 			if name == "" {
 				name = "(unnamed item)"
 			}
-			names = append(names, name)
+			if inPostMerge {
+				postMerge = append(postMerge, name)
+			} else {
+				open = append(open, name)
+			}
 		}
 	}
-	return len(names), names, nil
+	return open, postMerge
+}
+
+// isPostMergeHeading reports whether a trimmed heading line is `### Post-merge`,
+// case-insensitive, with or without trailing text.
+func isPostMergeHeading(trimmed string) bool {
+	return strings.HasPrefix(strings.ToLower(trimmed), "### post-merge")
 }
 
 // intentPhaseRe pulls a phase number out of a run intent ("… Phase 1:

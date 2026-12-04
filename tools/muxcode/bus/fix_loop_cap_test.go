@@ -127,6 +127,7 @@ func assertFixBudgetExhausted(t *testing.T, runID string) {
 	if s := nodeState(t, runTestSession, runID, "build"); s == GraphNodeRunning {
 		t.Error("the fix past the cap must not be built")
 	}
+	assertOneGraphFailed(t, runID, "at node fix: loop cap exhausted")
 }
 
 func budgetResets(t *testing.T, runID string) []LifecycleEntry {
