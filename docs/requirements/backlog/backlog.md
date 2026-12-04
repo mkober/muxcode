@@ -48,7 +48,6 @@ here (tables below). Each parked defect keeps its Defects rank.
 | MUX-244 | 1/18 | [#257](https://github.com/mkober/muxcode/issues/257) | Parked at filing 2026-11-24 by plan, not on a user decision: the check's mechanical form is undecided. Phase 1 (prose) could be worked without it |
 | MUX-245 | 0/12 | [#258](https://github.com/mkober/muxcode/issues/258) | Parked at filing 2026-11-24 by plan, not on a user decision: whether the rule is enforced, where, and how authorship is known. Phase 1 (prose) could be worked without them |
 | MUX-250 | 0/15 | [#289](https://github.com/mkober/muxcode/issues/289) | Parked at filing 2026-11-30 by plan, not on a user decision: split from MUX-247 on edit's call, it carries that spec's two open decisions — skip under the sandbox or fix the fixtures, and how the sandbox is detected — which are the user's. MUX-247's cause-per-test table, which they read, was recorded 2026-11-30 |
-
 MUX-223 and MUX-225 were parked at filing and unparked 2026-11-14 once the user's decisions,
 relayed by edit, were recorded in each spec.
 
@@ -132,12 +131,13 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 |---|---|----|--------|-----|------------|
 | 1 | 0 | [`MUX-215`](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) | `./test.sh` fails, passes on rerun, and nothing recorded which test failed | High | — · ⇄ [MUX-213](../completed/MUX-213-unrequested-test-runs-fire-review-chain-and-reviews-answer-twice.md) |
 | 2 | 1 | [`MUX-251`](./MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured branch time never reaches the spec's Time Tracking table: a graph-run review gets no daemon `verify-spec`, and no graph node asks for time; close-out records it too | High | ⇄ [MUX-219](../completed/MUX-219-graph-run-review-fires-verify-spec-twice.md) |
-| 3 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 4 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
-| 5 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 6 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 7 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 8 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 3 | 1 | [`MUX-252`](./MUX-252-pr-created-with-spec-still-in-drafts.md) | A PR is created, and merged, with its spec still in `drafts/`: only the two spec-shipping graphs wait for close-out. Unparked 2026-12-04 on the user's five decisions: the commit agent refuses the PR (user-overridable), post-merge items sit under `### Post-merge`, `110-pr-merge` gates, and a stale-drafts report | Medium | ⇄ [MUX-251](./MUX-251-measured-branch-time-never-reaches-the-spec.md) |
+| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 5 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
+| 6 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 7 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 8 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 9 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 
 ### Reliability & observability
 
@@ -158,6 +158,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
 | [`MUX-251`](./MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured Branch Time Never Reaches the Spec's Time Tracking Table | High | ⇄ [MUX-219](../completed/MUX-219-graph-run-review-fires-verify-spec-twice.md) |
+| [`MUX-252`](./MUX-252-pr-created-with-spec-still-in-drafts.md) | A PR Is Created With Its Spec Still in Drafts | Medium | ⇄ [MUX-251](./MUX-251-measured-branch-time-never-reaches-the-spec.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
 | [`MUX-011`](./MUX-011-opencode-plugin-hook-bridge.md) | OpenCode Plugin Hook Bridge | High | — |
