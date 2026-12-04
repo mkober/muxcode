@@ -108,7 +108,9 @@ func SpecCloseoutRefusal(branch string, st SpecCloseoutState) string {
 // branch's spec is still in drafts/ (MUX-252 Decision 1). Every create in the
 // call is judged, each in the directory the call's `cd` statements have moved
 // to by then (from the working directory; `~`, quoted and relative targets
-// resolved), on the branch its `--head`/`-H` names, else the checkout's. A
+// resolved), on the checkout's branch. The spec is read from the checkout's
+// tree, so a `--head`/`-H` naming any other branch — or any branch on a
+// detached HEAD — is refused: check that branch out first. A
 // single-use user override lets one create per branch through; overrides are
 // spent only when the whole call passes (pr-override-spent), so a refused call
 // spends none. A refusal writes pr-spec-refused. The call is refused, too, when
@@ -130,9 +132,14 @@ func CheckPRSpecGuard(role, cmd string) *GuardDecision {
 		if repo == "" {
 			continue
 		}
-		branch := c.head
-		if branch == "" {
-			branch = CurrentBranchIn(repo)
+		branch := CurrentBranchIn(repo)
+		if c.head != "" && c.head != branch {
+			on := "a detached HEAD"
+			if branch != "" {
+				on = branch
+			}
+			logPRSpec(session, role, "pr-spec-refused", fmt.Sprintf("branch %s: --head is not the checked-out branch (%s)", c.head, on))
+			return &GuardDecision{Blocked: true, Reason: fmt.Sprintf("BLOCKED: gh pr create --head %s while the checkout is on %s — its spec is read from the checkout's tree. Check out %s, then run gh pr create there", c.head, on, c.head)}
 		}
 		st, err := BranchSpecCloseout(session, repo, branch)
 		if err != nil {
@@ -225,11 +232,18 @@ type prCreate struct{ dir, head string }
 // may not run, or runs in a child shell), a `cd` after `&&` counts only for a
 // create in the same `&&` list (a later list runs whether it ran or not), gh
 // options before `pr` are refused, and a create anywhere but in command
-// position — a subshell, group, wrapper or interpreter's code — or with a
-// command word that is not a literal cannot be placed. ambiguous names the
-// first such thing; then creates is nil.
+// position — a subshell, group, wrapper or interpreter's code, a command
+// substitution — or with a command word that is not a literal cannot be
+// placed. Line continuations are joined first, as the shell joins them. A
+// `git switch`/`git checkout`/`gh pr checkout` before a create changes the
+// branch it is for, so it must run in its own call. ambiguous names the first
+// such thing; then creates is nil.
 func prCreatesIn(cmd string) (creates []prCreate, ambiguous string) {
-	stmts, seps := parseShellStatements(stripHeredocKeepRedirect(cmd))
+	text := joinLineContinuations(stripHeredocKeepRedirect(cmd))
+	if substitutionRunsPRCreate(text) {
+		return nil, "a gh pr create inside a command substitution ($(…) or backticks) — it runs, but cannot be checked; run it as its own command"
+	}
+	stmts, seps := parseShellStatements(text)
 	anyCreate := false
 	for _, stmt := range stmts {
 		anyCreate = anyCreate || mentionsPRCreate(stmt)
@@ -240,6 +254,7 @@ func prCreatesIn(cmd string) (creates []prCreate, ambiguous string) {
 	dir, dirErr := os.Getwd()
 	uncertain := false    // the cwd may not be dir: a conditional cd in an earlier list
 	condCdInList := false // the current && list holds a cd after &&
+	switched := false     // an earlier statement changes the checked-out branch
 	for i, stmt := range stmts {
 		if i > 0 && seps[i-1] != "&&" {
 			uncertain = uncertain || condCdInList
@@ -265,6 +280,10 @@ func prCreatesIn(cmd string) (creates []prCreate, ambiguous string) {
 			}
 			continue
 		}
+		if switchesBranch(words) {
+			switched = true
+			continue
+		}
 		isGh := len(words) > 0 && filepath.Base(words[0]) == "gh"
 		if !isGh || len(words) < 3 || words[1] != "pr" || words[2] != "create" {
 			if isGh && mentionsPRCreate(stmt) {
@@ -278,6 +297,9 @@ func prCreatesIn(cmd string) (creates []prCreate, ambiguous string) {
 		if uncertain {
 			return nil, "a cd after && in an earlier list — it runs only if the command before it succeeded"
 		}
+		if switched {
+			return nil, "a git switch, git checkout or gh pr checkout earlier in the call changes the branch the PR is for — run it as its own call, then gh pr create"
+		}
 		if dirErr != nil {
 			return nil, dirErr.Error()
 		}
@@ -288,6 +310,131 @@ func prCreatesIn(cmd string) (creates []prCreate, ambiguous string) {
 		creates = append(creates, prCreate{dir: dir, head: head})
 	}
 	return creates, ""
+}
+
+// joinLineContinuations removes each backslash-newline outside single quotes,
+// as the shell does before it splits words, so `gh pr \<newline>create` reads
+// as the create it runs.
+func joinLineContinuations(s string) string {
+	var b strings.Builder
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case c == '\\' && !inSingle && i+1 < len(s):
+			if s[i+1] == '\n' {
+				i++
+				continue
+			}
+			b.WriteByte(c)
+			i++
+			c = s[i]
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// substitutionRunsPRCreate reports whether a command, process or backtick
+// substitution outside single quotes in s holds a `gh pr create`, at any depth.
+func substitutionRunsPRCreate(s string) bool {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && !inSingle:
+			i++
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case inSingle:
+		case c == '`':
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				end = len(s) - i - 1
+			}
+			if inner := s[i+1 : i+1+end]; hasPRCreate(inner) || substitutionRunsPRCreate(inner) {
+				return true
+			}
+			i += end + 1
+		case (c == '$' || c == '<' || c == '>') && i+1 < len(s) && s[i+1] == '(':
+			j := substitutionEnd(s, i+2)
+			if inner := s[i+2 : j]; hasPRCreate(inner) || substitutionRunsPRCreate(inner) {
+				return true
+			}
+			i = j
+		}
+	}
+	return false
+}
+
+// substitutionEnd returns the index of the ')' closing a substitution whose
+// body starts at i, or len(s) when none does. Parentheses inside quotes,
+// escapes and nested substitutions are stepped over, so `$(printf ')'; …)`
+// ends where the shell ends it.
+func substitutionEnd(s string, i int) int {
+	depth := 1
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '\'', '`':
+			j := strings.IndexByte(s[i+1:], s[i])
+			if j < 0 {
+				return len(s)
+			}
+			i += j + 1
+		case '"':
+			i = doubleQuoteEnd(s, i+1)
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(s)
+}
+
+// doubleQuoteEnd returns the index of the '"' closing a double-quoted string
+// whose body starts at i, stepping over the substitutions in it.
+func doubleQuoteEnd(s string, i int) int {
+	for ; i < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case s[i] == '"':
+			return i
+		case s[i] == '$' && i+1 < len(s) && s[i+1] == '(':
+			i = substitutionEnd(s, i+2)
+		}
+	}
+	return len(s)
+}
+
+// switchesBranch reports whether a statement's decoded words may change the
+// checked-out branch: a git command with a `switch` or `checkout` word, or a
+// gh command with a `checkout` word, anywhere. It reads no option grammar, so
+// a global option taking a value (`git --git-dir .git checkout`, `gh --repo
+// o/r pr checkout`) cannot hide the switch; the cost is refusing a create
+// after, say, `git commit -m checkout` in the same call.
+func switchesBranch(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	tool := filepath.Base(words[0])
+	for _, w := range words[1:] {
+		if (tool == "git" && (w == "switch" || w == "checkout")) || (tool == "gh" && w == "checkout") {
+			return true
+		}
+	}
+	return false
 }
 
 // sequentialSep reports whether the separator after statement i (none for
@@ -596,7 +743,9 @@ func logPRSpec(session, role, event, detail string) {
 }
 
 // evalSpecClosedOut evaluates CondSpecClosedOut against the session repo's
-// current branch, keeping the refusal for the gate text (conditionOutput).
+// current branch, keeping the refusal for the gate text (conditionOutput). An
+// unknown branch (detached HEAD, git failure) fails either way, as
+// evalSpecBranch does, so the merge parks at its gate rather than skipping it.
 func evalSpecClosedOut(value any, ctx *ChainContext) ConditionResult {
 	result := ConditionResult{Type: CondSpecClosedOut}
 	want, ok := value.(bool)
@@ -612,6 +761,11 @@ func evalSpecClosedOut(value any, ctx *ChainContext) ConditionResult {
 		return result
 	}
 	branch := CurrentBranchIn(repo)
+	if branch == "" {
+		result.Detail = "branch unknown (detached HEAD or git failure) — cannot tell whether its spec is closed out"
+		ctx.closeoutOutput = result.Detail
+		return result
+	}
 	st, err := BranchSpecCloseout(ctx.Session, repo, branch)
 	if err != nil {
 		result.Detail = fmt.Sprintf("cannot tell whether branch %s's spec is closed out: %v", branch, err)

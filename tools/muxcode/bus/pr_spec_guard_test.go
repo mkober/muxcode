@@ -84,14 +84,14 @@ func TestCheckPRSpecGuard_Passes(t *testing.T) {
 		"cd " + repo + " && gh pr create --title t --body b",
 		"cd " + repo + " && gh pr view",
 		"cd " + repo + " && git push origin MUX-8-done",
-		"cd " + repo + " && gh pr create --head MUX-10-nothing --title t --body b",
+		"cd " + repo + " && gh pr create --head MUX-8-done --title t --body b",
 	} {
 		if d := CheckPRSpecGuard("commit", cmd); d != nil {
 			t.Errorf("%q refused: %s", cmd, d.Reason)
 		}
 	}
 	if d := CheckPRSpecGuard("commit", "cd "+repo+" && gh pr create --head MUX-9-other --title t --body b"); d == nil || !d.Blocked {
-		t.Error("--head naming a branch whose spec is in drafts/ must be judged on that branch")
+		t.Error("--head naming a branch other than the checkout's passed")
 	}
 	if rows := prGuardRows(t, "pr-spec-refused"); len(rows) != 1 {
 		t.Errorf("pr-spec-refused rows %q, want only the --head refusal", rows)
@@ -140,28 +140,26 @@ func TestPROverride_SingleUseAndUserOnly(t *testing.T) {
 // draft second one, one override covers one create, and a refused call spends
 // no override.
 func TestCheckPRSpecGuard_CompoundCalls(t *testing.T) {
-	repo := prGuardRepo(t, "main", map[string]string{
-		"docs/requirements/completed/MUX-8-done.md": "# Y\n- [x] a\n",
-		"docs/requirements/drafts/MUX-9-other.md":   openDraft,
-		"docs/requirements/drafts/MUX-7-x.md":       openDraft,
-	})
-	cd := "cd " + repo + " && "
-	if d := CheckPRSpecGuard("commit", cd+"gh pr create --head MUX-8-done -t a -b b; gh pr create --head MUX-9-other -t a -b b"); d == nil || !d.Blocked {
+	x := prGuardRepo(t, "MUX-7-x", map[string]string{"docs/requirements/drafts/MUX-7-x.md": openDraft})
+	done := gitRepoWith(t, "MUX-8-done", map[string]string{"docs/requirements/completed/MUX-8-done.md": "# Y\n- [x] a\n"})
+	other := gitRepoWith(t, "MUX-9-other", map[string]string{"docs/requirements/drafts/MUX-9-other.md": openDraft})
+	create := func(dir string) string { return "cd " + dir + " && gh pr create -t a -b b" }
+	if d := CheckPRSpecGuard("commit", create(done)+"; "+create(other)); d == nil || !d.Blocked {
 		t.Error("a draft second create passed behind a closed-out first one")
 	}
 	if err := GrantPROverride(prGuardSession, "MUX-9-other", ActorUser); err != nil {
 		t.Fatal(err)
 	}
-	if d := CheckPRSpecGuard("commit", cd+"gh pr create --head MUX-9-other -t a -b b; gh pr create --head MUX-9-other -t c -b d"); d == nil || !d.Blocked {
+	if d := CheckPRSpecGuard("commit", create(other)+"; gh pr create -t c -b d"); d == nil || !d.Blocked {
 		t.Error("one override let two creates through")
 	}
-	if d := CheckPRSpecGuard("commit", cd+"gh pr create --head MUX-9-other -t a -b b && gh pr create --head MUX-7-x -t a -b b"); d == nil || !d.Blocked {
+	if d := CheckPRSpecGuard("commit", create(other)+" && "+create(x)); d == nil || !d.Blocked {
 		t.Error("a create with no override passed beside one with an override")
 	}
 	if !hasPROverride(prGuardSession, "MUX-9-other") || len(prGuardRows(t, "pr-override-spent")) != 0 {
 		t.Fatal("a refused call spent the override")
 	}
-	if d := CheckPRSpecGuard("commit", cd+"gh pr create --head MUX-8-done -t a -b b; gh pr create --head MUX-9-other -t a -b b"); d != nil {
+	if d := CheckPRSpecGuard("commit", create(done)+"; "+create(other)); d != nil {
 		t.Errorf("closed-out plus overridden creates refused: %s", d.Reason)
 	}
 	if hasPROverride(prGuardSession, "MUX-9-other") || len(prGuardRows(t, "pr-override-spent")) != 1 {
@@ -169,18 +167,96 @@ func TestCheckPRSpecGuard_CompoundCalls(t *testing.T) {
 	}
 }
 
-// --head is decoded as the shell would: every quoting of a draft branch is
-// refused like the bare name, and an expansion is refused as unreadable.
+// --head is decoded as the shell would: on a checkout of main, every quoting
+// of another branch is refused and an expansion is refused as unreadable,
+// while every quoting of main itself passes.
 func TestCheckPRSpecGuard_HeadQuoting(t *testing.T) {
 	repo := prGuardRepo(t, "main", map[string]string{"docs/requirements/drafts/MUX-7-x.md": openDraft})
 	cd := "cd " + repo + " && gh pr create -t a -b b "
 	for _, head := range []string{`--head MUX-7-x`, `--head "MUX-7-x"`, `--head 'MUX-7-x'`, `--head="MUX-7-x"`, `-H MUX-7-x`, `-H"MUX-7-x"`, `--head me:MUX-7-x`, `--head "$BRANCH"`, "--head `git branch`"} {
 		if d := CheckPRSpecGuard("commit", cd+head); d == nil || !d.Blocked {
-			t.Errorf("%s passed — it names the draft branch, or cannot be read", head)
+			t.Errorf("%s passed — it names another branch, or cannot be read", head)
 		}
 	}
-	if d := CheckPRSpecGuard("commit", cd+`--head "feature-x"`); d != nil {
-		t.Errorf("control: a quoted branch with no spec refused: %s", d.Reason)
+	for _, head := range []string{`--head "main"`, `--head 'main'`, `-H"main"`, `--head me:main`} {
+		if d := CheckPRSpecGuard("commit", cd+head); d != nil {
+			t.Errorf("control: %s names the checked-out branch, refused: %s", head, d.Reason)
+		}
+	}
+}
+
+// Copilot 4807363815: the spec is read from the checkout's tree, so a --head
+// naming another branch is refused whatever that branch's spec, even when the
+// checkout's own spec is closed out; on a detached HEAD any --head is refused.
+func TestCheckPRSpecGuard_HeadMustBeTheCheckout(t *testing.T) {
+	repo := prGuardRepo(t, "main", map[string]string{"docs/requirements/completed/MUX-8-done.md": "# Y\n- [x] a\n"})
+	runTestGit(t, repo, nil, "checkout", "-q", "-b", "MUX-7-x")
+	if err := os.MkdirAll(filepath.Join(repo, "docs/requirements/drafts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "docs/requirements/drafts/MUX-7-x.md"), []byte(openDraft), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, nil, "add", "-A")
+	runTestGit(t, repo, nil, "commit", "-q", "-m", "draft")
+	runTestGit(t, repo, nil, "checkout", "-q", "main")
+	if _, err := os.Stat(filepath.Join(repo, "docs/requirements/drafts/MUX-7-x.md")); !os.IsNotExist(err) {
+		t.Fatal("fixture: main's tree must not hold MUX-7-x's draft")
+	}
+	d := CheckPRSpecGuard("commit", "cd "+repo+" && gh pr create --head MUX-7-x -t a -b b")
+	if d == nil || !d.Blocked || !strings.Contains(d.Reason, "Check out MUX-7-x") {
+		t.Errorf("--head MUX-7-x from main: want a refusal to check the branch out, got %+v", d)
+	}
+	if d := CheckPRSpecGuard("commit", "cd "+repo+" && gh pr create --head main -t a -b b"); d != nil {
+		t.Errorf("control: --head naming the checkout's own branch refused: %s", d.Reason)
+	}
+	runTestGit(t, repo, nil, "checkout", "-q", "--detach")
+	if d := CheckPRSpecGuard("commit", "cd "+repo+" && gh pr create --head main -t a -b b"); d == nil || !d.Blocked || !strings.Contains(d.Reason, "detached") {
+		t.Errorf("--head on a detached HEAD: want a refusal naming it, got %+v", d)
+	}
+}
+
+// Copilot 4807363861, 4807363917, 4807363962: a line continuation is joined
+// as the shell joins it, a branch switch earlier in the call is refused, and a
+// create inside a command substitution is refused; each with its control.
+func TestCheckPRSpecGuard_ShellForms(t *testing.T) {
+	draft := prGuardRepo(t, "MUX-7-x", map[string]string{"docs/requirements/drafts/MUX-7-x.md": openDraft})
+	closed := gitRepoWith(t, "MUX-8-done", map[string]string{"docs/requirements/completed/MUX-8-done.md": "# Y\n- [x] a\n"})
+	for _, cmd := range []string{
+		"cd " + draft + " && gh pr \\\ncreate -t a -b b",
+		"cd " + draft + " && gh pr create \\\n-t a -b b",
+		"cd " + draft + " && gh \\\npr create -t a -b b",
+		"cd " + closed + " && git switch MUX-7-x && gh pr create -t a -b b",
+		"cd " + closed + " && git checkout MUX-7-x && gh pr create -t a -b b",
+		"cd " + closed + "; git -C . checkout -q MUX-7-x; gh pr create -t a -b b",
+		"cd " + closed + " && gh pr checkout 7 && gh pr create -t a -b b",
+		"cd " + closed + " && git --git-dir .git checkout MUX-7-x && gh pr create -t a -b b",
+		"cd " + closed + " && gh --repo o/r pr checkout 7 && gh pr create -t a -b b",
+		"cd " + closed + " && echo \"$(printf ')'; gh pr create -t a -b b)\"",
+		"cd " + closed + " && echo \"$(echo \"(\"; echo \"$(printf ')')\"; gh pr create -t a -b b)\"",
+		"cd " + closed + " && gh pr create -t a --body \"$(gh pr create --head MUX-7-x -t a -b b)\"",
+		"cd " + closed + " && echo \"it's $(gh pr create -t a -b b)\"",
+		"cd " + closed + " && echo `gh pr create -t a -b b`",
+		"cd " + closed + " && cat <(gh pr create -t a -b b)",
+	} {
+		if d := CheckPRSpecGuard("commit", cmd); d == nil || !d.Blocked {
+			t.Errorf("%q passed", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"cd " + closed + " && gh pr \\\ncreate -t a \\\n-b b",
+		"cd " + closed + " && gh pr create -t a -b 'line one \\\nline two'",
+		"cd " + closed + " && git switch MUX-8-done",
+		"cd " + closed + " && gh pr create -t a -b b && git switch main",
+		"cd " + closed + " && gh pr create -t a --body \"$(cat notes.md)\"",
+		"cd " + closed + " && gh pr create -t a --body \"$(printf ')')\"",
+		"cd " + closed + " && git --git-dir .git log -1 && gh pr create -t a -b b",
+		"cd " + closed + " && gh --repo o/r pr view 7 && gh pr create -t a -b b",
+		"cd " + closed + " && git commit -m \"$(echo 'gh pr create')\"",
+	} {
+		if d := CheckPRSpecGuard("commit", cmd); d != nil {
+			t.Errorf("control %q refused: %s", cmd, d.Reason)
+		}
 	}
 }
 
@@ -321,10 +397,11 @@ func TestCheckPRSpecGuard_OptionValues(t *testing.T) {
 			t.Errorf("%s passed on a draft checkout", args)
 		}
 	}
-	if d := CheckPRSpecGuard("commit", cd+`-t a -b "--head=MUX-7-x" --head feature-no-id`); d != nil {
+	ctl := "cd " + gitRepoWith(t, "feature-no-id", map[string]string{"docs/requirements/drafts/MUX-7-x.md": openDraft}) + " && gh pr create "
+	if d := CheckPRSpecGuard("commit", ctl+`-t a -b "--head=MUX-7-x" --head feature-no-id`); d != nil {
 		t.Errorf("control: a real --head with no spec, the body only looking like one, refused: %s", d.Reason)
 	}
-	if d := CheckPRSpecGuard("commit", cd+"--head feature-no-id --body-file - 2>&1 <<'EOF'\nbody --head MUX-7-x\nEOF"); d != nil {
+	if d := CheckPRSpecGuard("commit", ctl+"--head feature-no-id --body-file - 2>&1 <<'EOF'\nbody --head MUX-7-x\nEOF"); d != nil {
 		t.Errorf("control: a heredoc body and redirect refused: %s", d.Reason)
 	}
 }
@@ -456,6 +533,15 @@ func TestSpecClosedOutCondition(t *testing.T) {
 	runTestGit(t, repo, nil, "checkout", "-q", "-b", "feature-no-id")
 	if passed, _ := EvaluateConditions(map[string]any{CondSpecClosedOut: true}, &ChainContext{Session: prGuardSession}); !passed {
 		t.Error("a branch with no spec failed spec_closed_out")
+	}
+	// Copilot 4807364007: a detached HEAD is an unknown branch, not "no spec".
+	runTestGit(t, repo, nil, "checkout", "-q", "--detach")
+	dctx := &ChainContext{Session: prGuardSession}
+	if passed, _ := EvaluateConditions(map[string]any{CondSpecClosedOut: true}, dctx); passed {
+		t.Error("a detached HEAD passed spec_closed_out")
+	}
+	if out := dctx.conditionOutput(); !strings.Contains(out, "detached HEAD") {
+		t.Errorf("detached condition output %q does not say why", out)
 	}
 }
 
