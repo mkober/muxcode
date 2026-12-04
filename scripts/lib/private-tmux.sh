@@ -26,10 +26,26 @@
 
 # private_tmux_init DIR — unset TMUX, export TMUX_TMPDIR=DIR (created), record
 # PRIVATE_TMUX_SOCK, and make INT and TERM exit so an EXIT trap still runs.
+#
+# A socket path is capped at 103 bytes (sun_path), measured after tmux resolves
+# the directory — macOS's $TMPDIR becomes /private/var/folders/…, 57 bytes
+# before the script's own name. Past the cap every tmux call fails "File name
+# too long", so a script whose checks need no pane passes with no server at
+# all (2026-12-04, MUX-251's integration script). When DIR leaves fewer than 23
+# bytes for a socket name, the server lives in a short /tmp directory instead,
+# removed by private_tmux_kill.
 private_tmux_init() {
   unset TMUX TMUX_PANE
-  export TMUX_TMPDIR="$1"
-  mkdir -p "$TMUX_TMPDIR"
+  PRIVATE_TMUX_OWNED_DIR=""
+  mkdir -p "$1"
+  local sockdir
+  sockdir="$(cd "$1" && pwd -P)/tmux-$(id -u)"
+  if [ "${#sockdir}" -gt 80 ]; then
+    PRIVATE_TMUX_OWNED_DIR="$(mktemp -d /tmp/mxt.XXXXXX)"
+    export TMUX_TMPDIR="$PRIVATE_TMUX_OWNED_DIR"
+  else
+    export TMUX_TMPDIR="$1"
+  fi
   PRIVATE_TMUX_SOCK="$TMUX_TMPDIR/tmux-$(id -u)/default"
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -38,10 +54,20 @@ private_tmux_init() {
 # private_tmux_kill [SOCKET] — stop the server on SOCKET (default
 # PRIVATE_TMUX_SOCK; a `tmux -L NAME` server started after private_tmux_init
 # is "$TMUX_TMPDIR/tmux-$(id -u)/NAME"), if that socket exists: TERM to the pid
-# it reports, KILL if it is still up 2 s later. Never fails, so a caller's
-# `set -e` cannot abort the EXIT trap before it removes the bus dir.
+# it reports, KILL if it is still up 2 s later. With no argument it also removes
+# the short directory private_tmux_init made, if it made one. Never fails, so a
+# caller's `set -e` cannot abort the EXIT trap before it removes the bus dir.
 private_tmux_kill() {
-  local sock="${1:-${PRIVATE_TMUX_SOCK:-}}" pid i
+  private_tmux_stop "${1:-${PRIVATE_TMUX_SOCK:-}}"
+  if [ $# -eq 0 ] && [ -n "${PRIVATE_TMUX_OWNED_DIR:-}" ]; then
+    rm -rf "$PRIVATE_TMUX_OWNED_DIR" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# private_tmux_stop SOCKET — TERM, then KILL, the server on SOCKET if it exists.
+private_tmux_stop() {
+  local sock="$1" pid i
   [ -n "$sock" ] && [ -S "$sock" ] || return 0
   pid="$(tmux -S "$sock" list-sessions -F '#{pid}' 2>/dev/null | head -1)" || true
   [ -n "$pid" ] || return 0

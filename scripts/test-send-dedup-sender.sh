@@ -42,7 +42,7 @@ pass=0; fail=0
 ok()  { echo "  ${GREEN}PASS${NC}  $*"; pass=$((pass + 1)); }
 bad() { echo "  ${RED}FAIL${NC}  $*"; fail=$((fail + 1)); }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/send-dedup-sender-XXXXXX")
+WORK=$(mktemp -d /tmp/send-dedup-sender-XXXXXX)
 WAITPID=""
 cleanup() {
   [ -n "$WAITPID" ] && kill "$WAITPID" 2>/dev/null

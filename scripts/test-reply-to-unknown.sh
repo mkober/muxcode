@@ -50,7 +50,7 @@ for tool in go tmux jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "  FAIL  $tool is required"; exit 1; }
 done
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/reply-to-unknown-XXXXXX")
+WORK=$(mktemp -d /tmp/reply-to-unknown-XXXXXX)
 mkdir -p "$WORK/tmux"
 export TMUX_TMPDIR="$WORK/tmux"
 unset TMUX TMUX_PANE

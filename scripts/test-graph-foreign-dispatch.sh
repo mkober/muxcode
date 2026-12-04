@@ -48,7 +48,7 @@ for tool in go tmux jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "  FAIL  $tool is required"; exit 1; }
 done
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/graph-foreign-XXXXXX")
+WORK=$(mktemp -d /tmp/graph-foreign-XXXXXX)
 mkdir -p "$WORK/tmux"
 export TMUX_TMPDIR="$WORK/tmux"
 unset TMUX TMUX_PANE

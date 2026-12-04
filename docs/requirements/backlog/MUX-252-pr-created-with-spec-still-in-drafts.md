@@ -71,12 +71,12 @@ what state such a spec must be in when its PR is opened. That is Decision 2.
 
 - Every project. The stricter the project's post-merge steps, the more often it happens.
 - A spec left in `drafts/` after its PR merges reads as work in progress indefinitely.
-- [MUX-251](./MUX-251-measured-branch-time-never-reaches-the-spec.md) records time at close-out.
+- [MUX-251](../completed/MUX-251-measured-branch-time-never-reaches-the-spec.md) records time at close-out.
   A spec that never closes out gets no row from that road.
 
 ### Family
 
-- [MUX-251](./MUX-251-measured-branch-time-never-reaches-the-spec.md) — time recorded at
+- [MUX-251](../completed/MUX-251-measured-branch-time-never-reaches-the-spec.md) — time recorded at
   close-out; depends on close-out happening.
 - [MUX-114](../completed/MUX-114-close-spec-node-has-no-completion-check.md) — the close-spec completion guard: a spec with open items is not
   closed out. This spec is the other half: a PR is not opened around it.

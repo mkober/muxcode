@@ -58,7 +58,7 @@ pass=0; fail=0
 ok()  { echo "  ${GREEN}PASS${NC}  $*"; pass=$((pass + 1)); }
 bad() { echo "  ${RED}FAIL${NC}  $*"; fail=$((fail + 1)); }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/orphan-listener-XXXXXX")
+WORK=$(mktemp -d /tmp/orphan-listener-XXXXXX)
 PIDS=()
 cleanup() {
   local p

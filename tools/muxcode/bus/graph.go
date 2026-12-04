@@ -372,6 +372,37 @@ func (g *Graph) validateReviewRoutes(v *GraphValidation) {
 	}
 }
 
+// VerifyNodeReachable reports a plan verify-spec send node reachable from
+// reviewNode along the graph's edges, any outcome and loop edges included — the
+// node that owns that review's verification (MUX-251). With none the run
+// verifies nothing after the review, so the daemon's own verify-spec must
+// fire: 30-build-test-review, 70, 80 and 90 have none, and their reviews were
+// once suppressed as graph-owned with no spec ticked and no time recorded.
+// Loop edges count, so 55-defect-backlog-loop's pr-review, which runs after
+// close-out, reaches the next defect's update-spec and stays owned: its spec
+// is already closed.
+func (g *Graph) VerifyNodeReachable(reviewNode string) (string, bool) {
+	out := g.outgoing()
+	seen := map[string]bool{reviewNode: true}
+	queue := []string{reviewNode}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, i := range out[id] {
+			to := g.Edges[i].To
+			if seen[to] {
+				continue
+			}
+			seen[to] = true
+			if n := g.node(to); n != nil && n.Type == NodeSend && n.Action == "verify-spec" && NormalizeBusRole(n.Role) == "plan" {
+				return to, true
+			}
+			queue = append(queue, to)
+		}
+	}
+	return "", false
+}
+
 // validateNode enforces per-type required fields and flags fields that
 // have no meaning for the node's type.
 func (g *Graph) validateNode(n *Node, v *GraphValidation) {

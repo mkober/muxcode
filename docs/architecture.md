@@ -170,15 +170,27 @@ workflow display renders as `last: …`. Covered by `daemon/verify_spec_files_te
 
 A withheld fire writes a `plan-verify-withheld` lifecycle row — `<outcome> <review-id> (<evidence>)` at info, or `unknown <review-id> (<reason>)` at warn — and leaves the movement marker unwritten, so a later passing review still fires. A verdict the gate admits then passes the MUX-007 controls (pointer resolution, the movement gate) as before, and its file list is the git-derived change set above — which, being the session repo's own status, cannot carry an out-of-repo path. `ChainShouldNotifyPlan` did not change; it now receives the real outcome, which is what makes `NotifyPlanOn` mean something: `["success"]` withholds a failing review and fires a passing one, `["*"]` fires both, `[]` fires neither.
 
-**A review a graph run dispatched is the run's to verify, not the daemon's** ([MUX-219](requirements/completed/MUX-219-graph-run-review-fires-verify-spec-twice.md)). Before any of the above, the review branch asks whether the reply answers a request stamped with a graph run (`graphOwnedReview`, `daemon/daemon.go`): the reply's `--reply-to` is resolved through the bus log, else the request's task record, to a dispatch carrying `GraphRun`. If it does, the daemon sends plan nothing — whatever the verdict — and writes one `plan-verify-graph-owned` row naming the review id, the run and the node; the movement marker stays unwritten, so a later review outside the run still fires. The run verifies it itself: its `update-spec` node on a passing review, its `fix` node otherwise. The reviewed marker and the `reviewed` transition are unchanged.
+**A review a graph run dispatched is the run's to verify, not the daemon's** ([MUX-219](requirements/completed/MUX-219-graph-run-review-fires-verify-spec-twice.md)). Before any of the above, the review branch asks whether the reply answers a request stamped with a graph run (`graphOwnedReview`, `daemon/daemon.go`): the reply's `--reply-to` is resolved through the bus log, else the request's task record, to a dispatch carrying `GraphRun`. If it does, and the run verifies that review itself (the ownership test below), the daemon sends plan nothing — whatever the verdict — and writes one `plan-verify-graph-owned` row naming the review id, the run, the node and the run's verify node; the movement marker stays unwritten, so a later review outside the run still fires. The run verifies it itself: its `update-spec` node on a passing review, its `fix` node otherwise. The reviewed marker and the `reviewed` transition are unchanged.
 
 | The review reply | Daemon `verify-spec` |
 |------------------|----------------------|
-| Answers a request stamped `GraphRun` | None — `plan-verify-graph-owned` |
+| Answers a request stamped `GraphRun`, in a run whose graph reaches a plan `verify-spec` node from the review node | None — `plan-verify-graph-owned` |
+| Answers a request stamped `GraphRun`, in a run with no such node, or a run that cannot be read | Fires on the review's verdict, after a `plan-verify-graph-unowned` row |
 | Answers an unstamped request — a review delegated by hand, **including while a run waits on a gate** | Fires as before; it is the only verification that work gets |
 | Carries no `--reply-to` | Fires as before — it names no request, so it cannot be shown to be graph-owned |
 
 Ownership is the request's stamp, never whether some run happens to be live. Before MUX-219 plan was asked to verify the same review twice in one second — once by this chain, once by the run's `update-spec` — on half the graph verifications of 2026-11-17, and once more on reviews carrying a should-fix whose fix worker was already editing.
+
+**The ownership test: a stamp is not enough, the run must verify** ([MUX-251](requirements/completed/MUX-251-measured-branch-time-never-reaches-the-spec.md)). A stamped review is owned only when a plan `verify-spec` send node is reachable from the review node in the run's **frozen** graph (`Graph.VerifyNodeReachable`, `bus/graph.go` — a forward search over every edge, any outcome, loop edges included). Before MUX-251 the stamp alone suppressed the daemon's request, so a review in a run with no verify node was verified by nobody and recorded no time.
+
+| Case | Owned | Lifecycle row |
+|------|-------|---------------|
+| `50-spec-to-pr`, `55-defect-backlog-loop` | Yes — the run's `update-spec` is reachable | `plan-verify-graph-owned`, naming run, node and the verify node |
+| `30-build-test-review`, `70-pr-local-review`, `80-pr-review-fix`, `90-ci-fix` | No — no plan `verify-spec` node | `plan-verify-graph-unowned`, naming run, node and the reason; the daemon `verify-spec` then follows the review's verdict |
+| A run whose state cannot be read | No | `plan-verify-graph-unowned`, the reason naming the read error |
+| A user template with a review and no plan node | No | `plan-verify-graph-unowned` |
+
+55's `pr-review` reads as owned, because `update-spec` is reachable from it through the merge → select loop. That is the next defect's verification — its own spec is closed by then — so nothing verifies PR review fixes against the spec, as before.
 
 Review history rows are deliberately **not** read. A row carries no request or reply id, and review logs after it replies, so the newest row can belong to the previous review: its late success would be handed to a sentinel-less successor, and its late failure would contradict a successor's valid `EXIT=0`. Only the reply's own text is evidence. The gate reads only review replies addressed to edit, which is why a test-chain review request names edit as its reply target (`reply_role`, MUX-213): a chain review then arrives as a `to=edit` reply and the reviewed transition keeps firing. Before MUX-172 the gate was asked about a literal — `ChainShouldNotifyPlan("review", "success")` — so `["success"]` and `["*"]` were indistinguishable and plan was sent to verify specs against reviews that had returned must-fix findings: four times on 2026-09-09, and again on 2026-11-13. Pinned by `daemon/review_verdict_test.go`.
 
@@ -186,6 +198,33 @@ The plan agent then does two things in one pass:
 
 1. **Verify progress** — reads the spec and the changed code, checks off satisfied acceptance criteria and phase steps (`- [ ]` → `- [x]`), and updates the status field.
 2. **Record branch active time** — reads the ledger via `muxcode branch-time show --branch <b> --json` (a fresh branch returns `seconds: 0`, never an error) and upserts a `## Time Tracking` row in the active spec: keyed by branch, replaced in place, **absolute totals from the ledger, never deltas** — which is what makes re-recording idempotent. **Never-regress reconciliation**: if the ledger reads lower than the doc row (lost or reset store), the doc's larger value is kept and the ledger is re-seeded from it via `muxcode branch-time seed` — a floor that only ever raises (`--add` is never used for this; it double-counts on a non-zero ledger). The write is then watermarked via `muxcode branch-time record --secs <n>`.
+
+**Both senders carry the time request** (MUX-251). The sentence asking plan to record time comes from one function, `bus.BranchTimeInstruction(session, repoDir)` (`bus/timetrack.go`), appended by:
+
+| Sender | Request |
+|--------|---------|
+| The daemon (`notifyPlanOnReview`) | `verify-spec` |
+| A graph run (`graphSendMessage`, `bus/graph_exec.go`) | A plan `verify-spec` or `close-spec` send node, in any template |
+
+It is omitted when the repo directory cannot be resolved, and on an ignored branch that has no accrual target (below). Before MUX-251 only the daemon's request carried it, and MUX-219 had made a run's verification the only one — so work reviewed inside a graph run recorded no time.
+
+**Close-out records time.** Plan records the branch's row on every close-out, whatever happened at `verify-spec`, before the spec moves:
+
+| Close-out | How the branch is found |
+|-----------|-------------------------|
+| A graph `close-spec` | The branch the message names |
+| A hand close-out arriving as `update-docs`, which commit follows with a `git mv` | The branch named, else `muxcode branch-time show --json`: `accruesTo` when set, else `branch` unless `ignored` |
+| A close-out refused for open items | Records nothing and changes nothing in the spec |
+
+**A 55 run's time on `main` is measured.** While a `55-defect-backlog-loop` run is `running` and a spec is active, time on `main` accrues to the spec's ship branch — the spec's filename without `.md`, the `<id>-<slug>` the loop's ship node later creates — so accrual carries on across the switch.
+
+| Piece | What it is |
+|-------|------------|
+| `bus.BranchTimeTarget` (`bus/branch_time_target.go`) | The one answer to which ledger row a session's time accrues to; a tracked branch is its own row |
+| The accrual road | `checkBranchTime` (`daemon/daemon.go`) asks it; `BranchTimeInstruction` names the same row, so the loop's `verify-spec` and `close-spec` on `main` name the ship branch |
+| `muxcode branch-time show` on `main` | Prints the row time is accruing to and the run; `--json` carries `accruesTo` |
+| What stops it | A failed, canceled or completed run, or no active spec — on the next tick. A run parked on a gate is still running |
+| What stays ignored | Other graphs' runs and hand work on `main` |
 
 **The pointer's lifetime.** The active-spec pointer survives a session re-init (see [Session re-init](#session-re-init)); it is removed only by `muxcode spec clear`, or by a failed graph launch rolling back the pointer that launch itself wrote (`UnpointSpecForLaunch`, `bus/intent.go` — it clears only a pointer still holding the value it set). The daemon's `checkActiveSpec` keeps it honest each poll through `ReconcileActiveSpec`:
 
@@ -198,7 +237,7 @@ The plan agent then does two things in one pass:
 
 So a deliberate `spec clear` under a live run is announced rather than absorbed ([MUX-168](requirements/completed/MUX-168-reinit-purges-active-spec-graph-run-survives.md)).
 
-Branches with no active spec, and repos without a `docs/requirements/` structure, **degrade quietly**: time accumulates in the ledger but nothing is written to docs. Integration coverage: `scripts/test-branch-time-recording.sh` (JSON shape, idempotent upsert, never-regress reconciliation, no-active-spec degrade).
+Branches with no active spec, and repos without a `docs/requirements/` structure, **degrade quietly**: time accumulates in the ledger but nothing is written to docs. Quietly no longer means silently: a passing review that finds no active spec writes a `plan-verify-skipped` row, `no active spec: review <id>` (MUX-251) — it returned with no row before, and three stories' reviews recorded no time with nothing saying why. Integration coverage: `scripts/test-branch-time-recording.sh` (JSON shape, idempotent upsert, never-regress reconciliation, no-active-spec degrade).
 
 ### Deploy-Run-Watch Chain
 

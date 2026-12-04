@@ -1561,9 +1561,17 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 	}
 }
 
-// graphSendMessage builds a send node's dispatch, carrying its run and node.
+// graphSendMessage builds a send node's dispatch, carrying its run and node. A
+// verify-spec or close-spec to plan also carries the branch-time request the
+// daemon's verify-spec does (BranchTimeInstruction, MUX-251): MUX-219 left a
+// run's verification the only one, and the time recording went with the
+// daemon's duplicate; close-out is the one step every finished spec passes.
 func graphSendMessage(session string, run *GraphRun, n *Node) Message {
-	msg := seedVerdictToken(n.Action, interpolateGraphMessage(session, run, nodeMessage(session, n), ""))
+	body := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
+	if (n.Action == "verify-spec" || n.Action == "close-spec") && NormalizeBusRole(n.Role) == "plan" {
+		body += BranchTimeInstruction(session, SessionRepoDir(session))
+	}
+	msg := seedVerdictToken(n.Action, body)
 	m := NewMessage(graphSender, n.Role, "request", n.Action, msg, "")
 	m.GraphRun, m.GraphNode = run.ID, n.ID
 	return m
