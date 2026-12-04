@@ -131,12 +131,13 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 0 | [`MUX-215`](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) | `./test.sh` fails, passes on rerun, and nothing recorded which test failed | High | — · ⇄ [MUX-213](../completed/MUX-213-unrequested-test-runs-fire-review-chain-and-reviews-answer-twice.md) |
-| 2 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 3 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
-| 4 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 5 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 6 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 7 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 2 | 1 | [`MUX-251`](./MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured branch time never reaches the spec's Time Tracking table: a graph-run review gets no daemon `verify-spec`, and no graph node asks for time | High | ⇄ [MUX-219](../completed/MUX-219-graph-run-review-fires-verify-spec-twice.md) |
+| 3 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 4 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
+| 5 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 6 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 7 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 8 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 
 ### Reliability & observability
 
@@ -156,6 +157,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-251`](./MUX-251-measured-branch-time-never-reaches-the-spec.md) | Measured Branch Time Never Reaches the Spec's Time Tracking Table | High | ⇄ [MUX-219](../completed/MUX-219-graph-run-review-fires-verify-spec-twice.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
 | [`MUX-011`](./MUX-011-opencode-plugin-hook-bridge.md) | OpenCode Plugin Hook Bridge | High | — |
