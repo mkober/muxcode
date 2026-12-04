@@ -535,10 +535,14 @@ func (d *Daemon) checkInboxes() {
 						bus.TransitionWorkflow(d.session, bus.StateReviewed, "daemon:review-complete",
 							bus.WithOutcome("review", "complete"))
 
-						if run, node, owned := graphOwnedReview(d.session, reply); owned {
+						if run, node, why, owned := graphOwnedReview(d.session, reply); owned {
 							bus.LogLifecycle(d.session, "info", "daemon", "plan-verify-graph-owned", fmt.Sprintf(
-								"review %s answers graph run %s node %s — the run verifies it; no daemon verify-spec", reply.ID, run, node))
+								"review %s answers graph run %s node %s — %s; no daemon verify-spec", reply.ID, run, node, why))
 						} else {
+							if run != "" {
+								bus.LogLifecycle(d.session, "info", "daemon", "plan-verify-graph-unowned", fmt.Sprintf(
+									"review %s answers graph run %s node %s, but %s — the daemon verify-spec follows its verdict", reply.ID, run, node, why))
+							}
 							outcome, evidence := bus.ReviewReplyOutcome(reply)
 							d.notifyPlanOnReview(reply.ID, outcome, evidence)
 						}
@@ -568,9 +572,54 @@ func (d *Daemon) checkInboxes() {
 	}
 }
 
+// graphOwnedReview reports whether the graph run that dispatched a review
+// owns its verification. The run and node come from the request the reply's
+// ReplyTo names, read from the bus log, else from that request's task record;
+// a reply with no ReplyTo names no request and is not graph-owned. Ownership
+// is the request's stamp, never whether some run is live: a review edit
+// requests by hand while a run waits on a gate is the only verification that
+// work gets (MUX-219; plan verified each phase of run 1794626267 twice).
+//
+// A stamped review is owned only when a verify-spec node is reachable from its
+// node in the run's frozen graph (Graph.VerifyNodeReachable, MUX-251) — 50 and
+// 55 have one, 30, 70, 80 and 90 do not, and before MUX-251 their reviews were
+// suppressed with nothing verifying them. An unreadable run is not owned. why
+// names the verify node, or the reason a stamped review is not owned; it is
+// empty for an unstamped one.
+func graphOwnedReview(session string, reply bus.Message) (run, node, why string, owned bool) {
+	run, node = graphReviewStamp(session, reply)
+	if run == "" {
+		return "", "", "", false
+	}
+	g, err := bus.ReadGraphRunGraph(session, run)
+	if err != nil {
+		return run, node, fmt.Sprintf("its run is unreadable (%v)", err), false
+	}
+	if verifier, ok := g.VerifyNodeReachable(node); ok {
+		return run, node, "its " + verifier + " node verifies it", true
+	}
+	return run, node, "no verify-spec node is reachable from it", false
+}
+
+func graphReviewStamp(session string, reply bus.Message) (run, node string) {
+	if reply.ReplyTo == "" {
+		return "", ""
+	}
+	if req, ok := bus.FindRequestByID(session, reply.ReplyTo); ok && req.GraphRun != "" {
+		return req.GraphRun, req.GraphNode
+	}
+	if t, err := bus.ReadTask(session, reply.ReplyTo); err == nil && t.GraphRun != "" {
+		return t.GraphRun, t.GraphNode
+	}
+	return "", ""
+}
+
 // notifyPlanOnReview sends a verification request to the plan agent after
 // review completion, if an active spec is set and the review chain is
-// configured to notify plan (NotifyPlanOn) on this review's outcome.
+// configured to notify plan (NotifyPlanOn) on this review's outcome. A passing
+// review that finds no active spec sends nothing and writes a
+// `plan-verify-skipped` row naming it (MUX-251): it once returned silently,
+// and three stories' reviews recorded no time with nothing saying why.
 //
 // The outcome is the review's own verdict, read from the reply's EXIT
 // sentinel by bus.ReviewReplyOutcome; "" means none could be established. An unknown
@@ -610,30 +659,8 @@ func (d *Daemon) checkInboxes() {
 // and when the session directory cannot be resolved — falling back to the
 // daemon's cwd there would name a foreign repo's branch and have plan record
 // time against the wrong one.
-// graphOwnedReview reports the graph run and node that dispatched the review
-// reply answers: the request its ReplyTo names, read from the bus log, else
-// from that request's task record. A run owns the review's verification — its
-// update-spec node on success, its fix node otherwise — so the daemon's
-// verify-spec would be a second request for the same work (MUX-219; plan
-// verified each phase of run 1794626267 twice). Ownership is the request's
-// stamp, never whether some run is live: a review edit requests by hand while
-// a run waits on a gate is the only verification that work gets. A reply with
-// no ReplyTo names no request and is not graph-owned.
-func graphOwnedReview(session string, reply bus.Message) (run, node string, owned bool) {
-	if reply.ReplyTo == "" {
-		return "", "", false
-	}
-	if req, ok := bus.FindRequestByID(session, reply.ReplyTo); ok && req.GraphRun != "" {
-		return req.GraphRun, req.GraphNode, true
-	}
-	if t, err := bus.ReadTask(session, reply.ReplyTo); err == nil && t.GraphRun != "" {
-		return t.GraphRun, t.GraphNode, true
-	}
-	return "", "", false
-}
-
-// notifyPlanOnReview sends plan the verify-spec for a review completion. Its
-// "Changed files" are the code files whose content differs from the last
+//
+// Its "Changed files" are the code files whose content differs from the last
 // daemon-fired verification's — dirty now, or committed since its HEAD
 // (bus.ChangedSinceVerification over bus.CodeChangeState, stored beside the
 // movement marker) — every dirty non-docs file when none is on record,
@@ -656,6 +683,7 @@ func (d *Daemon) notifyPlanOnReview(reviewID, outcome, evidence string) {
 
 	specPath := bus.ReadActiveSpec(d.session)
 	if specPath == "" {
+		bus.LogLifecycle(d.session, "warn", "daemon", "plan-verify-skipped", "no active spec: review "+reviewID)
 		return
 	}
 
@@ -684,12 +712,7 @@ func (d *Daemon) notifyPlanOnReview(reviewID, outcome, evidence string) {
 		files = "(none verified in the repo working tree)"
 	}
 
-	timeInstruction := ""
-	if branch := bus.CurrentBranchIn(repoDir); repoDir != "" && !bus.BranchTimeIgnored(branch) {
-		timeInstruction = fmt.Sprintf(
-			" Also record active time for branch %s into the spec's ## Time Tracking table, "+
-				"following the recording process in your agent definition.", branch)
-	}
+	timeInstruction := bus.BranchTimeInstruction(d.session, repoDir)
 
 	planMsg := fmt.Sprintf(
 		"Review complete — verify progress against spec %s. Changed files (repo-relative): %s. "+
@@ -4857,7 +4880,9 @@ func branchTimeIdleSecs() int64 {
 // true (idle at the keyboard with idle agents, or detached with idle agents) the
 // clock pauses. Time is only tracked on feature branches: shared integration
 // branches (main/master by default, configurable via MUXCODE_BRANCH_TIME_IGNORE)
-// are skipped entirely.
+// are skipped — except while a 55-defect-backlog-loop run holds an active spec,
+// when they accrue to that spec's ship branch (bus.BranchTimeTarget, MUX-251).
+// A failed or cancelled run, or a cleared spec, ends that on the next tick.
 //
 // To keep the hot path cheap, per-tick deltas are accrued in memory and flushed
 // to the ledger at most once per branchTimeFlushSecs (or on a branch change /
@@ -4901,11 +4926,8 @@ func (d *Daemon) checkBranchTime() {
 	if repoDir == "" {
 		return // unresolvable session dir — never fall back to cwd, see doc comment
 	}
-	branch := bus.CurrentBranchIn(repoDir)
-	if bus.BranchTimeIgnored(branch) {
-		// Not in a git repo/detached HEAD, or on an ignored integration branch
-		// (main/master by default) — flush the prior branch's pending time and
-		// stop attributing. Active time is only tracked on feature branches.
+	branch := bus.BranchTimeTarget(d.session, bus.CurrentBranchIn(repoDir))
+	if branch == "" {
 		d.flushBranchTime()
 		d.lastBranchTick = 0
 		d.lastBranch = ""

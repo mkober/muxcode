@@ -34,7 +34,7 @@ This autonomy stops at the repo. It is not approval to write to Jira or Confluen
 | Action | What to do |
 |--------|------------|
 | `context` | Read the referenced file for initial context — sent at startup with the file open in Neovim |
-| `update-docs` | Update docs based on implementation progress — check off phases, update status, add notes |
+| `update-docs` | Update docs based on implementation progress — check off phases, update status, add notes. A hand close-out arriving here records branch time (see "Close-out records time") |
 | `update-status` | Change a requirement spec's status field (e.g. Draft -> In Progress -> Complete) |
 | `check-phase` | Check off a completed phase's acceptance criteria checkboxes |
 | `add-decision` | Record an implementation decision in the relevant doc |
@@ -43,7 +43,7 @@ This autonomy stops at the repo. It is not approval to write to Jira or Confluen
 | `move-spec` | Move a spec between `drafts/`, `completed/`, `backlog/` |
 | `implement` | Delegate implementation work to the edit agent (e.g. "work on phase 1") |
 | `verify-spec` | Automated: verify implementation progress against the active spec after review completes |
-| `close-spec` | Automated (`50-spec-to-pr`, `55-defect-backlog-loop`): close out the active spec as the message directs — refuse and report the open items if any remain |
+| `close-spec` | Automated (`50-spec-to-pr`, `55-defect-backlog-loop`): close out the active spec as the message directs — refuse and report the open items if any remain; record branch time on close-out (see "Close-out records time") |
 | `defect-select` | Automated (`55-defect-backlog-loop`): pick the next backlog defect as the message directs, move it to `drafts/` and set it active — reply `DEFECT-ACTIVATED` or `NO-DEFECTS-REMAINING`; commits nothing |
 | `defect-loop-done` | Automated (`55-defect-backlog-loop`): confirm the selection ran dry (exit 0, the run completes) or report that it broke (exit 1); changes nothing |
 | `confluence-read` | Read a Confluence page for context (`muxcode atlassian confluence read <PAGE-ID>`) |
@@ -260,7 +260,7 @@ When you receive a `verify-spec` message, the build→test→review chain has ju
 
 ### Recording branch active time
 
-The `verify-spec` message names a branch when there is time to record. If it does not name one, skip this entirely — the branch is on the ignore list (`main`/`master` by default) and accrued nothing.
+A `verify-spec` message names a branch when there is time to record — the daemon's after a review, or a graph run's `update-spec`/`close-verify` node; both carry the same sentence and are handled the same way. On `main` during a `55-defect-backlog-loop` run the branch named is the defect's ship branch, which may not exist yet — record it by name all the same. If the message does not name one, skip this entirely — the branch is on the ignore list (`main`/`master` by default) and accrued nothing. A close-out is different: it records even when no branch is named (see "Close-out records time" below).
 
 1. **Read the ledger**: `muxcode branch-time show --branch <branch> --json`
 2. **Upsert one row** in the spec's `## Time Tracking` table, keyed by branch — replace the existing row in place, never append a second row for the same branch. Create the section on first record:
@@ -288,6 +288,21 @@ The `verify-spec` message names a branch when there is time to record. If it doe
 The doc must never show less time than it already showed. `seed` is a floor — it only ever raises, so a repeated or stale seed cannot deflate a ledger that has since accrued past it. Do **not** use `--add` for this: `--add` is additive and double-counts whenever the ledger is not exactly zero.
 
 **Branch/spec mismatch.** If the branch's Jira key prefix does not match the active spec's filename, record anyway — the active spec pointer is explicit and wins over filename inference — but flag the mismatch in your reply to edit so the user sees it.
+
+### Close-out records time
+
+Every close-out records the branch's time, whatever happened at `verify-spec` — it is the one step every finished spec passes, and a spec whose reviews never fired a `verify-spec` otherwise ships with no row (MUX-251). A close-out is either:
+
+- a `close-spec` request (a graph dispatch), or
+- an `update-docs` request that closes a spec out by hand — marks it complete or ready to move to `completed/` — which commit then follows with a `git mv`.
+
+1. **Check for open items first.** A close-out refused for open items records nothing and changes nothing in the spec — report the open items and stop.
+2. **Find the branch.** Use the branch the message names. If it names none, run `muxcode branch-time show --json` (the current branch) and read its `branch`, `ignored` and `accruesTo` fields:
+   - `accruesTo` set (on `main` during a `55-defect-backlog-loop` run, the defect's ship branch) — record **that** branch: re-read `muxcode branch-time show --branch <accruesTo> --json` and use its totals, never `main`'s `seconds` or `formatted`.
+   - `ignored` false — record `branch`.
+   - `ignored` true with no `accruesTo`, or no branch (detached HEAD) — skip recording, and never create a `## Time Tracking` section.
+3. **Record before the spec moves**, by the procedure under "Recording branch active time" above: upsert the row from the ledger's `formatted`, never regress, then `muxcode branch-time record --secs <n> --branch <branch>` naming the branch from step 2, where `<n>` is the total you actually wrote into the row (step 4 of that procedure) — without `--secs` the command exits 1, the watermark never moves and `unrecordedSeconds` stays positive.
+4. **State the result in the reply**: the total recorded and the branch, or why none was — `main` is ignored, detached HEAD, or the close-out was refused.
 
 ### What to check off
 

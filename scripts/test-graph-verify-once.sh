@@ -44,7 +44,7 @@ for tool in go tmux jq git; do
   command -v "$tool" >/dev/null 2>&1 || { echo "  FAIL  $tool is required"; exit 1; }
 done
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/graph-verify-once-XXXXXX")
+WORK=$(mktemp -d /tmp/graph-verify-once-XXXXXX)
 mkdir -p "$WORK/tmux"
 export TMUX_TMPDIR="$WORK/tmux"
 unset TMUX TMUX_PANE
@@ -93,7 +93,7 @@ else
 fi
 CTL_TREE="$WORK/ctl-tree"
 cp -R "$REPO_ROOT/tools/muxcode" "$CTL_TREE"
-perl -pi -e 's/if run, node, owned := graphOwnedReview\(d\.session, reply\); owned \{/if run, node, owned := graphOwnedReview(d.session, reply); false && owned {/' "$CTL_TREE/daemon/daemon.go"
+perl -pi -e 's/if run, node, why, owned := graphOwnedReview\(d\.session, reply\); owned \{/if run, node, why, owned := graphOwnedReview(d.session, reply); false && owned {/' "$CTL_TREE/daemon/daemon.go"
 CTL="$WORK/muxcode-prefix"
 if grep -q 'graphOwnedReview(d.session, reply); false && owned {' "$CTL_TREE/daemon/daemon.go" \
   && (cd "$CTL_TREE" && go build -buildvcs=false -o "$CTL" .) >"$WORK/ctl-build.log" 2>&1; then

@@ -93,6 +93,9 @@ type branchTimeJSON struct {
 	Updated               int64 `json:"updated"`
 	Current               bool  `json:"current"`
 	Ignored               bool  `json:"ignored"`
+	// AccruesTo names the row an ignored current branch's time accrues to
+	// during a 55-defect-backlog-loop run; set by show only.
+	AccruesTo string `json:"accruesTo,omitempty"`
 }
 
 // newBranchTimeJSON projects a ledger entry into the CLI's output shape.
@@ -319,15 +322,30 @@ func branchTimeTrailer() {
 //
 // An untracked branch is not an error: it reports a zero total, so an automated
 // caller gets a well-formed object instead of having to special-case a failure.
+//
+// On an ignored current checkout during a 55-defect-backlog-loop run it also
+// names the row time is accruing to (accruesTo, MUX-251) — the spec's ship
+// branch, which the ledger otherwise shows nowhere until ship creates it.
 func branchTimeShow(args []string) {
 	branch, jsonOut, _, _ := branchTimeFlags(args)
 	repoKey, branch := resolveBranchTimeTarget(branch)
 	e, _ := bus.BranchTimeGet(repoKey, branch)
+	current := branch == bus.CurrentBranch()
+	ship, runID := "", ""
+	if session := bus.BusSession(); current && session != "" && bus.BranchTimeIgnored(branch) {
+		ship, runID = bus.DefectLoopShipBranch(session)
+	}
 	if jsonOut {
-		emitJSON(newBranchTimeJSON(repoKey, branch, e, branch == bus.CurrentBranch()))
+		out := newBranchTimeJSON(repoKey, branch, e, current)
+		out.AccruesTo = ship
+		emitJSON(out)
 		return
 	}
 	fmt.Printf("%s: %s\n", branch, bus.FormatDuration(e.Seconds))
+	if ship != "" {
+		fmt.Printf("  time on %s is accruing to %s (%s) for %s run %s\n", branch, ship,
+			bus.FormatDuration(bus.BranchTimeSeconds(repoKey, ship)), bus.DefectLoopTemplate, runID)
+	}
 }
 
 // branchTimeAll prints a table of all tracked branches for the current repo,

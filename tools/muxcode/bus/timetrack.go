@@ -157,6 +157,26 @@ func BranchTimeIgnored(branch string) bool {
 	return BranchTimeIgnoredBranches()[branch]
 }
 
+// BranchTimeInstruction is the sentence a request to plan carries to have it
+// record repoDir's branch active time into the spec's ## Time Tracking table,
+// by the procedure in plan's agent definition — the one rule for the daemon's
+// verify-spec and a graph's (MUX-251). The branch named is BranchTimeTarget's
+// row, so on main during a 55 run it is the defect's ship branch. It is empty
+// when that row is none (an ignored branch otherwise accrues no time), and for
+// an empty repoDir: falling back to the caller's working directory would name
+// a foreign repo's branch.
+func BranchTimeInstruction(session, repoDir string) string {
+	if repoDir == "" {
+		return ""
+	}
+	branch := BranchTimeTarget(session, CurrentBranchIn(repoDir))
+	if branch == "" {
+		return ""
+	}
+	return fmt.Sprintf(" Also record active time for branch %s into the spec's ## Time Tracking table, "+
+		"following the recording process in your agent definition.", branch)
+}
+
 // defaultActivityRoles are the agent windows whose visible pane output counts as
 // active work for branch-time. Ambient-output roles are deliberately excluded:
 // watch (log tailing) and serve (dev server) emit output continuously even when
