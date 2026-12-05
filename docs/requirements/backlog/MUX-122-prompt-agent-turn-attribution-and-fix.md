@@ -138,9 +138,22 @@ cannot produce the trace can only guess a fifth fix, which this spec forbids in 
 
 **What would unpark it:** a session where `scripts/test-prompt-mode.sh` runs to its 26/2/1.
 
+## Decisions (user, 2026-12-04)
+
+Typed by the user to edit and relayed to plan.
+
+| # | Question | Decision |
+|---|----------|----------|
+| 1 | Does this spec stay parked? | **Yes — stays parked.** There is still no `MUXCODE_OPENCODE_API_KEY`, so the traced run of `scripts/test-prompt-mode.sh` its first phase needs cannot be produced. The user re-confirmed this on 2026-12-04, when every other parked defect was unparked |
+
+Nothing else was decided: no step is rewritten, and what would unpark it is unchanged.
+
 ## Status
 
 **Backlog** — 0/25, parked 2026-11-17 at selection; see the findings above.
+
+**2026-12-04 — stays parked**, re-confirmed by the user and relayed by edit: no
+`MUXCODE_OPENCODE_API_KEY`. It is now the only parked defect.
 
 **2026-11-24 — stays parked**, on the user's decision relayed by edit, after the user went through
 every parked spec: it needs a traced run with a model API key.

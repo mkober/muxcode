@@ -266,7 +266,7 @@ rather than failing — are untouched.
 
 - [MUX-196](./MUX-196-agent-launch-expires-in-flight-graph-dispatch.md) — the launch-time clearing
   this occurrence ran into
-- [MUX-215](../backlog/MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) — the run it
+- [MUX-215](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) — the run it
   happened in
 - [MUX-170](./MUX-170-graph-dispatch-adopts-foreign-in-flight-task.md) — another dispatch losing
   its task to bookkeeping

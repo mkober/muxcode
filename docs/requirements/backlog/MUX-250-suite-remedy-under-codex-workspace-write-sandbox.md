@@ -4,7 +4,8 @@
 
 **Split from:** [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) on
 2026-11-30. MUX-247 keeps the diagnosis — reproduce the failure and record the cause per test.
-This spec holds the remedy, which waits on two decisions that are the user's.
+This spec holds the remedy. It waited on two decisions that were the user's; both were made on
+2026-12-04.
 
 With `MUXCODE_CODEX_SANDBOX=workspace-write`, a full `./test.sh` run by a Codex test agent exits
 1: 27 tests fail, all in `tools/muxcode/bus`, and nothing in the output names the sandbox. The
@@ -36,18 +37,32 @@ sandboxed run green or says what it leaves untested.
   made so MUX-247 could close on its Phase 1 after the user asked for Phase 1 to be run and
   shipped. Flagged for the user.
 
-## Decisions
+## Decisions (user, 2026-12-04)
 
-### Open — the user's, after MUX-247's Phase 1
+Typed by the user to edit and relayed to plan.
 
-Carried over from MUX-247 unchanged.
+| # | Question | Decision |
+|---|----------|----------|
+| 1 | Skip with a reason, or fix the fixtures? | **Both.** Fix each fixture where the refused operation is incidental to what the test exercises. Skip the rest by name, with the sandbox as the reason. `./test.sh`'s summary counts the skips |
+| 2 | How is the sandbox detected, if tests skip? | **A probe of the refused operation** (for example `ps`). Not an environment marker, and not `MUXCODE_CODEX_SANDBOX` |
+
+**What this means for the 27.** MUX-247 recorded the refused read as incidental in all of them —
+`BusActorVerified`'s in 24, the fixture's own setup probe in 3. On that record every one is a
+fix, and the skip road may end up with no test on it. It is built all the same, as decided: a
+test whose fixture turns out to need the refused operation is skipped by name, and the probe,
+the skip reason and the summary count are exercised against a stubbed signal either way. Phase 1
+records how many were fixed and how many skipped.
+
+### As first asked — answered above
+
+Carried over from MUX-247 unchanged; kept as the record of what bore on each question.
 
 | # | Question | What bears on it |
 |---|----------|------------------|
 | 1 | **Skip with a reason, or fix the fixtures?** | Skipping under a detected sandbox makes the suite green and says why, but stops testing cancel, reap and exec-lock behaviour for that user. Fixing means each fixture works without what the sandbox refuses — possible only if the refused operation is incidental to the fixture, which MUX-247's Phase 1 establishes per test. It may be both: fix what can be fixed, skip the rest by name |
 | 2 | **How is the sandbox detected, if tests skip?** | An environment marker Codex sets, a probe of the refused operation, or the muxcode variable itself. A probe is the only one that cannot go stale |
 
-Phase 1 is not started until these are recorded here.
+Both were recorded 2026-12-04, so Phase 1 can start.
 
 ## Requirements
 
@@ -55,8 +70,12 @@ Phase 1 is not started until these are recorded here.
 
 - [ ] Under `MUXCODE_CODEX_SANDBOX=workspace-write`, a full `./test.sh` run by a Codex agent with the
       test role's launch flags exits 0
+- [ ] A fixture whose refused operation is incidental is fixed, so its test runs and passes under
+      the sandbox rather than being skipped
 - [ ] No test is silently dropped: a test that does not run under the sandbox is reported as skipped
       with a reason naming the sandbox, and the suite summary shows the count
+- [ ] The sandbox is detected by probing the refused operation, never by an environment marker or
+      `MUXCODE_CODEX_SANDBOX`: with that variable set and the probe succeeding, nothing is skipped
 - [ ] **Negative control:** on the default, unsandboxed road every one of the 27 still runs and
       passes — none is skipped there
 - [ ] **Negative control:** a genuine failure in one of those tests still fails the suite under the
@@ -78,13 +97,21 @@ Phase 1 is not started until these are recorded here.
 
 ### Phase 1: Remedy, per the decisions
 
-- [ ] Record the user's answers to open Decisions 1 and 2 in this spec and rewrite this phase's
-      remaining steps to them
-- [ ] Apply the remedy to each group from MUX-247 Phase 1's table
-- [ ] A test skipped under the sandbox names the sandbox in its skip reason; `./test.sh`'s summary
-      counts skips
+Rewritten 2026-12-04 to the user's decisions.
+
+- [x] Record the user's answers to open Decisions 1 and 2 in this spec and rewrite this phase's
+      remaining steps to them — recorded 2026-12-04
+- [ ] Fix the 24 tests whose refused read is `BusActorVerified`'s, so they need no process-table
+      read (MUX-247 observed that `pinProcessTable` does this for the actor tests)
+- [ ] Fix the 3 tests whose refused read is the fixture's own setup probe
+- [ ] The probe: one helper that attempts the refused operation and reports whether the sandbox
+      refused it; it reads no environment variable
+- [ ] A test whose fixture needs the refused operation skips by name under a refusing probe, with
+      the sandbox in its skip reason; record here which tests, if any, end up on this road
+- [ ] `./test.sh`'s summary counts skips
 - [ ] Negative controls: unsandboxed, none of the 27 is skipped; under the sandbox a forced real
-      failure in one of them still fails
+      failure in one of them still fails; with `MUXCODE_CODEX_SANDBOX` set and the probe
+      succeeding, none is skipped
 
 ### Phase 2: Docs
 
@@ -95,11 +122,15 @@ Phase 1 is not started until these are recorded here.
 
 Added to `scripts/test-codex-sandbox-suite.sh`, beside MUX-247's reproduction sections.
 
-- [ ] Test: the sandboxed run exits 0 and its summary names the skipped tests and the reason
+- [ ] Test: the sandboxed run exits 0; the fixed tests ran and passed there, and its summary names
+      any skipped test with the reason and shows the skip count
 - [ ] **Negative control:** the same run with a forced failure in one of the 27 exits 1
 - [ ] **Negative control:** an unsandboxed run of the same tree skips none of them
-- [ ] A hermetic section that needs no Codex: the detection and skip logic against a stubbed sandbox
-      signal, so the script proves something on a machine without Codex
+- [ ] A hermetic section that needs no Codex: the probe and the skip logic against a stubbed
+      refusal of the probed operation, so the script proves something on a machine without Codex —
+      a refusing probe skips with the sandbox named, and the summary counts it
+- [ ] **Negative control**, in that section: with `MUXCODE_CODEX_SANDBOX=workspace-write` set and
+      the probe succeeding, nothing is skipped — the variable is not the signal
 - [ ] Coverage floor raised for these; run the script and record the counts here
 
 ## Out of scope
@@ -110,10 +141,11 @@ Added to `scripts/test-codex-sandbox-suite.sh`, beside MUX-247's reproduction se
 
 ## Status
 
-**Backlog — parked at filing 2026-11-30 by plan, not on a user decision.** 0/15, not started.
+**Backlog — unparked 2026-12-04** on the user's decisions relayed by edit: fix the fixtures where
+the refused operation is incidental and skip the rest by name, with the sandbox detected by a
+probe (see "Decisions"). The criteria and Phases 1 and 3 are rewritten to them. Nothing is built:
+the one ticked box is the recording of the decisions.
 
-Parked under the user's rule of 2026-11-13: a spec whose phases hold a design decision nobody has
-recorded is not worked unattended. Decisions 1 and 2 are the user's, and Phase 1 cannot start
-without them. MUX-247's cause-per-test table, which they read, was recorded 2026-11-30.
-
-**To unpark:** answer Decisions 1 and 2; plan records the answers and rewrites Phase 1 to them.
+Earlier: **parked at filing 2026-11-30 by plan, not on a user decision**, under the user's rule of
+2026-11-13 that a spec whose phases hold a design decision nobody has recorded is not worked
+unattended. MUX-247's cause-per-test table, which the decisions read, was recorded 2026-11-30.

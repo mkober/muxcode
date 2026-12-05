@@ -477,7 +477,7 @@ Closed out 2026-11-13 by `55-defect-backlog-loop` run `1794608375`, which activa
 - **Not fixed here** — the build agent's root `go vet` false alarms
   ([MUX-214](../completed/MUX-214-root-go-vet-false-alarm-from-the-build-agent.md)) and the
   unnameable `./test.sh` failures
-  ([MUX-215](../backlog/MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md)).
+  ([MUX-215](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md)).
 
 As filed, 2026-11-13, on the user's request relayed by edit: the counts and the paired replies were
 verified by plan against the session's stores, the unrequested starts were edit's account, and the

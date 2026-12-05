@@ -53,6 +53,19 @@ Candidates, none verified:
 - **Shared state between tests** inside one module — a session name, a temp directory, an
   environment variable — that only collides under some orderings.
 
+## Decisions (user, 2026-12-04)
+
+Typed by the user to edit and relayed to plan.
+
+| # | Question | Decision |
+|---|----------|----------|
+| 1 | Is the order-dependent flake caught on PR #196's CI the identification of the 2026-11-13 failures? | **Accepted.** `stubSpawnWindow` leaving the real `graphSpawnWakeFn` running stands as the identification, and PR #196 as its fix. Criteria 3 and 4 are ticked against it |
+| 2 | Does the spec stay parked? | **No.** Unparked, so the loop finishes Phase 3 and closes it out |
+
+This is an acceptance, not a proof. The 2026-11-13 output was lost to truncation, so those two
+failures were never matched to that test by name, and no local run reproduced a failure (14 runs,
+0 failures). "Findings after parking" below records why the candidate fits.
+
 ## Requirements
 
 ### Acceptance criteria
@@ -61,11 +74,16 @@ Candidates, none verified:
   test, and the full output of the failing module is saved to a file the summary points at —
   Phase 1, shown against a stub `go` printing go-test-shaped output; past four failing packages the
   summary points at the log rather than listing them
-- [ ] That information survives into the test agent's history row and its reply, so a failure seen
-  only in history can still be named
-- [ ] The flaky test or tests behind the 2026-11-13 failures are identified, or the failures are
-  shown to come from overlapping or mid-edit runs — with the evidence recorded here
-- [ ] An identified flaky test is fixed, or its cause is filed as its own defect and linked
+- [x] That information survives into the test agent's history row and its reply, so a failure seen
+  only in history can still be named — the history row is shown by sections 7 and 8 of the
+  script (Phase 3); the reply is an instruction in `agents/test-runner.md` (Phase 1), not a test
+- [x] The flaky test or tests behind the 2026-11-13 failures are identified, or the failures are
+  shown to come from overlapping or mid-edit runs — with the evidence recorded here — ticked on
+  the user's decision of 2026-12-04: PR #196's order-dependent flake is accepted as the
+  identification (accepted, not proven; see "Findings after parking")
+- [x] An identified flaky test is fixed, or its cause is filed as its own defect and linked —
+  fixed in PR #196 (`stubSpawnWindow` stubs and restores `graphSpawnWakeFn`); the second named
+  flake is filed as MUX-229
 - [x] Negative control: a passing run's summary and exit code are unchanged, and a run that fails in
   `go vet` still reports `failed (go vet)` — Phase 1's script
 - [x] `CLAUDE.md`'s `./test.sh` row and `docs/agents.md` describe the saved log and the named
@@ -142,11 +160,17 @@ three days — acceptable for a diagnostic log, and a limit on how late a failur
 
 ### Phase 2: Identify the failures
 
-- [ ] Reproduce: run the suite repeatedly, alone and with a second run overlapping, until a failure
-  is captured by name; record the test, the frequency and the conditions here
-- [ ] Decide from that evidence whether it is a flaky test, an interference effect, or a mid-edit
-  artefact; record which
-- [ ] Fix an identified flaky test, or file its cause as its own defect and link it
+Rewritten 2026-12-04 to the user's decision. The steps as first written could not be met — no
+local run reproduced a failure — and are kept in the findings below.
+
+- [x] Capture a failure by name and record the test and the conditions — met by PR #196's CI
+  (run 43559914017), not by local reproduction: 14 uncached local runs gave 0 failures. First
+  written as "Reproduce: run the suite repeatedly … until a failure is captured by name"
+- [x] Decide whether it is a flaky test, an interference effect or a mid-edit artefact — a flaky
+  test, order-dependent: a goroutine from one test still polling tmux in the next. Accepted by the
+  user as the identification of the 2026-11-13 failures
+- [x] Fix an identified flaky test, or file its cause as its own defect and link it — fixed in
+  PR #196; MUX-229 filed for the second named flake
 
 ### Findings for Phase 2
 
@@ -243,13 +267,45 @@ shown; this spec's open boxes remain the user's call.
 
 ### Phase 3: Integration test
 
-- [ ] `bash scripts/test-test-sh-coverage.sh` through the run agent: every check passes, floor met;
-  record the counts here
-- [ ] A history row for a failing `./test.sh`, written through the real `hook bash`, contains the
-  failing test's name
-- [ ] Negative control: with the summary's failure lines removed, that check fails — proving it can
-  see a nameless failure
-- [ ] Update `CLAUDE.md` and `docs/agents.md`
+- [x] `bash scripts/test-test-sh-coverage.sh` through the run agent: every check passes, floor met;
+  record the counts here — 37 passed, 0 failed, floor 37 (see "Phase 3 run")
+- [x] A history row for a failing `./test.sh`, written through the real `hook bash`, contains the
+  failing test's name — section 7 of the script
+- [x] Negative control: with the summary's failure lines removed, that check fails — proving it can
+  see a nameless failure — section 8
+- [x] Update `CLAUDE.md` and `docs/agents.md` — `docs/agents.md` gained the history-row sentence;
+  `CLAUDE.md` needed no change, its `./test.sh` row already names the failing tests and the log
+  path (Phase 1)
+
+#### Phase 3 run
+
+Recorded 2026-12-05 by plan at `verify-spec`, graph run
+`1796446322-55-defect-backlog-loop-fb14aff2`. Plan read the script and the run agent's history
+row; it did not run the script itself.
+
+| What | Result |
+|------|--------|
+| `bash scripts/test-test-sh-coverage.sh`, through the run agent (task `1796446710-spawn-9c134f67-ad815a79`) | 37 passed, 0 failed, floor 37, exit 0 |
+| Checkout before and after the run | Identical (`git status`) |
+| The live session's `test-history.jsonl` | 100 lines before and after; no row from the script's event |
+
+What the script gained for this phase, floor 31 → 37:
+
+- **Section 7.** The stub's forced test failure prints six log lines of about 260 bytes before
+  `--- FAIL`, so the history row's 1000-byte clip really cuts. That run's real output goes, as
+  the test agent's Claude `PostToolUseFailure` event for `./test.sh`, to `muxcode hook bash` built
+  from the tree. The row it writes is a failing `./test.sh` row, clipped, still naming
+  `FAIL stubpkg: TestStubForced` and the module's `log:` path.
+- **Section 8, the negative control.** The same run with the summary's detail lines removed
+  still writes a row, and the check finds no test name in it.
+- **A fix made in this run.** The hook first ran with only `HOME` scratch, so an inherited live
+  bus base could have received the row. `MUXCODE_BUS_BASE` is now pinned to the work dir with
+  `MUXCODE_BUS_DIR` unset, and a check requires the history file to sit under it.
+
+**What this does not show.** The row is written from a constructed hook event, not by a live
+test agent, and it is the Claude road only. The reply half of criterion 2 rests on
+`agents/test-runner.md`, which tells the agent to quote the summary's `FAIL` lines and log path;
+no test makes an agent do so.
 
 ## Related
 
@@ -263,9 +319,31 @@ shown; this spec's open boxes remain the user's call.
 - [MUX-217](../completed/MUX-217-agent-defs-reload-races-a-graph-dispatch-and-clears-it.md) — a test node of this
   spec's run failed without running the suite, when a watchdog reload cleared its dispatch
 
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output | 7m | 2026-12-05 00:01 |
+
+The row covers this run only. The Phase 1 and 2 work of 2026-11-13 was done before branch time
+was recorded into specs and is not in it.
+
 ## Status
 
-Backlog — **parked 2026-11-13** on the user's decision relayed by edit: the flaky test was not
+**Complete** — closed out 2026-12-05 at 17/17 by `55-defect-backlog-loop` run
+`1796446322-55-defect-backlog-loop-fb14aff2` and moved to `completed/`. The capture work makes a
+failing `./test.sh` name its tests and keep its log; the 2026-11-13 failures are attributed to
+PR #196's order-dependent flake on the user's acceptance of 2026-12-04, which is not a proof.
+
+Activated 2026-12-04 by that run (Defects rank 1) and moved to `drafts/`; verified 2026-12-05:
+criterion 2 and Phase 3 done.
+
+**Unparked 2026-12-04** on the user's decision relayed by edit: PR #196's flake is
+accepted as the identification of the 2026-11-13 failures. 12 of 17 boxes are ticked. Open:
+acceptance criterion 2 (the failure's name surviving into the test agent's history row and reply)
+and Phase 3's four steps, which the loop is to finish before closing the spec out.
+
+Earlier: **parked 2026-11-13** on the user's decision relayed by edit: the flaky test was not
 reproducible in 14 runs. Reopen on a named failure — a failing `./test.sh` now names its packages
 and tests and keeps the log, so the next occurrence can be identified. 7 of 17 boxes are ticked.
 Phase 1 is complete and reviewed, and its capture work stays in the tree (uncommitted at parking):

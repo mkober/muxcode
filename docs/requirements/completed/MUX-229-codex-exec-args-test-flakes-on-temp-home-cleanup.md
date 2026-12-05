@@ -16,7 +16,7 @@ the test log, the test agent's history row and the code path.
 
 | Evidence | Detail |
 |----------|--------|
-| History row | `./test.sh` at 17:48:21, exit 1: `muxcode: failed (go test)`, `FAIL bus: TestCodexBuildExecArgs_NoShimWithoutInstallDir` — the name is there because of [MUX-215](../backlog/MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md)'s Phase 1 |
+| History row | `./test.sh` at 17:48:21, exit 1: `muxcode: failed (go test)`, `FAIL bus: TestCodexBuildExecArgs_NoShimWithoutInstallDir` — the name is there because of [MUX-215](./MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md)'s Phase 1 |
 | Test log | `/tmp/muxcode-test-logs/20261114-174723-85976/muxcode.log`, lines 5649–5651: `testing.go:1619: TempDir RemoveAll cleanup: unlinkat …/TestCodexBuildExecArgs_NoShimWithoutInstallDir406626677/001/Library: directory not empty`, then `--- FAIL` after 0.01 s |
 | The assertion | Did not fail. The only failure line is the cleanup's |
 | The change under test | MUX-156 Phase 1 touched `cmd/inbox_orphan_test.go` only; nothing in `bus/` |

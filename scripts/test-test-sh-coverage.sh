@@ -16,22 +16,31 @@
 # output, and the failure itself — "  FAIL <package>: <tests>" from the stub's
 # go-test-shaped output, or "  vet <finding>" — inside the last 15 lines a
 # history row keeps; a passing run's summary carries no detail lines.
+# Section 7 feeds a failing run's real output, as the test agent's Claude
+# PostToolUseFailure event, to `muxcode hook bash` built from the tree (or
+# MUXCODE_TEST_SH_COVERAGE_BIN) and reads the test-history row it writes: the
+# row is clipped, and still names the failing test and the log. The stub's long
+# log lines make the clip cut, so a clip keeping the start of the tail fails it.
+# Section 8 is its negative control: the same run with the summary's detail
+# lines removed must not satisfy the check.
 #
-# Hermetic: no daemon, no tmux, no muxcode binary; writes only to a temp dir.
+# Hermetic: no daemon, no tmux; `hook bash` runs on a scratch HOME, state dir,
+# MUXCODE_BUS_BASE and BUS_SESSION; writes only to a temp dir.
 # Coverage floor: the exact pass count, tied to the two pinned modules.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED_MODULES="muxcode muxcode-llm-harness"
 EXPECTED_COUNT=2
-EXPECTED_PASS=31
+EXPECTED_PASS=37
 
 pass=0; fail=0
 ok()  { echo "  PASS  $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail + 1)); }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/test-test-sh-coverage.XXXXXX")"
+TMP_ROOT="${TMPDIR:-/tmp}"
+WORK="$(mktemp -d "${TMP_ROOT%/}/test-test-sh-coverage.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/go" <<'EOF'
@@ -42,7 +51,10 @@ echo "$mod $1" >> "$GO_STUB_LOG"
 case " ${GO_STUB_FAIL:-} " in
   *" $mod:$1 "*)
     if [ "$1" = test ]; then
-      printf '=== RUN   TestStubForced\n--- FAIL: TestStubForced (0.00s)\n    stub_test.go:9: forced failure\nFAIL\nFAIL\t%s/stubpkg\t0.01s\n' "$modpath"
+      pad=$(printf '%0240d' 0)
+      printf '=== RUN   TestStubForced\n'
+      for i in 1 2 3 4 5 6; do printf '    stub_test.go:5: log %s %s\n' "$i" "$pad"; done
+      printf -- '--- FAIL: TestStubForced (0.00s)\n    stub_test.go:9: forced failure\nFAIL\nFAIL\t%s/stubpkg\t0.01s\n' "$modpath"
     else
       echo "stubpkg/a.go:3:2: stub vet finding" >&2
     fi
@@ -161,6 +173,55 @@ run_test_sh "$empty/test.sh" ""
 check "no module: exit 1, never a green empty run (got $RC)" "$([ "$RC" -eq 1 ]; echo $?)"
 zero_summary=$(printf '%s\n%s' "=== Summary ===" "modules=0 ran=0 passed=0 failed=0 never-executed=0")
 check "no module: output ends with the summary header then the zero totals line" "$([ "$(printf '%s\n' "$OUT" | tail -2)" = "$zero_summary" ]; echo $?)"
+
+# --- 7. The failure's name survives into the test agent's history row --------
+MUX="${MUXCODE_TEST_SH_COVERAGE_BIN:-}"
+if [ -z "$MUX" ]; then
+  MUX="$WORK/muxcode"
+  (cd "$REPO/tools/muxcode" && go build -buildvcs=false -o "$MUX" .) >"$WORK/build.log" 2>&1 \
+    || echo "  (go build of muxcode failed — see the checks below; $(tail -1 "$WORK/build.log"))"
+fi
+
+# hook_row <name> <output> <exit> feeds <output> to `hook bash` as the test
+# agent's Claude PostToolUseFailure event for ./test.sh, on a scratch bus whose
+# tmux socket directory holds no server, and prints the bus's test-history file.
+# MUXCODE_BUS_BASE is pinned, not just HOME: an absolute base inherited from an
+# agent's pane outranks the state dir and would put the row on the live bus.
+hook_row() {
+  local session="test-sh-coverage-$1-$$" event
+  event=$(jq -nc --arg e "Exit code $3"$'\n'"$2" '{hook_event_name:"PostToolUseFailure",tool_name:"Bash",
+    tool_use_id:"toolu_mux215",tool_input:{command:"./test.sh"},error:$e,is_interrupt:false}')
+  mkdir -p "$WORK/home" "$WORK/hookcfg" "$WORK/lifecycle" "$WORK/tmux"
+  (
+    cd "$WORK" || exit 1
+    export HOME="$WORK/home" XDG_STATE_HOME="$WORK/home/.local/state" MUXCODE_BUS_BASE="$WORK/bus" \
+      MUXCODE_CONFIG_DIR="$WORK/hookcfg" MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle" TMUX_TMPDIR="$WORK/tmux" \
+      BUS_SESSION="$session" AGENT_ROLE=test MUXCODE_TEST_CLI=claude
+    unset MUXCODE_BUS_DIR MUXCODE_CONFIG MUXCODE_AGENT_CLI MUXCODE_TEST_PATTERNS MUXCODE_TEST_PRECHECK_PATTERNS \
+      TMUX TMUX_PANE
+    "$MUX" init >/dev/null 2>&1
+    printf '%s' "$event" | "$MUX" hook bash >/dev/null 2>&1
+    echo "$("$MUX" bus-dir "$session")/test-history.jsonl"
+  )
+}
+
+last_output() { tail -1 "$1" 2>/dev/null | jq -r '.output // empty' 2>/dev/null; }
+row_names_failure() { last_output "$1" | grep -qF "  FAIL stubpkg: TestStubForced"; }
+
+run_test_sh "$REPO/test.sh" "$FIRST:test"
+FAILING_OUT=$OUT
+FAILING_RC=$RC
+H=$(hook_row named "$FAILING_OUT" "$FAILING_RC")
+check "history row: the bus is the scratch base under the work dir ($H)" "$([ "${H#"$WORK/bus/"}" != "$H" ] && [ -s "$H" ]; echo $?)"
+check "history row: hook bash wrote a failing ./test.sh row" "$(tail -1 "$H" 2>/dev/null | jq -e 'select(.command == "./test.sh" and .outcome == "failure")' >/dev/null 2>&1; echo $?)"
+check "history row: the output was clipped, so the clip's direction is under test" "$([ "$(last_output "$H" | head -c 3)" = "..." ]; echo $?)"
+check "history row: names the failing package and test" "$(row_names_failure "$H"; echo $?)"
+check "history row: names the module's log ($(log_path))" "$([ -n "$(log_path)" ] && last_output "$H" | grep -qF "  log: $(log_path)"; echo $?)"
+
+# --- 8. Negative control: a nameless failure's row must fail the check -------
+nameless=$(printf '%s\n' "$FAILING_OUT" | awk '/^=== Summary ===$/ { s = 1 } !(s && /^  /)')
+H=$(hook_row nameless "$nameless" "$FAILING_RC")
+check "nameless failure: a row is written, and the check finds no test name in it" "$([ -s "$H" ] && ! row_names_failure "$H"; echo $?)"
 
 # --- Coverage floor --------------------------------------------------------
 echo ""
