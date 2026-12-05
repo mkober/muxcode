@@ -49,7 +49,20 @@ MUX-157 named two forms and chose neither:
 Open with it: whether a flagged removal **blocks** (review `EXIT=1`) or is reported for a person to
 judge — a control is sometimes removed for a good reason, with its replacement in the same diff.
 
-Until the form is chosen, Phase 2 cannot be worked unattended. Phase 1 can.
+Chosen 2026-12-04 — see the next section. The table above is kept as the record of the options.
+
+## Decisions (user, 2026-12-04)
+
+Typed by the user to edit and relayed to plan.
+
+| # | Question | Decision |
+|---|----------|----------|
+| 1 | The mechanical form | **Option B, a diff check run in review.** Control tests carry a comment tag. The check flags a tagged test that the diff removes, and a changed assertion inside a tagged test. No registry test |
+| 2 | Does a flagged removal block? | **Yes — a must-fix, review `EXIT=1`** — unless the same diff adds a tagged replacement control, which the finding names |
+
+What follows from choosing B, as the options table said: the check protects only tests that
+carry the tag, so a control nobody tagged is unprotected, and it runs in review, not in the
+suite. The tag's exact text is the implementer's to choose and to document.
 
 ## Requirements
 
@@ -63,9 +76,13 @@ Until the form is chosen, Phase 2 cannot be worked unattended. Phase 1 can.
       missing control, not a removed one)
 - [ ] The rule is project-wide: stated once outside the TUI guide, with `docs/tui-style.md` rule 3
       linking to it
-- [ ] The mechanical form is chosen by the user and recorded here
-- [ ] A diff that removes a named control, or inverts its assertion where the chosen form can see
-      it, is flagged without a reviewer having to notice
+- [x] The mechanical form is chosen by the user and recorded here — 2026-12-04: option B, a diff
+      check in review, blocking
+- [ ] A diff that removes a tagged control test, or changes an assertion inside one, is flagged
+      as a must-fix naming the test, without a reviewer having to notice, and the review exits 1
+      (restated 2026-12-04 to the decision)
+- [ ] The same diff adding a tagged replacement control is not a must-fix; the finding names the
+      replacement
 - [ ] Negative control: a diff that adds tests, or edits a test that is not a control, is not
       flagged
 
@@ -93,11 +110,19 @@ Until the form is chosen, Phase 2 cannot be worked unattended. Phase 1 can.
 
 ### Phase 2: The mechanical check
 
-- [ ] Put options A, B and both to the user, with the blocking question; record the answer as
-      `## Decisions (user, <date>)` and rewrite the steps below to it
-- [ ] Implement the chosen form
-- [ ] Seed it with the project's existing controls — at least the forged-hold positive control and
-      the negative controls the integration scripts name in their headers
+Rewritten 2026-12-04 to the user's decisions.
+
+- [x] Put options A, B and both to the user, with the blocking question; record the answer as
+      `## Decisions (user, <date>)` and rewrite the steps below to it — answered 2026-12-04
+- [ ] The tag: a comment on a control test, its exact text chosen and documented beside the
+      project-wide rule from Phase 1
+- [ ] The diff check, a script the review runs over the diff: it reports a removed tagged test
+      and a changed assertion inside a tagged test, each by name
+- [ ] Blocking: a report is a must-fix and the review exits 1, unless the same diff adds a tagged
+      replacement control, which the finding names. `agents/code-reviewer.md` (applied by edit)
+      runs the check and states the rule
+- [ ] Tag the project's existing controls — at least the forged-hold positive control and the
+      negative controls the integration scripts name in their headers
 - [ ] Negative control: adding a test, and editing a non-control test, raise nothing
 
 ### Phase 3: Integration test
@@ -105,15 +130,21 @@ Until the form is chosen, Phase 2 cannot be worked unattended. Phase 1 can.
 - [ ] Create `scripts/test-control-removal-check.sh` (hermetic: a scratch copy of the tree or a
       scratch git repository, no daemon): deleting `TestExecUnverifiedHoldReleasedByAuditedUserApproval`
       from the copy is flagged by name
-- [ ] If the chosen form sees inversion: flipping that test's expected state from running to pending
-      is flagged
-- [ ] Negative control: the unmodified tree raises nothing; a copy with an added test raises nothing
+- [ ] Flipping that test's expected state from running to pending is flagged — the chosen form
+      sees inversion
+- [ ] Deleting it while adding a tagged replacement in the same diff is not a must-fix, and the
+      finding names the replacement
+- [ ] Negative control: the unmodified tree raises nothing; a copy with an added test raises
+      nothing; a deleted test that carries no tag raises nothing
 - [ ] Coverage floor so a skipped section cannot report green
 - [ ] Run the script and record pass/fail counts in this spec
 
 ## Status
 
-**Backlog — parked at filing 2026-11-24** by plan, under the rule that a spec holding an unrecorded
-design decision is not worked unattended. Filed as a split from MUX-157. One criterion ticked as already shipped. The
-mechanical form (registry test, diff check or both; blocking or advisory) is undecided — Phase 1 can
-be worked without it, Phase 2 cannot.
+**Backlog — unparked 2026-12-04** on the user's decisions relayed by edit: the mechanical form is
+option B, a diff check in review, and it blocks (see "Decisions"). The criteria, Phase 2 and
+Phase 3 are rewritten to them. Three boxes are ticked: the criterion already shipped, and the
+decision itself in the criteria and in Phase 2. Nothing new is built.
+
+Earlier: **parked at filing 2026-11-24** by plan, under the rule that a spec holding an unrecorded
+design decision is not worked unattended. Filed as a split from MUX-157.

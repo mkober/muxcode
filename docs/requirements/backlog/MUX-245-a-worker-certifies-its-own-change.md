@@ -46,7 +46,22 @@ decided here". Open:
 | 2 | If enforced, where | a graph `join` of test and review set to `all` rather than either alone · the executor ignores an `EXIT=0` from the role that authored the diff · the chain withholds a success whose sender authored the change |
 | 3 | How "authored the diff" is known | provenance is declared, not proven, until [MUX-185](../completed/MUX-185-history-row-provenance-declared-not-proven.md) lands — a mechanical form may have to wait for it |
 
-Phase 1 (the prose rule) needs none of these. Phase 2 needs all three.
+Answered 2026-12-04 — see the next section. The table above is kept as the record of what was
+open.
+
+## Decisions (user, 2026-12-04)
+
+Typed by the user to edit and relayed to plan.
+
+| # | Question | Decision |
+|---|----------|----------|
+| 1 | Is the rule prose only, or enforced | **Prose only.** The rule is stated in `CLAUDE.md`, `agents/code-reviewer.md` and edit's definition. No mechanical form is built |
+| 2 | If enforced, where | Does not arise — nothing is enforced |
+| 3 | How "authored the diff" is known | Does not arise — no mechanism needs to know it |
+
+So nothing in the bus, the chain or the graph executor changes under this spec. What keeps the
+rule from being silently dropped is Phase 3's check that its sentence is present in the reviewer
+definition; that check proves the sentence is there, not that an agent follows it.
 
 ## Requirements
 
@@ -57,11 +72,13 @@ Phase 1 (the prose rule) needs none of these. Phase 2 needs all three.
       until a new review says otherwise — in `CLAUDE.md` and `agents/code-reviewer.md`
 - [ ] Edit's definition says what to do with a disagreeing pair: act on the review, do not weigh
       them
-- [ ] The three questions above are answered by the user and recorded here
-- [ ] If a mechanical form is chosen: it is implemented, with a negative control showing an ordinary
-      passing review still completes its chain or node
-- [ ] If none is chosen: this item is ticked with the decision, and Phase 2's build steps are ticked
-      as not built
+- [x] The three questions above are answered by the user and recorded here — 2026-12-04: prose
+      only, so questions 2 and 3 do not arise
+- [x] If a mechanical form is chosen: it is implemented, with a negative control showing an ordinary
+      passing review still completes its chain or node — **not built**: no mechanical form is
+      chosen (user, 2026-12-04)
+- [x] If none is chosen: this item is ticked with the decision, and Phase 2's build steps are ticked
+      as not built — none is chosen (user, 2026-12-04)
 
 ### Key files
 
@@ -82,15 +99,21 @@ Phase 1 (the prose rule) needs none of these. Phase 2 needs all three.
 
 ### Phase 2: Decide, and build if decided
 
-- [ ] Put the three questions to the user, with the table of what already holds; record the answer
-      as `## Decisions (user, <date>)` and rewrite the steps below to it
-- [ ] Implement the chosen mechanical form, or tick this as not built with the decision
-- [ ] Negative control: a change with one passing review and no contradicting verdict proceeds
-      exactly as today
+Settled 2026-12-04: prose only. Nothing in this phase is built.
+
+- [x] Put the three questions to the user, with the table of what already holds; record the answer
+      as `## Decisions (user, <date>)` and rewrite the steps below to it — answered 2026-12-04
+- [x] Implement the chosen mechanical form, or tick this as not built with the decision — **not
+      built**, on the user's decision
+- [x] Negative control: a change with one passing review and no contradicting verdict proceeds
+      exactly as today — **not built**: with no mechanism added, nothing changes how a passing
+      review proceeds, so there is nothing for a control to guard
 
 ### Phase 3: Integration test
 
-- [ ] If a mechanical form was built: create `scripts/test-self-certification.sh` (hermetic: scratch
+The prose-only step below is the one that applies.
+
+- [x] **Not built** (no mechanical form, user 2026-12-04). If a mechanical form was built: create `scripts/test-self-certification.sh` (hermetic: scratch
       daemon on a private tmux server, the script playing the worker and review) — a worker's
       `EXIT=0` beside review's `EXIT=1` on one change does not complete the node or fire the next
       chain step; a passing review alone does (negative control); a build from a scratch copy with
@@ -102,7 +125,10 @@ Phase 1 (the prose rule) needs none of these. Phase 2 needs all three.
 
 ## Status
 
-**Backlog — parked at filing 2026-11-24** by plan, under the rule that a spec holding an unrecorded
-design decision is not worked unattended. Filed as a split from MUX-157. Not started. Whether the rule gets a mechanical
-form, where, and how authorship is known are undecided (see "Undecided"); Phase 1 can be worked
-without them.
+**Backlog — unparked 2026-12-04** on the user's decision relayed by edit: the rule is prose only,
+with no mechanical form (see "Decisions"). 7 of 12 boxes are ticked, all of them the decision or
+items it rules out as not built. Open, and all that is left to do: the two prose criteria,
+Phase 1's two steps, and Phase 3's prose-only test.
+
+Earlier: **parked at filing 2026-11-24** by plan, under the rule that a spec holding an unrecorded
+design decision is not worked unattended. Filed as a split from MUX-157.
