@@ -301,6 +301,11 @@ What the script gained for this phase, floor 31 → 37:
 - **A fix made in this run.** The hook first ran with only `HOME` scratch, so an inherited live
   bus base could have received the row. `MUXCODE_BUS_BASE` is now pinned to the work dir with
   `MUXCODE_BUS_DIR` unset, and a check requires the history file to sit under it.
+- **After close-out, from the PR's review (floor 37 → 38).** `BUS_MEMORY_DIR` and
+  `BUS_GLOBAL_MEMORY_DIR` are pinned under the work dir as well, with a check that `init` made
+  its memory files there, so an inherited memory directory cannot put files in the checkout.
+  The worker reports 38 passed, 0 failed (run task `1796447265-spawn-9c134f67-99537868`); plan
+  confirmed the floor in the script and did not read that run's row.
 
 **What this does not show.** The row is written from a constructed hook event, not by a live
 test agent, and it is the Claude road only. The reply half of criterion 2 rests on

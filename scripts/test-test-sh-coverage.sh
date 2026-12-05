@@ -25,14 +25,14 @@
 # lines removed must not satisfy the check.
 #
 # Hermetic: no daemon, no tmux; `hook bash` runs on a scratch HOME, state dir,
-# MUXCODE_BUS_BASE and BUS_SESSION; writes only to a temp dir.
+# MUXCODE_BUS_BASE, memory dirs and BUS_SESSION; writes only to a temp dir.
 # Coverage floor: the exact pass count, tied to the two pinned modules.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED_MODULES="muxcode muxcode-llm-harness"
 EXPECTED_COUNT=2
-EXPECTED_PASS=37
+EXPECTED_PASS=38
 
 pass=0; fail=0
 ok()  { echo "  PASS  $*"; pass=$((pass + 1)); }
@@ -185,8 +185,9 @@ fi
 # hook_row <name> <output> <exit> feeds <output> to `hook bash` as the test
 # agent's Claude PostToolUseFailure event for ./test.sh, on a scratch bus whose
 # tmux socket directory holds no server, and prints the bus's test-history file.
-# MUXCODE_BUS_BASE is pinned, not just HOME: an absolute base inherited from an
-# agent's pane outranks the state dir and would put the row on the live bus.
+# MUXCODE_BUS_BASE and both memory dirs are pinned, not just HOME: values
+# inherited from an agent's pane outrank it, and would put the row on the live
+# bus and let `init` create memory files in the checkout.
 hook_row() {
   local session="test-sh-coverage-$1-$$" event
   event=$(jq -nc --arg e "Exit code $3"$'\n'"$2" '{hook_event_name:"PostToolUseFailure",tool_name:"Bash",
@@ -195,7 +196,7 @@ hook_row() {
   (
     cd "$WORK" || exit 1
     export HOME="$WORK/home" XDG_STATE_HOME="$WORK/home/.local/state" MUXCODE_BUS_BASE="$WORK/bus" \
-      MUXCODE_CONFIG_DIR="$WORK/hookcfg" MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle" TMUX_TMPDIR="$WORK/tmux" \
+      BUS_MEMORY_DIR="$WORK/memory" BUS_GLOBAL_MEMORY_DIR="$WORK/global-memory" MUXCODE_CONFIG_DIR="$WORK/hookcfg" MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle" TMUX_TMPDIR="$WORK/tmux" \
       BUS_SESSION="$session" AGENT_ROLE=test MUXCODE_TEST_CLI=claude
     unset MUXCODE_BUS_DIR MUXCODE_CONFIG MUXCODE_AGENT_CLI MUXCODE_TEST_PATTERNS MUXCODE_TEST_PRECHECK_PATTERNS \
       TMUX TMUX_PANE
@@ -213,6 +214,7 @@ FAILING_OUT=$OUT
 FAILING_RC=$RC
 H=$(hook_row named "$FAILING_OUT" "$FAILING_RC")
 check "history row: the bus is the scratch base under the work dir ($H)" "$([ "${H#"$WORK/bus/"}" != "$H" ] && [ -s "$H" ]; echo $?)"
+check "history row: init made its memory files in the scratch dirs" "$([ -f "$WORK/memory/shared.md" ] && [ -d "$WORK/global-memory" ]; echo $?)"
 check "history row: hook bash wrote a failing ./test.sh row" "$(tail -1 "$H" 2>/dev/null | jq -e 'select(.command == "./test.sh" and .outcome == "failure")' >/dev/null 2>&1; echo $?)"
 check "history row: the output was clipped, so the clip's direction is under test" "$([ "$(last_output "$H" | head -c 3)" = "..." ]; echo $?)"
 check "history row: names the failing package and test" "$(row_names_failure "$H"; echo $?)"
