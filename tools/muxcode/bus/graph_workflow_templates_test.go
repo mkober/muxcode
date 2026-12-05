@@ -885,6 +885,33 @@ const loopFixesFoundDefects = "never filed as a new spec or issue: this loop wor
 // TestDefectLoopWorkersFixFoundDefectsInPlace requires the sentence in every
 // spawn message of 55-defect-backlog-loop, both forms. Another template's
 // spawn is the negative control: the check must be able to fail.
+// TestDefectLoopOneCyclePerDefect pins the 2026-12-04 speed-up: across four
+// defects a build, test and review after every phase cost 49 test runs and
+// 42 reviews, and Copilot then raised classes the local review had passed.
+// implement asks for every open phase in one pass, and both review nodes
+// carry the Copilot-class checklist; 30-build-test-review's review is the
+// negative control, so the check can fail.
+func TestDefectLoopOneCyclePerDefect(t *testing.T) {
+	g := mustTemplate(t, "55-defect-backlog-loop")
+	if msg := g.node("implement").Message; !strings.Contains(msg, "EVERY later open phase") || !strings.Contains(msg, "${current_phase}") {
+		t.Errorf("implement does not ask for every open phase in one pass from ${current_phase}: %q", msg)
+	}
+	for _, id := range []string{"review", "pr-review"} {
+		if !strings.Contains(g.node(id).Message, prRiskChecklist) {
+			t.Errorf("55-defect-backlog-loop %s lacks the Copilot-class checklist", id)
+		}
+	}
+	if strings.Contains(mustTemplate(t, "30-build-test-review").node("review").Message, prRiskChecklist) {
+		t.Fatal("negative control: 30-build-test-review's review carries the checklist — the check above could never fail")
+	}
+	if strings.ContainsAny(prRiskChecklist, "\"\\") {
+		t.Error("prRiskChecklist is spliced into JSON and must carry no double quote or backslash")
+	}
+	if c := g.node("phases-left"); c == nil || c.Conditions["spec_phases_remaining"] != true {
+		t.Error("the per-phase safety net is gone: a phase the pass left open must still loop back")
+	}
+}
+
 func TestDefectLoopWorkersFixFoundDefectsInPlace(t *testing.T) {
 	if strings.Contains(mustTemplate(t, "80-pr-review-fix").node("fix").Message, loopFixesFoundDefects) {
 		t.Fatal("negative control: 80-pr-review-fix's fix carries the sentence — the check below could never fail")
