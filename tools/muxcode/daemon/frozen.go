@@ -78,9 +78,10 @@ type frozenWatch struct {
 // frozenDrain is one recovery's pending check that the relaunched agent read
 // the requests it froze on.
 type frozenDrain struct {
-	ids     []string
-	due     int64
-	rewoken bool
+	ids        []string
+	due        int64
+	rewoken    bool
+	unreadable bool // frozen-agent-drain-unreadable already written
 }
 
 // frozenAlert is an alert to edit that stays queued until a send succeeds.
@@ -265,8 +266,8 @@ func (d *Daemon) checkFrozenAgentsAt(now int64) {
 			w.reset(role)
 			continue
 		}
-		unread, unanswered := pending(role)
-		if !d.agentAlive(d.session, role) || d.frIsIdle(d.session, role) || len(unread)+len(unanswered) == 0 {
+		unread, unanswered, perr := pending(role)
+		if perr != nil || !d.agentAlive(d.session, role) || d.frIsIdle(d.session, role) || len(unread)+len(unanswered) == 0 {
 			w.reset(role)
 			continue
 		}
@@ -356,6 +357,10 @@ func (d *Daemon) respondToFreeze(role string, now int64, evidence string, unread
 	}
 	go func() {
 		err := d.recoverFrozen(d.session, role, evidence, func() { bus.TouchKeepaliveDaemon(d.session) })
+		if errors.Is(err, bus.ErrKillRefused) {
+			bus.LogLifecycle(d.session, "info", "daemon", "frozen-agent-recovery-refused", fmt.Sprintf("%s: not killed — %v", role, err))
+			return
+		}
 		if err != nil {
 			bus.LogLifecycle(d.session, "error", "daemon", "frozen-agent-restart-failed", fmt.Sprintf("%s: %v", role, err))
 			return
@@ -367,13 +372,23 @@ func (d *Daemon) respondToFreeze(role string, now int64, evidence string, unread
 // checkFrozenDrains confirms a recovered agent consumed the requests it froze
 // on: drained writes frozen-agent-drained; still queued at the deadline
 // re-wakes it once (frozen-agent-rewake), and still queued a second deadline
-// later alerts edit (frozen-agent-undrained).
-func (d *Daemon) checkFrozenDrains(now int64, pending func(role string) (unread, unanswered []string)) {
+// later alerts edit (frozen-agent-undrained). An inbox that cannot be read
+// decides nothing: the check is retried next sweep, its first failure logged
+// once (frozen-agent-drain-unreadable).
+func (d *Daemon) checkFrozenDrains(now int64, pending func(role string) (unread, unanswered []string, err error)) {
 	for role, dr := range d.frozen.drain {
 		if now < dr.due {
 			continue
 		}
-		unread, _ := pending(role)
+		unread, _, err := pending(role)
+		if err != nil {
+			if !dr.unreadable {
+				dr.unreadable = true
+				bus.LogLifecycle(d.session, "warn", "daemon", "frozen-agent-drain-unreadable",
+					fmt.Sprintf("%s: cannot tell whether %s were consumed, retried every sweep: %v", role, strings.Join(dr.ids, ", "), err))
+			}
+			continue
+		}
 		var still []string
 		for _, id := range dr.ids {
 			for _, u := range unread {

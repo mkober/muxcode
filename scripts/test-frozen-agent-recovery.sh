@@ -243,7 +243,8 @@ check "D: build froze a third time" wait_for 10 frozen build
 D2_ID=$(send build "frz-D2 third freeze")
 if wait_for 45 has_row frozen-agent-giveup "^build: "; then ok "D: third freeze in the hour: frozen-agent-giveup"; else fail "D: frozen-agent-giveup"; dump; fi
 check "D: the giveup carries the evidence" eval 'rows frozen-agent-giveup | grep -q "unread \[[^]]*$D2_ID"'
-check "D: edit holds one agent-frozen alert" eval '[ "$(alerts)" = 1 ]'
+# The alert is flushed at the end of the sweep that wrote the giveup row, so wait for it.
+check "D: edit holds one agent-frozen alert" wait_for 10 eval '[ "$(alerts)" = 1 ]'
 sleep 15
 check "D: build was not killed a third time" eval '[ "$(stub_pid build)" = "$D2_PID" ] && [ "$(nrows frozen-agent-detected "^build: ")" = 2 ]'
 check "D: still exactly one alert and one giveup after more sweeps" eval '[ "$(alerts)" = 1 ] && [ "$(nrows frozen-agent-giveup "^build: ")" = 1 ]'

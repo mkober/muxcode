@@ -269,6 +269,24 @@ withholds recovery); alerts to edit are queued, persisted and retried; the two s
 from the config files as well as the environment; and the guard's warning is scrubbed. Each is
 in `docs/architecture.md`, with unit tests in `daemon/frozen_test.go`.
 
+**After close-out, from PR #305's review.** Recorded 2026-12-05 from the worker's handoff; plan
+read each change in `daemon/frozen.go`, `bus/kill.go` and `bus/inbox.go`, and read no run made
+after them. The script's floor is unchanged at 64.
+
+- The daemon's recovery no longer forces the kill, so an agent that resumed a live turn between
+  detection and recovery is not killed (`frozen-agent-recovery-refused`).
+- The process table is re-read before SIGTERM; a pid that exited or was replaced is not
+  signalled, and an unreadable table is never taken as proof of exit.
+- The resume fallback no longer reads the process's argv. The launcher writes a launch record
+  (`<bus dir>/launch/<role>.json`, the pid and the resumed session), and a kill with no exit
+  banner resumes only when that record names the very process it killed
+  (`source=launch-record`).
+- `MUXCODE_AUTO_RESUME_DISABLE=1` makes the daemon's recovery relaunch fresh.
+- A consumed request whose task timed out still counts as owed for an hour after its send; one
+  a relaunch cleared or withdrew, or a graph cancel withdrew, does not (`withdrawn` on the
+  task).
+- An unreadable inbox or task list is an error, never "nothing owed".
+
 **Limits, stated so the ticks are not read as more than they are.**
 
 - Every result is against the claude-stub's freeze mode. No real frozen TUI was available.

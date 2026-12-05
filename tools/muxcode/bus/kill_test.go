@@ -2,6 +2,8 @@ package bus
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"syscall"
@@ -23,8 +25,8 @@ func TestAgentProcessUnder_ProvesTheAgentUnderThePane(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agentProcessUnder: %v", err)
 	}
-	if p.PID != 200 || p.PanePID != 100 || p.ResumeID != killResumeID {
-		t.Errorf("got %+v, want pid 200 under pane 100 resuming %s", p, killResumeID)
+	if p.PID != 200 || p.PanePID != 100 || p.ResumeID != "" {
+		t.Errorf("got %+v, want pid 200 under pane 100, no resume id read from argv", p)
 	}
 }
 
@@ -42,20 +44,6 @@ func TestAgentProcessUnder_RefusesThePanesOwnProcess(t *testing.T) {
 	_, err := agentProcessUnder(ps, 100, "claude")
 	if err == nil || !strings.Contains(err.Error(), "close the pane") {
 		t.Fatalf("err = %v, want the pane's-own-process refusal", err)
-	}
-}
-
-func TestArgvResumeID_OnlyAValidSessionID(t *testing.T) {
-	for argv, want := range map[string]string{
-		"claude --resume " + killResumeID: killResumeID,
-		"claude -r " + killResumeID:       killResumeID,
-		"claude --resume":                 "",
-		"claude --resume not-a-session":   "",
-		"claude --agent x":                "",
-	} {
-		if got := argvResumeID(strings.Fields(argv)); got != want {
-			t.Errorf("argvResumeID(%q) = %q, want %q", argv, got, want)
-		}
 	}
 }
 
@@ -105,16 +93,62 @@ func TestTerminateAgent_EscalatesToKill(t *testing.T) {
 	}
 }
 
-// A pid that outlives SIGTERM but now names another process was reused: it
-// is not the agent, and gets no SIGKILL.
-func TestTerminateAgent_NoKillForAReusedPid(t *testing.T) {
-	reused := strings.Replace(paneTreePS, "200 100 claude --dangerously-skip-permissions", "200 1 /usr/bin/vim", 1)
-	sent := killSeams(t, reused, func([]syscall.Signal) bool { return true })
-	if _, err := terminateAgent(killTarget(t)); err != nil {
-		t.Fatalf("terminateAgent: %v", err)
+const reusedPidPS = "100 1 -bash\n200 1 /usr/bin/vim\n"
+
+// A pid reused before the first signal is not the agent: it gets no signal at
+// all, and the kill reports it gone (no relaunch follows).
+func TestTerminateAgent_NoSignalForAnAlreadyReusedPid(t *testing.T) {
+	sent := killSeams(t, reusedPidPS, func([]syscall.Signal) bool { return true })
+	if _, err := terminateAgent(killTarget(t)); !errors.Is(err, errAgentGone) {
+		t.Fatalf("err = %v, want errAgentGone", err)
 	}
-	if slices.Contains(*sent, syscall.SIGKILL) {
-		t.Errorf("sent %v — a reused pid must never get SIGKILL", *sent)
+	if len(*sent) != 0 {
+		t.Errorf("sent %v — an already-reused pid must get no signal", *sent)
+	}
+}
+
+// A pid that outlives SIGTERM but then names another process was reused after
+// the agent exited: SIGTERM ended it, and the new process gets no SIGKILL.
+func TestTerminateAgent_NoKillForAPidReusedAfterTerm(t *testing.T) {
+	sent := killSeams(t, paneTreePS, func([]syscall.Signal) bool { return true })
+	killPS = func() (string, error) {
+		if len(*sent) > 0 {
+			return reusedPidPS, nil
+		}
+		return paneTreePS, nil
+	}
+	sig, err := terminateAgent(killTarget(t))
+	if err != nil || sig != "SIGTERM" || !slices.Equal(*sent, []syscall.Signal{syscall.SIGTERM}) {
+		t.Errorf("sig %q err %v sent %v — want SIGTERM only, the reused pid untouched", sig, err, *sent)
+	}
+}
+
+// An unreadable process table is never proof the agent exited: before
+// SIGTERM it sends nothing, after it it stops short of SIGKILL — an error
+// either way, so no relaunch follows.
+func TestTerminateAgent_UnreadableTableStopsTheKill(t *testing.T) {
+	for name, c := range map[string]struct {
+		failAfter int
+		want      []syscall.Signal
+	}{
+		"before SIGTERM": {0, nil},
+		"after SIGTERM":  {1, []syscall.Signal{syscall.SIGTERM}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := killSeams(t, paneTreePS, func([]syscall.Signal) bool { return true })
+			killPS = func() (string, error) {
+				if len(*sent) >= c.failAfter {
+					return "", errors.New("ps: fork: resource temporarily unavailable")
+				}
+				return paneTreePS, nil
+			}
+			if _, err := terminateAgent(killTarget(t)); err == nil {
+				t.Error("an unreadable process table must be an error")
+			}
+			if !slices.Equal(*sent, c.want) {
+				t.Errorf("sent %v, want %v", *sent, c.want)
+			}
+		})
 	}
 }
 
@@ -132,6 +166,7 @@ type killFixture struct {
 	working   bool
 	sent      *[]syscall.Signal
 	relaunchs []string
+	modes     []relaunchMode
 }
 
 func newKillFixture(t *testing.T) *killFixture {
@@ -151,14 +186,102 @@ func newKillFixture(t *testing.T) *killFixture {
 	killWindows = func(string) ([]string, error) { return []string{"edit", "build"}, nil }
 	killPanePID = func(string) (int, error) { return 100, nil }
 	killWorking = func(string, string) bool { return f.working }
-	killRelaunch = func(session, role, target, source, actor string, reason LaunchReason, mode relaunchMode, heartbeat func(), argvID string) (string, error) {
+	killRelaunch = func(session, role, target, source, actor string, reason LaunchReason, mode relaunchMode, heartbeat func(), recordID string) (string, error) {
 		if !IsReloading(session, role) {
 			t.Error("the relaunch must run under the role's reload marker")
 		}
-		f.relaunchs = append(f.relaunchs, role+" "+argvID)
-		return argvID, nil
+		f.relaunchs = append(f.relaunchs, role+" "+recordID)
+		f.modes = append(f.modes, mode)
+		return recordID, nil
+	}
+	if err := WriteLaunchRecord(f.session, "build", LaunchRecord{PID: 200, ResumeID: killResumeID}); err != nil {
+		t.Fatal(err)
 	}
 	return f
+}
+
+// MUXCODE_AUTO_RESUME_DISABLE governs the daemon's restarts: a daemon kill
+// relaunches fresh, a manual `muxcode kill` still resumes.
+func TestKillAgent_AutoResumeOptOutIsDaemonOnly(t *testing.T) {
+	t.Setenv(autoResumeDisableEnv, "1")
+	for source, want := range map[string]relaunchMode{KillSourceManual: relaunchResume, KillSourceDaemon: relaunchFresh} {
+		f := newKillFixture(t)
+		if _, err := KillAgent(f.session, "build", KillOptions{Source: source}); err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if !slices.Equal(f.modes, []relaunchMode{want}) {
+			t.Errorf("%s kill relaunched %v, want %v", source, f.modes, want)
+		}
+	}
+}
+
+// A target that exited or was replaced before the first signal is not killed,
+// and nothing is relaunched over it.
+func TestKillAgent_NoRelaunchWhenTheTargetIsAlreadyGone(t *testing.T) {
+	f := newKillFixture(t)
+	calls := 0
+	killPS = func() (string, error) {
+		if calls++; calls > 1 {
+			return reusedPidPS, nil
+		}
+		return paneTreePS, nil
+	}
+	if _, err := KillAgent(f.session, "build", KillOptions{Source: KillSourceManual}); !errors.Is(err, errAgentGone) {
+		t.Fatalf("err = %v, want errAgentGone", err)
+	}
+	if len(*f.sent) != 0 || len(f.relaunchs) != 0 {
+		t.Errorf("sent %v relaunched %v — want neither", *f.sent, f.relaunchs)
+	}
+}
+
+// The resume id comes from the agent's own launch record, never its argv: a
+// fresh launch whose system prompt ends in `claude --resume <uuid>` — the last
+// tokens of its whitespace-split command line — resumes nothing. Controls: a
+// resumed launch's record resumes its id, and a record left by an earlier
+// pid, or none, proves nothing.
+func TestFindAgentProcess_ResumeIDOnlyFromItsOwnLaunchRecord(t *testing.T) {
+	const quoted = "9d1e2f30-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+	cmdline := func(resume string) string {
+		cfg := &LaunchConfig{CLI: "claude", Role: "build", AgentName: "build", AgentJSON: "{}",
+			SharedPrompt: "to recover, run claude --resume " + quoted, ResumeSessionID: resume}
+		bin, args := (&ClaudeCodeProvider{}).BuildExecArgs(cfg)
+		return strings.Join(append([]string{bin}, args...), " ")
+	}
+	cases := map[string]struct {
+		launchResume string
+		record       *LaunchRecord
+		want         string
+	}{
+		"fresh launch, prompt ends in a uuid": {"", &LaunchRecord{PID: 200}, ""},
+		"control: resumed launch":             {killResumeID, &LaunchRecord{PID: 200, ResumeID: killResumeID}, killResumeID},
+		"record of an earlier pid":            {killResumeID, &LaunchRecord{PID: 199, ResumeID: killResumeID}, ""},
+		"no record":                           {killResumeID, nil, ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newKillFixture(t)
+			if err := os.Remove(launchRecordPath(f.session, "build")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			ps := "100 1 -bash\n200 100 " + cmdline(c.launchResume) + "\n"
+			if c.launchResume == "" && !strings.HasSuffix(ps, "--resume "+quoted+"\n") {
+				t.Fatalf("fixture: the fresh command line must end in the quoted resume: %q", ps)
+			}
+			killPS = func() (string, error) { return ps, nil }
+			if c.record != nil {
+				if err := WriteLaunchRecord(f.session, "build", *c.record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := FindAgentProcess(f.session, "build")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.PID != 200 || p.ResumeID != c.want {
+				t.Errorf("got pid %d resume %q, want pid 200 resume %q", p.PID, p.ResumeID, c.want)
+			}
+		})
+	}
 }
 
 func (f *killFixture) rows(t *testing.T, event string) []LifecycleEntry {
@@ -273,26 +396,26 @@ func TestAgentTurnProgressing_OnlyAMovingSpinner(t *testing.T) {
 	}
 }
 
-// The argv fallback: a pane with no exit banner resumes the session the
-// killed process was launched with. Negative control: no argv id, fresh.
-func TestScrapeAndRelaunch_ArgvIDWhenThePaneHasNoBanner(t *testing.T) {
-	for name, c := range map[string]struct{ argvID, want string }{
-		"argv id":             {killResumeID, "muxcode agent launch build --reason restart --resume " + killResumeID},
-		"control: no argv id": {"", "muxcode agent launch build --reason restart"},
+// The launch-record fallback: a pane with no exit banner resumes the session
+// the killed process's launch recorded. Negative control: no record id, fresh.
+func TestScrapeAndRelaunch_RecordIDWhenThePaneHasNoBanner(t *testing.T) {
+	for name, c := range map[string]struct{ recordID, want string }{
+		"record id":             {killResumeID, "muxcode agent launch build --reason restart --resume " + killResumeID},
+		"control: no record id": {"", "muxcode agent launch build --reason restart"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			session := "kill-argv-resume"
+			session := "kill-record-resume"
 			injectionTestSession(t, session)
 			t.Setenv(RoleCLIEnvVar("build"), "claude")
 			s := stubRelaunch(t, "user@host muxcode $ ", nil)
-			if _, err := scrapeAndRelaunch(session, "build", PaneTarget(session, "build"), "daemon", "", LaunchReasonRestart, relaunchResume, nil, c.argvID); err != nil {
+			if _, err := scrapeAndRelaunch(session, "build", PaneTarget(session, "build"), "daemon", "", LaunchReasonRestart, relaunchResume, nil, c.recordID); err != nil {
 				t.Fatalf("scrapeAndRelaunch: %v", err)
 			}
 			if got := launchTyped(s.log); got != c.want {
 				t.Errorf("launch = %q, want %q", got, c.want)
 			}
 			rows, _ := FilterLifecycleLog(session, LifecycleFilterOpts{Event: "agent-resume"})
-			if hasArgv := len(rows) == 1 && strings.Contains(rows[0].Detail, "source="+ResumeSourceArgv); hasArgv != (c.argvID != "") {
+			if hasRecord := len(rows) == 1 && strings.Contains(rows[0].Detail, "source="+ResumeSourceLaunchRecord); hasRecord != (c.recordID != "") {
 				t.Errorf("agent-resume rows %+v", rows)
 			}
 		})

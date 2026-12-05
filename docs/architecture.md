@@ -639,22 +639,30 @@ four must hold continuously for `MUXCODE_FROZEN_AGENT_SECS` (300; `0` turns the 
 |-----------|-----------|
 | The agent is alive | The health probe |
 | It reads as active, not idle | The provider's idle probe |
-| It holds an unread request, or one it consumed and never answered | `bus.PendingRequests` |
+| It holds an unread request, or one it consumed and never answered | `bus.PendingRequests`. A consumed request whose task timed out on its own clock (`checkTrackedTasks`, 600 s by default) still counts as owed for an hour after it was sent, so a freeze several minutes into a request keeps its signal. Not owed: a task with `cleared_by` set (a relaunch cleared it), or with `withdrawn` set — a reason string written by a graph cancel, including on a task that had already timed out, and by a relaunch for a consumed task that had already timed out. A relaunch's withdrawal leaves the task's status and `cleared_by` as they were, so the graph's relaunch re-drive is unchanged; a completed task is never touched |
 | Its visible pane is byte-identical | A capture every tenth of the threshold, at most every 30 s; any change restarts the clock |
 
 A live turn redraws its spinner counter every second, so a working agent is never static, and a
 static pane with nothing waiting is not a freeze.
+
+An inbox or task list that cannot be read is an error, never "nothing owed": the role is not
+judged that sweep, and a drain check decides nothing and is retried on the next one, its first
+failure logged once as `frozen-agent-drain-unreadable`.
 
 **Never judged:** edit; a hosted role, a spawn worker, a role with no window; a stopped,
 reloading, restart-verifying, harness or health-excluded role; and any non-Claude provider —
 their idle probes are not trusted for this, and they cannot resume.
 
 **The response** is `bus.KillAgent`, the same road as [`muxcode kill`](agent-bus.md#muxcode-kill):
-SIGTERM, then SIGKILL, then a resume-first relaunch.
+SIGTERM, then SIGKILL, then a resume-first relaunch. The daemon does not force it: the kill
+goes through `KillAgent`'s moving-spinner check, so an agent that resumed a live turn between
+detection and recovery is not killed (`frozen-agent-recovery-refused`). With
+`MUXCODE_AUTO_RESUME_DISABLE=1` the daemon's recovery relaunches fresh; a manual `muxcode kill`
+still resumes.
 
 | Event | What happens | Lifecycle row (source `daemon`) |
 |-------|--------------|---------------------------------|
-| A freeze, fewer than 2 recoveries for the role in the last hour | Kill and relaunch | `frozen-agent-detected` (the evidence: how long static, the unread and unanswered ids, the pane's scrubbed last line), then `frozen-agent-restarted` or `frozen-agent-restart-failed` |
+| A freeze, fewer than 2 recoveries for the role in the last hour | Kill and relaunch | `frozen-agent-detected` (the evidence: how long static, the unread and unanswered ids, the pane's scrubbed last line), then `frozen-agent-restarted`, `frozen-agent-restart-failed`, or `frozen-agent-recovery-refused` when the kill was refused |
 | A further freeze inside the hour | Left alone; edit gets one `agent-frozen` alert with the evidence and the manual command | `frozen-agent-giveup`, once |
 | The relaunched agent read the requests it froze on, within `MUXCODE_FROZEN_DRAIN_SECS` (120) | Nothing more | `frozen-agent-drained` |
 | It has not | One re-wake | `frozen-agent-rewake` |

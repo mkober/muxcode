@@ -24,6 +24,7 @@ type frozenFixture struct {
 	idle       map[string]bool
 	unread     map[string][]string
 	unanswered map[string][]string
+	pendingErr map[string]error
 	recovered  chan string
 	notified   []string
 	snapshots  int
@@ -45,6 +46,7 @@ func newFrozenFixture(t *testing.T) *frozenFixture {
 		idle:       map[string]bool{},
 		unread:     map[string][]string{},
 		unanswered: map[string][]string{},
+		pendingErr: map[string]error{},
 		recovered:  make(chan string, 16),
 	}
 	f.d = f.newDaemon()
@@ -67,9 +69,11 @@ func (f *frozenFixture) newDaemon() *Daemon {
 		}
 		return "❯ \n", nil
 	}
-	d.pendingWork = func(string) func(string) ([]string, []string) {
+	d.pendingWork = func(string) func(string) ([]string, []string, error) {
 		f.snapshots++
-		return func(role string) ([]string, []string) { return f.unread[role], f.unanswered[role] }
+		return func(role string) ([]string, []string, error) {
+			return f.unread[role], f.unanswered[role], f.pendingErr[role]
+		}
 	}
 	d.recoverFrozen = func(_, role, _ string, _ func()) error {
 		f.recovered <- role
@@ -240,6 +244,76 @@ func TestFrozenAgent_DrainCheckRewakesThenAlerts(t *testing.T) {
 	g.run(t, 120)
 	if len(g.rows("frozen-agent-drained")) != 1 || len(g.rows("frozen-agent-rewake")) != 0 {
 		t.Errorf("a drained agent: drained %+v rewake %+v", g.rows("frozen-agent-drained"), g.rows("frozen-agent-rewake"))
+	}
+}
+
+// An inbox the drain check cannot read decides nothing: no drained row, one
+// unreadable row however many sweeps it lasts. Control: once readable, the
+// queued request is found still unread and re-woken.
+func TestFrozenAgent_UnreadableInboxIsNotDrained(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.run(t, 330)
+	f.idle["build"] = true
+	f.unread["build"] = nil
+	f.pendingErr["build"] = errors.New("permission denied")
+	f.run(t, 300)
+	if len(f.rows("frozen-agent-drained")) != 0 {
+		t.Errorf("an unreadable inbox was read as drained: %+v", f.rows("frozen-agent-drained"))
+	}
+	if n := len(f.rows("frozen-agent-drain-unreadable")); n != 1 {
+		t.Errorf("unreadable rows %d, want one", n)
+	}
+	f.pendingErr["build"] = nil
+	f.unread["build"] = []string{"req-1"}
+	f.run(t, 30)
+	if len(f.rows("frozen-agent-rewake")) != 1 {
+		t.Errorf("control: rewake rows %+v once the inbox reads", f.rows("frozen-agent-rewake"))
+	}
+}
+
+// A role whose pending work cannot be read is never judged frozen.
+// Control: the same pane with readable owed work is recovered.
+func TestFrozenAgent_UnreadablePendingWorkIsNotAFreeze(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.pendingErr["build"] = errors.New("task list unreadable")
+	if got := f.run(t, 660); len(got) != 0 {
+		t.Fatalf("recovered %v on unreadable pending work", got)
+	}
+	f.pendingErr["build"] = nil
+	if got := f.run(t, 330); len(got) != 1 {
+		t.Errorf("control: recovered %v, want build", got)
+	}
+}
+
+// A kill KillAgent refused — the agent resumed a live turn between detection
+// and recovery — is logged as refused, not as a failed restart. Control: any
+// other error is a failed restart.
+func TestFrozenAgent_RefusedKillIsNotAFailure(t *testing.T) {
+	for name, c := range map[string]struct {
+		err       error
+		row, none string
+	}{
+		"refused": {fmt.Errorf("%w: build's pane shows a live turn", bus.ErrKillRefused), "frozen-agent-recovery-refused", "frozen-agent-restart-failed"},
+		"failed":  {errors.New("SIGKILL pid 7: operation not permitted"), "frozen-agent-restart-failed", "frozen-agent-recovery-refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFrozenFixture(t)
+			f.d.recoverFrozen = func(_, role, _ string, _ func()) error {
+				f.recovered <- role
+				return c.err
+			}
+			f.freeze("build", "req-1")
+			f.run(t, 330)
+			var got []bus.LifecycleEntry
+			for deadline := time.Now().Add(2 * time.Second); len(got) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				got = f.rows(c.row)
+			}
+			if len(got) != 1 || len(f.rows(c.none)) != 0 {
+				t.Errorf("%s rows %+v, %s rows %+v", c.row, got, c.none, f.rows(c.none))
+			}
+		})
 	}
 }
 

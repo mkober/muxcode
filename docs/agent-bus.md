@@ -711,8 +711,28 @@ into the pane.
 | Step | What happens |
 |------|--------------|
 | Find the process | A descendant of the role's pane whose command is the provider's CLI. The pane's own process is never the target — killing it would close the pane |
-| Kill | SIGTERM; after 5 s, SIGKILL, and only if the same process still descends from the pane |
-| Relaunch, resume-first | From the pane's exit banner; else from the `--resume <id>` the killed process was launched with (`agent-resume`, `source=argv`); else fresh, the row saying why |
+| Kill | The process table is read again before SIGTERM: a pid that exited or was replaced since it was found gets no signal and nothing is relaunched (`agent-kill-failed`). Then SIGTERM; after 5 s, SIGKILL, and only if the same process still descends from the pane |
+| Relaunch, resume-first | From the pane's exit banner; else from the killed process's own launch record (`agent-resume`, `source=launch-record`); else fresh, the row saying why |
+
+An unreadable process table is never taken as proof the process exited. Before SIGTERM nothing
+is sent; after it the kill stops short of SIGKILL with an error, and no relaunch follows.
+
+**The launch record.** The process's argv is not read for a resume id: `ps` splits argv on
+whitespace, so system-prompt text quoting `claude --resume <uuid>` cannot be told from a real
+`--resume`. Instead the launcher (`muxcode agent launch`) writes
+`<bus dir>/launch/<role>.json` — `{pid, resume_id}` — just before it execs the CLI, and the
+exec keeps the pid. A spawn worker writes none.
+
+| The record | The relaunch |
+|------------|--------------|
+| Names the very process that was killed | Resumes the record's session |
+| Missing, unreadable, or left by an earlier pid | Proves nothing — fresh |
+
+If the record cannot be written at launch, `launch-record-unwritten` is logged and the launch
+goes on.
+
+`MUXCODE_AUTO_RESUME_DISABLE=1` does not affect this command — a manual kill still resumes, like
+the manual `muxcode resume`. It makes the daemon's frozen-agent recovery relaunch fresh.
 
 **Refused, before any signal is sent:**
 
@@ -1873,6 +1893,8 @@ MUX-241's rows — the frozen-agent watchdog, `muxcode kill` and the guard's war
 | daemon | frozen-agent-detected | warn | The freeze signal held for the threshold and the role is under the hour's cap: `<role>: attempt <n>/2 this hour; pane static <duration> while active; unread [ids]; unanswered [ids]; last line "<scrubbed>"` |
 | daemon | frozen-agent-restarted | info | The kill and relaunch finished |
 | daemon | frozen-agent-restart-failed | error | The kill or the relaunch failed, with the error |
+| daemon | frozen-agent-recovery-refused | info | The kill was refused, not failed — typically the agent resumed a live turn between detection and recovery, and the daemon does not force: `<role>: not killed — <why>` |
+| daemon | frozen-agent-drain-unreadable | warn | A drain check could not read the role's inbox or task list, so it decided nothing; retried every sweep. Logged on the first failure |
 | daemon | frozen-agent-giveup | error | A further freeze after 2 recoveries in the hour: not restarted, edit alerted (`agent-frozen`). Once per capped spell |
 | daemon | frozen-agent-drained | info | The relaunched agent consumed the requests it froze on |
 | daemon | frozen-agent-rewake | warn | They were still queued at the drain deadline; the agent was re-woken once |
@@ -1885,7 +1907,8 @@ MUX-241's rows — the frozen-agent watchdog, `muxcode kill` and the guard's war
 | daemon | frozen-agent-state-restored | info | The state file reads again, ending that spell |
 | manual / daemon | agent-kill | warn | A kill is about to signal: role, pid, command, and the watchdog's evidence when it is the caller |
 | manual / daemon | agent-killed | info | The process exited, naming the signal that ended it (`SIGTERM` or `SIGKILL`) |
-| manual / daemon | agent-kill-failed | error | A signal could not be sent, or the process outlived SIGKILL |
+| manual / daemon | agent-kill-failed | error | A signal could not be sent, the process outlived SIGKILL, the pid had exited or been replaced before SIGTERM, or the process table could not be re-read |
+| launch | launch-record-unwritten | warn | The launcher could not write `launch/<role>.json`; the launch continues, and a later kill of that agent with no exit banner relaunches fresh |
 | hook | guard-warned | info | The hook guard warned about a blocking foreground command and let it run: `<role>: <tool> — blocking foreground command: <statement>` |
 
 They are described in [Architecture → Frozen-agent watchdog](architecture.md#frozen-agent-watchdog);

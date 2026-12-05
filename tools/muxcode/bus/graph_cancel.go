@@ -163,7 +163,7 @@ func cancelGraphRun(session, runID, actor string, sealedGrant bool) error {
 			}
 		}
 		if isSend && st.TaskID != "" {
-			if err := expireTask(session, st.TaskID); err != nil {
+			if err := cancelTask(session, st.TaskID); err != nil {
 				cleanup = append(cleanup, fmt.Errorf("expire node %s task %s: %w", id, st.TaskID, err))
 			}
 		}
@@ -285,7 +285,7 @@ func stopSendNode(session, runID, nodeID, role, taskID string) error {
 			continue
 		}
 		markDeliveryExpired(session, taskID)
-		if err := expireTask(session, taskID); err != nil {
+		if err := cancelTask(session, taskID); err != nil {
 			return fmt.Errorf("expire node %s task %s: %w", nodeID, taskID, err)
 		}
 		_ = TransitionGraphNode(session, runID, nodeID, GraphNodeSkipped, func(s *GraphNodeStatus) {
@@ -305,7 +305,7 @@ func stopSendNode(session, runID, nodeID, role, taskID string) error {
 	if !withdrawn && !graphAgentIdleFn(session, role) {
 		return fmt.Errorf("send node %s: its %s agent is still working on the request (task %s) — cancel again once it answers or goes idle", nodeID, role, taskID)
 	}
-	if err := expireTask(session, taskID); err != nil {
+	if err := cancelTask(session, taskID); err != nil {
 		return fmt.Errorf("expire node %s task %s: %w", nodeID, taskID, err)
 	}
 	_ = TransitionGraphNode(session, runID, nodeID, GraphNodeSkipped, func(s *GraphNodeStatus) {
@@ -377,20 +377,22 @@ func retractSpawnDelegations(session, runID string, roles []string) []error {
 
 	var errs []error
 	expired := 0
-	tasks, unreadable, err := scanTasks(session, TaskInFlight)
+	tasks, unreadable, err := scanTasks(session, "")
 	if err != nil {
-		errs = append(errs, fmt.Errorf("list in-flight tasks: %w", err))
+		errs = append(errs, fmt.Errorf("list tasks: %w", err))
 	}
 	errs = append(errs, unreadable...)
 	for _, t := range tasks {
-		if !from[t.From] {
+		if !from[t.From] || (t.Status != TaskInFlight && t.Status != TaskTimedOut) {
 			continue
 		}
-		if err := expireTask(session, t.ID); err != nil {
+		if err := cancelTask(session, t.ID); err != nil {
 			errs = append(errs, fmt.Errorf("expire task %s: %w", t.ID, err))
 			continue
 		}
-		expired++
+		if t.Status == TaskInFlight {
+			expired++
+		}
 	}
 
 	var retracted []string

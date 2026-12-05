@@ -1162,6 +1162,13 @@ func RunAgentLaunchResume(role, sessionID string, reason LaunchReason) error {
 	// Build argv for exec (argv[0] must be the binary name)
 	argv := append([]string{binary}, launchArgs...)
 
+	if !IsSpawnRole(os.Getenv("AGENT_ROLE")) {
+		if err := WriteLaunchRecord(session, role, LaunchRecord{PID: os.Getpid(), ResumeID: cfg.ResumeSessionID}); err != nil {
+			LogLifecycle(session, "warn", "launch", "launch-record-unwritten",
+				fmt.Sprintf("%s: a kill without an exit banner will relaunch fresh: %v", role, err))
+		}
+	}
+
 	// Replace this process with the agent CLI
 	if err := execSyscall(binPath, argv, os.Environ()); err != nil {
 		return fmt.Errorf("exec %s: %w", binary, err)

@@ -52,7 +52,7 @@ func Kill(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: no tmux session %q — run inside a muxcode session or set BUS_SESSION\n", session)
 		os.Exit(1)
 	}
-	p, err := bus.KillAgent(session, role, bus.KillOptions{Source: "manual", Actor: bus.BusActor(), Force: force})
+	p, err := bus.KillAgent(session, role, bus.KillOptions{Source: bus.KillSourceManual, Actor: bus.BusActor(), Force: force})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

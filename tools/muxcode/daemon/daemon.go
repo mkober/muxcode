@@ -189,7 +189,7 @@ type Daemon struct {
 	stopAgent         func(session, role string) error
 	recordAgentExit   func(session, role string, at int64) error
 	recentAgentExits  func(session string, now, window int64) ([]bus.ExitSighting, error)
-	pendingWork       func(session string) func(role string) (unread, unanswered []string) // one snapshot per watchdog sweep
+	pendingWork       func(session string) func(role string) (unread, unanswered []string, err error) // one snapshot per watchdog sweep
 	recoverFrozen     func(session, role, evidence string, heartbeat func()) error
 
 	daemonRestarted map[string]bool // role → relaunched by checkAgentHealth, not yet verified
@@ -320,11 +320,11 @@ func New(session string, pollSecs, debounceSecs int) *Daemon {
 		paneResumeID:      bus.PaneResumeID,
 		recordAgentExit:   bus.RecordAgentExit,
 		recentAgentExits:  defaultRecentAgentExits,
-		pendingWork: func(session string) func(string) ([]string, []string) {
+		pendingWork: func(session string) func(string) ([]string, []string, error) {
 			return bus.NewPendingWork(session).For
 		},
 		recoverFrozen: func(session, role, evidence string, heartbeat func()) error {
-			_, err := bus.KillAgent(session, role, bus.KillOptions{Source: "daemon", Force: true, Evidence: evidence, Heartbeat: heartbeat})
+			_, err := bus.KillAgent(session, role, bus.KillOptions{Source: bus.KillSourceDaemon, Evidence: evidence, Heartbeat: heartbeat})
 			return err
 		},
 		stopAgent: func(session, role string) error {

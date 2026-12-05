@@ -14,9 +14,9 @@ import (
 // sent, so a caller can tell "nothing was killed" from a failed kill.
 var ErrKillRefused = errors.New("kill refused")
 
-// ResumeSourceArgv is the resume id read from the killed process's own
-// `--resume <id>` — the fallback when its pane shows no exit banner.
-const ResumeSourceArgv = "argv"
+// ResumeSourceLaunchRecord is the resume id the killed process's own launch
+// recorded (LaunchResumeID) — the fallback when its pane shows no exit banner.
+const ResumeSourceLaunchRecord = "launch-record"
 
 // AgentProcess is a role's agent process as the process tree proves it: a
 // descendant of the role's pane whose argv[0] is the provider's CLI, never
@@ -25,7 +25,7 @@ type AgentProcess struct {
 	PID      int
 	PanePID  int
 	Command  string
-	ResumeID string // the session its argv resumes, "" for a fresh launch
+	ResumeID string // the session its launch record says it resumes; "" when fresh or unproven
 }
 
 // The kill road's reads, signals and waits; tests replace them.
@@ -75,7 +75,8 @@ func agentTurnProgressing(session, role string) bool {
 
 // FindAgentProcess proves which process is role's agent (AgentProcess) by
 // reading the pane's pid and the process table; an error means no process
-// could be proved, and nothing may be signalled.
+// could be proved, and nothing may be signalled. Its ResumeID comes only from
+// a launch record naming that very pid (LaunchResumeID).
 func FindAgentProcess(session, role string) (AgentProcess, error) {
 	pane, err := killPanePID(ReloadTarget(session, role))
 	if err != nil {
@@ -85,7 +86,12 @@ func FindAgentProcess(session, role string) (AgentProcess, error) {
 	if err != nil {
 		return AgentProcess{}, fmt.Errorf("process table: %w", err)
 	}
-	return agentProcessUnder(ps, pane, filepath.Base(ResolveProviderCLI(role)))
+	p, err := agentProcessUnder(ps, pane, filepath.Base(ResolveProviderCLI(role)))
+	if err != nil {
+		return p, err
+	}
+	p.ResumeID, _ = LaunchResumeID(session, role, p.PID)
+	return p, nil
 }
 
 // agentProcessUnder finds the shallowest process named cli below panePID in
@@ -103,7 +109,7 @@ func agentProcessUnder(psOutput string, panePID int, cli string) (AgentProcess, 
 	for queue := []int{panePID}; len(queue) > 0; queue = queue[1:] {
 		for _, c := range children[queue[0]] {
 			if isCLIProcess(c, cli) {
-				return AgentProcess{PID: c.pid, PanePID: panePID, Command: c.command, ResumeID: argvResumeID(c.argv)}, nil
+				return AgentProcess{PID: c.pid, PanePID: panePID, Command: c.command}, nil
 			}
 			queue = append(queue, c.pid)
 		}
@@ -115,26 +121,35 @@ func isCLIProcess(p censusProc, cli string) bool {
 	return cli != "" && len(p.argv) > 0 && filepath.Base(p.argv[0]) == cli
 }
 
-// argvResumeID is the session id a `--resume <id>` (or -r) in argv names, ""
-// when there is none or it is not a session id.
-func argvResumeID(argv []string) string {
-	for i, a := range argv {
-		if (a == "--resume" || a == "-r") && i+1 < len(argv) && ValidResumeSessionID(argv[i+1]) {
-			return argv[i+1]
-		}
-	}
-	return ""
-}
+// errAgentGone is terminateAgent's answer when p was no longer the agent
+// before any signal: nothing was killed, so nothing may be relaunched.
+var errAgentGone = errors.New("no longer the agent process")
 
 // terminateAgent sends SIGTERM and waits killTermWait for p to exit, then
-// SIGKILL — only while the process table still shows p itself (same pid,
-// parent and command), so a pid the kernel reused is never signalled — and
-// waits killKillWait. It returns the last signal sent.
+// SIGKILL and waits killKillWait. Every signal is sent only while the process
+// table still shows p itself (same pid, parent and command), so a pid the
+// kernel reused is never signalled. A table that cannot be read is an error —
+// never taken as proof p exited — and stops the kill before the next signal.
+// It returns the last signal sent.
 func terminateAgent(p AgentProcess) (string, error) {
+	same, err := sameProcess(p)
+	if err != nil {
+		return "", fmt.Errorf("re-reading the process table before SIGTERM: %w", err)
+	}
+	if !same {
+		return "", fmt.Errorf("pid %d: %w — it exited or was replaced since it was found", p.PID, errAgentGone)
+	}
 	if err := killSignal(p.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return "", fmt.Errorf("SIGTERM pid %d: %w", p.PID, err)
 	}
-	if waitGone(p.PID, killTermWait) || !sameProcess(p) {
+	if waitGone(p.PID, killTermWait) {
+		return "SIGTERM", nil
+	}
+	same, err = sameProcess(p)
+	if err != nil {
+		return "SIGTERM", fmt.Errorf("pid %d outlived SIGTERM and the process table cannot be re-read: %w", p.PID, err)
+	}
+	if !same {
 		return "SIGTERM", nil
 	}
 	if err := killSignal(p.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -158,18 +173,18 @@ func waitGone(pid int, wait time.Duration) bool {
 }
 
 // sameProcess reports whether the process table still shows p with its
-// parent and command; an unreadable table answers no.
-func sameProcess(p AgentProcess) bool {
+// parent and command; an unreadable table is an error, not an answer.
+func sameProcess(p AgentProcess) (bool, error) {
 	ps, err := killPS()
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, c := range parseCensus(ps) {
 		if c.pid == p.PID {
-			return c.command == p.Command && descendsFrom(ps, c.ppid, p.PanePID)
+			return c.command == p.Command && descendsFrom(ps, c.ppid, p.PanePID), nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func descendsFrom(psOutput string, pid, ancestor int) bool {
@@ -186,9 +201,17 @@ func descendsFrom(psOutput string, pid, ancestor int) bool {
 	return pid == ancestor
 }
 
+// KillAgent's sources. MUXCODE_AUTO_RESUME_DISABLE governs the daemon's
+// restarts only, so it sends a KillSourceDaemon kill fresh while a manual
+// `muxcode kill` still resumes, as the manual `muxcode resume` does.
+const (
+	KillSourceManual = "manual"
+	KillSourceDaemon = "daemon"
+)
+
 // KillOptions is how one kill-and-relaunch is attributed and gated.
 type KillOptions struct {
-	Source    string // lifecycle source: "manual" or "daemon"
+	Source    string // lifecycle source: KillSourceManual or KillSourceDaemon
 	Actor     string // appended to each row's detail when set
 	Force     bool   // kill even a pane AgentIsWorking reads as a live turn
 	Evidence  string // why, on the agent-kill row (the watchdog's signal)
@@ -258,7 +281,7 @@ func KillAgent(session, role string, opts KillOptions) (AgentProcess, error) {
 	LogLifecycle(session, "info", opts.Source, "agent-killed", fmt.Sprintf("%s: pid %d exited on %s%s", role, p.PID, sig, by))
 
 	mode := relaunchResume
-	if AutoResumeDisabled() {
+	if AutoResumeDisabled() && opts.Source == KillSourceDaemon {
 		mode = relaunchFresh
 	} else if ResumeOnlyRole(role) {
 		mode = relaunchResumeOnly
