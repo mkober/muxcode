@@ -62,7 +62,9 @@
 // scripts/test-idle-rescue-background-shell.sh): the listener runs that way,
 // and whenever the file named by CLAUDE_STUB_WORK_FILE holds a command not yet
 // started, that command runs as a background shell beside it. Teardown kills
-// the shells still running (workShells) and starts no more.
+// the shells still running and everything they started (shellGroup), and
+// starts no more; in this mode a SIGHUP (the pane closing) tears down too,
+// since the shells sit outside the pane's foreground group.
 package main
 
 import (
@@ -132,6 +134,7 @@ func main() {
 		}
 		mu.Unlock()
 		work.stop()
+		shells.kill()
 		fmt.Print(strings.Repeat("\n", 60)) // past any pane height: the prompt must land on the bottom row
 		fmt.Println("Resume this session with: claude --resume " + bannerSessionID())
 	}
@@ -139,9 +142,15 @@ func main() {
 	var wedged atomic.Bool
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	if snapshotShells() {
+		signal.Notify(sig, syscall.SIGHUP)
+	}
 	go func() {
 		for s := range sig {
 			switch {
+			case s == syscall.SIGHUP:
+				teardown()
+				os.Exit(0)
 			case wedged.Load() && s == syscall.SIGINT:
 				n := exitDelaySecs()
 				if n < 0 {
@@ -263,12 +272,60 @@ func snapshotShell(command string) *exec.Cmd {
 	return exec.Command("bash", "-c", "source "+home+"/.claude/shell-snapshots/snapshot-bash-stub.sh 2>/dev/null || true && eval "+quoted+" < /dev/null")
 }
 
+// shellGroup is the process group every snapshot shell joins, so teardown
+// reaches what a shell started — the listener's muxcode, a work command — not
+// only the shell. Its leader is a holder process the stub reaps only after the
+// group kill: an unreaped leader keeps its pgid from being reused, so the kill
+// can never land on a stranger's group. Starts happen under mu, so none can
+// join a group already killed.
+type shellGroup struct {
+	mu     sync.Mutex
+	holder *exec.Cmd
+	killed bool
+}
+
+var shells shellGroup
+
+// start starts cmd in the group, starting the holder on first use; it fails
+// once the group is killed.
+func (g *shellGroup) start(cmd *exec.Cmd) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.killed {
+		return fmt.Errorf("stub torn down")
+	}
+	if g.holder == nil {
+		h := exec.Command("sleep", "2147483647")
+		h.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := h.Start(); err != nil {
+			return fmt.Errorf("process group holder: %w", err)
+		}
+		g.holder = h
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: g.holder.Process.Pid}
+	return cmd.Start()
+}
+
+// kill signals the whole group, then reaps the holder; later calls do nothing.
+func (g *shellGroup) kill() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.killed {
+		return
+	}
+	g.killed = true
+	if g.holder != nil {
+		_ = syscall.Kill(-g.holder.Process.Pid, syscall.SIGKILL)
+		_ = g.holder.Wait()
+	}
+}
+
 // workShells owns the stub's work shells for their whole life: a shell is
 // started and registered under mu, unregistered under mu once reaped, and
 // stop kills only the registered ones and refuses every later start. Kills go
 // through os.Process.Kill, which Go serializes with the reap, so no signal can
-// reach a pid the stub has already released — never a raw group kill, which
-// has no such guard.
+// reach a pid the stub has already released; what a shell started is
+// shellGroup's to kill.
 type workShells struct {
 	mu      sync.Mutex
 	live    map[*exec.Cmd]bool
@@ -306,7 +363,7 @@ func (w *workShells) start(command string) (*exec.Cmd, error) {
 		return nil, fmt.Errorf("stub torn down")
 	}
 	cmd := snapshotShell(command)
-	if err := cmd.Start(); err != nil {
+	if err := shells.start(cmd); err != nil {
 		return nil, err
 	}
 	if w.live == nil {
@@ -362,10 +419,12 @@ func superviseListener(mu *sync.Mutex, listener **exec.Cmd, stopped *bool) {
 			return
 		}
 		cmd := exec.Command("muxcode", "inbox", "--poll", "--loop")
+		start := cmd.Start
 		if snapshotShells() {
 			cmd = snapshotShell("muxcode inbox --poll --loop")
+			start = func() error { return shells.start(cmd) }
 		}
-		if err := cmd.Start(); err != nil {
+		if err := start(); err != nil {
 			mu.Unlock()
 			fmt.Printf("claude-stub: listener failed: %v\n", err)
 			return

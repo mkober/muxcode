@@ -59,8 +59,14 @@ func TestLiveBackgroundWork(t *testing.T) {
 	}
 	alive := ProcEntry{ID: "p1", PID: os.Getpid(), Command: "sleep 600", Owner: "build", Status: "running", StartedAt: time.Now().Unix()}
 	procs(alive)
-	if got := LiveBackgroundWork(session, "build"); !strings.Contains(got, "proc p1") {
+	if got := LiveBackgroundWork(session, "build"); !strings.Contains(got, "proc p1") || !strings.Contains(got, "sleep 600") {
 		t.Errorf("a running proc with a live pid: got %q", got)
+	}
+	secretProc := alive
+	secretProc.Command = "curl -H 'Authorization: Bearer sk-live-4f9a8b7c6d5e' https://x"
+	procs(secretProc)
+	if got := LiveBackgroundWork(session, "build"); !strings.Contains(got, "proc p1") || strings.Contains(got, "sk-live-4f9a8b7c6d5e") {
+		t.Errorf("a proc's credentials must be scrubbed: got %q", got)
 	}
 	exited := alive
 	exited.Status = "exited"
@@ -156,6 +162,12 @@ func TestClaudeBackgroundShell(t *testing.T) {
 	stubShellProbe(t, true, 0, errors.New("no such pane"), work, nil)
 	if _, err := ClaudeBackgroundShell("s", "commit"); err == nil || !strings.Contains(err.Error(), "pane pid") {
 		t.Errorf("pane lookup failure: want an unreadable error, got %v", err)
+	}
+	secret := shellTree(snapshotShell(500, 200, `'curl -H "Authorization: Bearer sk-live-4f9a8b7c6d5e" https://x/?token=abcd1234efgh'`))
+	stubShellProbe(t, true, 100, nil, secret, nil)
+	got, err := ClaudeBackgroundShell("s", "commit")
+	if err != nil || !strings.HasPrefix(got, "shell pid 500: curl") || strings.Contains(got, "sk-live-4f9a8b7c6d5e") || strings.Contains(got, "abcd1234efgh") {
+		t.Errorf("credentials in a work shell must be scrubbed, the shell still named: %q, %v", got, err)
 	}
 	calls := stubShellProbe(t, false, 100, nil, work, nil)
 	if got, err := ClaudeBackgroundShell("s", "build"); got != "" || err != nil || *calls != 0 {

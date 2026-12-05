@@ -353,6 +353,12 @@ shell, an unrelated shell running the same command survives, no work shell start
 which raised the floor from 36 to 41. The stub's teardown now kills its work shells through
 `os.Process.Kill`, never a raw group kill.
 
+**After close-out, on PR #301's review:** the stub's snapshot shells now join one process group
+led by a holder process (`shellGroup`), so teardown also kills what the shells started, and the
+holder is reaped only after the group kill. Section G gained checks that a work shell's child and
+the listener's `muxcode` die with their shells, raising the floor from 41 to 45. No run at the new
+floor is recorded here.
+
 **A defect the script's first run found, fixed in place:** the probe looked for `claude` only
 below the pane process, so a pane that exec's `claude` — the pane process is `claude` itself —
 read as unreadable. `backgroundShellUnder` now accepts the pane's own process, with a unit case

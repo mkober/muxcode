@@ -17,7 +17,9 @@ import (
 // while its own work runs is waiting on that work, not ignoring the request
 // (MUX-240). Graph workers (RunID set) are not counted: their tasks are the
 // executor's (GraphOwnsTask). Unreadable registries, and a process table that
-// cannot be read, read as no work, as before.
+// cannot be read, read as no work, as before. The answer reaches lifecycle
+// logs and diagnose output, so a command in it is scrubbed (ScrubForRole): a
+// `curl -H 'Authorization: Bearer …'` must not leak through the report.
 func LiveBackgroundWork(session, role string) string {
 	work, _ := LiveBackgroundWorkDetail(session, role)
 	return work
@@ -31,7 +33,8 @@ func LiveBackgroundWorkDetail(session, role string) (work string, unreadable err
 	if procs, err := ReadProcEntries(session); err == nil {
 		for _, p := range procs {
 			if p.Status == "running" && WindowForRole(p.Owner) == window && CheckProcAlive(p.PID) {
-				return fmt.Sprintf("proc %s (pid %d: %s)", p.ID, p.PID, p.Command), nil
+				cmd, _ := ScrubForRole(role, p.Command)
+				return fmt.Sprintf("proc %s (pid %d: %s)", p.ID, p.PID, cmd), nil
 			}
 		}
 	}
@@ -54,7 +57,8 @@ func LiveBackgroundWorkDetail(session, role string) (work string, unreadable err
 // that shape. A foreground call has it too, so the answer means background
 // work only when the agent is idle at its prompt — the rescue's case. An error
 // says the tree could not be read: no pane pid, no process table, or no claude
-// process under the pane.
+// process under the pane. The command is scrubbed (ScrubForRole) after the
+// listener is classified, so redaction cannot hide or fake the listener.
 func ClaudeBackgroundShell(session, role string) (string, error) {
 	if !shellProbeIsClaude(role) {
 		return "", nil
@@ -67,7 +71,9 @@ func ClaudeBackgroundShell(session, role string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("process table: %w", err)
 	}
-	return backgroundShellUnder(ps, pane)
+	shell, err := backgroundShellUnder(ps, pane)
+	scrubbed, _ := ScrubForRole(role, shell)
+	return scrubbed, err
 }
 
 // The probe's three reads; tests replace them.

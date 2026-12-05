@@ -24,7 +24,8 @@
 # shell exits and MAIN build is re-queued a full grace period later, then
 # noticed and timed out; (E) a shell outliving a short task's expiry ends in a
 # task-timeout row naming it, with no notice from the rescue; (G) the stub's
-# own lifecycle: a wedged teardown kills its live work shell, leaves an
+# own lifecycle: a wedged teardown kills its live work shell and what its
+# shells started (a work command's child, the listener's muxcode), leaves an
 # unrelated shell running the same command alone, and starts no shell after.
 # ~5 min.
 # Requires go, tmux, jq.
@@ -185,12 +186,24 @@ check "E: no second no-answer notice — the rescue declined, the expiry ended i
 echo "-- G: the stub's teardown kills only its own live shells and starts no more"
 EPID=$(stub_child "$MAIN" build "shell-on-expiry")
 check "G: the expiry shell is a live child of build's stub (pid ${EPID:-none})" [ -n "$EPID" ]
+GSECS=$((90000 + $$ % 9000))
+echo "sleep $GSECS; true" >"$WORK/$MAIN-build.work"
+grandchild() { local w; w=$(stub_child "$MAIN" build "sleep $GSECS; true") && pgrep -P "$w" -f "^sleep $GSECS\$"; }
+wait_for 10 eval 'grandchild >/dev/null'
+GPID=$(grandchild)
+check "G: a work shell's own child runs under it (pid ${GPID:-none})" [ -n "$GPID" ]
+listener_child() { local w; w=$(stub_child "$MAIN" build "eval 'muxcode inbox --poll --loop'") && pgrep -P "$w" -f "^muxcode inbox --poll --loop\$"; }
+wait_for 10 eval 'listener_child >/dev/null'
+LCHILD=$(listener_child)
+check "G: the listener's muxcode runs under its shell (pid ${LCHILD:-none})" [ -n "$LCHILD" ]
 bash -c "while [ -e '$SHELL_E' ]; do sleep 1; done" & DECOY=$! # same command, not the stub's
 STUB=$(tmux display-message -p -t "$MAIN:build.1" '#{pane_pid}')
 echo 1 >"$WORK/$MAIN-build.wedge"
 kill -TERM "$STUB"
 check "G: the wedged stub tears down and stays alive" wait_for 10 eval 'kill -0 "$STUB" 2>/dev/null && ! child_of_stub "$MAIN" build "muxcode inbox --poll --loop"'
 check "G: its live work shell is killed" wait_for 10 eval '! kill -0 "$EPID" 2>/dev/null'
+check "G: the work shell's child is killed with it" wait_for 10 eval '! kill -0 "$GPID" 2>/dev/null'
+check "G: the listener's muxcode is killed with its shell" wait_for 10 eval '! kill -0 "$LCHILD" 2>/dev/null'
 check "G: the unrelated shell running the same command survives" kill -0 "$DECOY"
 touch "$WORK/shell-on-late"
 echo "while [ -e '$WORK/shell-on-late' ]; do sleep 1; done" >"$WORK/$MAIN-build.work"
@@ -199,6 +212,6 @@ check "G: no work shell starts after teardown" eval '! pgrep -f "shell-on-late" 
 kill -9 "$DECOY" 2>/dev/null; wait "$DECOY" 2>/dev/null
 
 echo "=== $PASS passed, $FAIL failed ==="
-[ "$PASS" -ge 41 ] || { echo "FAIL: coverage floor not met ($PASS < 41)"; exit 1; }
+[ "$PASS" -ge 45 ] || { echo "FAIL: coverage floor not met ($PASS < 45)"; exit 1; }
 [ "$FAIL" -eq 0 ] || exit 1
 echo "PASS"

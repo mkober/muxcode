@@ -906,6 +906,34 @@ func TestDefectLoopWorkersFixFoundDefectsInPlace(t *testing.T) {
 	}
 }
 
+// TestCIWatchAsksForTheExitLine pins the 2026-12-04 hold: watch answered PR
+// #301's ci-watch "CI-GREEN — …" with no EXIT= line, the node resolved unknown
+// and the loop parked for a manual approval though CI was green. Every
+// ci-watch must ask for the line, and a reply that follows it must decide.
+func TestCIWatchAsksForTheExitLine(t *testing.T) {
+	watches := 0
+	for _, name := range []string{"55-defect-backlog-loop", "80-pr-review-fix", "90-ci-fix", "110-pr-merge"} {
+		for _, n := range mustTemplate(t, name).Nodes {
+			if n.ID != "ci-watch" {
+				continue
+			}
+			watches++
+			if !strings.Contains(n.Message, "End the reply with the verdict line EXIT=<n>") {
+				t.Errorf("%s ci-watch does not ask watch for an EXIT= line", name)
+			}
+		}
+	}
+	if watches == 0 {
+		t.Fatal("no ci-watch node found — the check above never ran")
+	}
+	if outcome, ok := parseExitSentinel("CI-GREEN — PR #301 head 35485d7: test pass\nEXIT=0"); !ok || outcome != OutcomeSuccess {
+		t.Errorf("a reply following the instruction resolves %q (found=%v), want success", outcome, ok)
+	}
+	if _, ok := parseExitSentinel("CI-GREEN — PR #301 head 35485d7: test pass"); ok {
+		t.Error("negative control: the 2026-12-04 reply carried no EXIT= line, yet a sentinel was found")
+	}
+}
+
 // TestReviewFixOutlivesTheSendCap replays the 2026-09-09 timeline (MUX-162): a
 // review fix answered 700s after dispatch. The old send-on-the-default-cap
 // shape expires first and fails its run; 80-pr-review-fix's spawn has no clock,
