@@ -792,17 +792,83 @@ func HasMessages(session, role string) bool {
 //     finished work — on 2026-08-17 each such wake re-fired build's chain
 //     (MUX-009).
 func HasActionableMessages(session, role string) bool {
+	return len(actionableRequestIDs(session, role)) > 0
+}
+
+// actionableRequestIDs lists the requests HasActionableMessages counts, in
+// inbox order.
+func actionableRequestIDs(session, role string) []string {
 	msgs, err := Peek(session, role)
-	if err != nil || len(msgs) == 0 {
-		return false
+	if err != nil {
+		return nil
 	}
+	var ids []string
 	for _, m := range msgs {
 		if m.Type != "request" || isLoopingSelfSend(m) || WindowForRole(m.To) != role || IsResponded(session, m.ID) {
 			continue
 		}
-		return true
+		ids = append(ids, m.ID)
 	}
-	return false
+	return ids
+}
+
+// PendingRequests is the work role owes: unread, the actionable requests
+// still in its inbox (HasActionableMessages), and unanswered, the in-flight
+// tasks addressed to it that it consumed — a receipt proves it — and never
+// answered, which no inbox read shows (diagnose's consumed-unanswered).
+// The frozen-agent watchdog needs one or the other before it calls a static
+// pane frozen (MUX-241).
+func PendingRequests(session, role string) (unread, unanswered []string) {
+	return NewPendingWork(session).For(role)
+}
+
+// PendingWork answers PendingRequests for many roles from one snapshot: the
+// in-flight tasks are listed once, on first use, and indexed by destination
+// window, and each role's answer is computed once. A watchdog sweep asking for
+// every role, then again for its drain checks, reads the task files once
+// instead of once per question. Not safe for concurrent use.
+type PendingWork struct {
+	session string
+	byRole  map[string][]Task
+	loaded  bool
+	answers map[string][2][]string
+}
+
+// NewPendingWork starts an empty snapshot for session.
+func NewPendingWork(session string) *PendingWork {
+	return &PendingWork{session: session, answers: map[string][2][]string{}}
+}
+
+// For is PendingRequests for role, from the snapshot.
+func (p *PendingWork) For(role string) (unread, unanswered []string) {
+	if a, ok := p.answers[role]; ok {
+		return a[0], a[1]
+	}
+	if !p.loaded {
+		p.loaded = true
+		p.byRole = map[string][]Task{}
+		if tasks, err := ListTasks(p.session, TaskInFlight); err == nil {
+			for _, t := range tasks {
+				w := WindowForRole(t.To)
+				p.byRole[w] = append(p.byRole[w], t)
+			}
+		}
+	}
+	unread = actionableRequestIDs(p.session, role)
+	queued := map[string]bool{}
+	for _, id := range unread {
+		queued[id] = true
+	}
+	for _, t := range p.byRole[role] {
+		if queued[t.ID] || IsResponded(p.session, t.ID) {
+			continue
+		}
+		if _, received := ReadReceipt(p.session, t.ID); received {
+			unanswered = append(unanswered, t.ID)
+		}
+	}
+	p.answers[role] = [2][]string{unread, unanswered}
+	return unread, unanswered
 }
 
 // HasOwedReply reports whether role's inbox holds a response to a request

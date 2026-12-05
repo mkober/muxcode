@@ -251,12 +251,14 @@ wake gate refused on — see [MUX-192](requirements/completed/MUX-192-stale-in-f
     always fire — the "post-restart wake gap"). If the pending message isn't picked
     up, wake it manually so it re-reads its inbox.
 
-> There is currently no single `muxcode` command that force-terminates a
-> hung-but-alive agent, and a respawned agent isn't guaranteed to drain its inbox —
-> every stop/restart path is keystroke- or marker-based and the startup wake is
-> unreliable. An automatic watchdog (detect freeze → kill → respawn → verify inbox
-> drained, with no user intervention) is tracked in
-> `docs/requirements/backlog/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md`.
+> Since MUX-241 the steps above have a command and a watchdog, for Claude agents.
+> [`muxcode kill <role>`](#muxcode-kill) finds the agent's process, kills it and relaunches
+> it resume-first, and the daemon's
+> [frozen-agent watchdog](architecture.md#frozen-agent-watchdog) does the same on its own
+> after 5 minutes frozen, then checks that the relaunched agent read the requests it froze
+> on. The by-hand `kill` above remains the road for a Codex or OpenCode agent, which
+> neither covers. Spec:
+> `docs/requirements/completed/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md`.
 
 ### `muxcode inbox`
 
@@ -640,7 +642,7 @@ The session stays supervised meanwhile — its monitor and inbox listeners keep 
 |-------|----------|
 | Busy | Returns to idle on its own |
 | At the prompt but stuck (dropped Enter, stale markers, parked input) | `muxcode deliver <role> [--force]` — never a hand-rolled `send-keys "You have new messages" Enter` |
-| Genuinely frozen TUI | Kill the OS process (`-TERM`, then `-KILL`) and let the daemon restart it |
+| Genuinely frozen TUI | A Claude agent: [`muxcode kill <role>`](#muxcode-kill), which the daemon's frozen-agent watchdog also runs on its own after 5 minutes (MUX-241). Any other provider: kill the OS process (`-TERM`, then `-KILL`) and let the daemon restart it |
 | A Claude agent dead at its shell | `muxcode resume <role>` relaunches it into its conversation with the full launch flags (`--force` exits a live one first); not `muxcode session resume`, which prints memory summaries |
 
 ### `muxcode diagnose`
@@ -683,6 +685,47 @@ exhaustion episodes, whichever role is diagnosed — the server is shared.
 
 See [Architecture → tmux exhaustion](architecture.md#tmux-exhaustion) and
 [Configuration → tmux server open-file limit](configuration.md#tmux-server-open-file-limit).
+
+**A frozen pane** (MUX-241).
+
+- **The shell indicator is reconciled.** A Claude pane's "N shells still running" line is
+  checked against the agent's process tree, and the result is added to the evidence
+  (`shell_reconcile` in `--json`, omitted when the pane shows no such line). It reads as stale
+  when no live shell sits under the `claude` process — the dead end in MUX-241's incident,
+  where the indicator pointed at a child that no longer existed.
+- **The remedy names the kill road.** For `active-with-stale-messages` on a Claude agent the
+  last remedy is `muxcode kill <role>` for a pane that ignores keystrokes, where it used to be
+  a send-keys restart. The finding itself is unchanged: it appears once the oldest message is
+  60 s old.
+
+### `muxcode kill`
+
+```bash
+muxcode kill <role> [--force]
+```
+
+Kills a Claude agent's process and relaunches it into the same pane (MUX-241). It is the one
+road that reaches a TUI ignoring every keystroke; `deliver`, `reload` and `resume` all type
+into the pane.
+
+| Step | What happens |
+|------|--------------|
+| Find the process | A descendant of the role's pane whose command is the provider's CLI. The pane's own process is never the target — killing it would close the pane |
+| Kill | SIGTERM; after 5 s, SIGKILL, and only if the same process still descends from the pane |
+| Relaunch, resume-first | From the pane's exit banner; else from the `--resume <id>` the killed process was launched with (`agent-resume`, `source=argv`); else fresh, the row saying why |
+
+**Refused, before any signal is sent:**
+
+| Case | Why |
+|------|-----|
+| An unknown or hosted role, or a role with no window | Nothing to kill |
+| A reload or restart of the role in progress | The role's reload marker is held for the whole kill and relaunch |
+| A live turn — a working spinner still moving after 2 s | It would lose work. `--force` kills it anyway. A frozen TUI's last frame is often a spinner too, but it stands still, so it is not refused |
+| A process it cannot prove is the role's agent | It never signals a pid on a guess |
+
+Lifecycle rows, source `manual` with `(by <actor>)`: `agent-kill` (pid and command), then
+`agent-killed` naming the signal that ended it, or `agent-kill-failed`; then the relaunch's own
+rows. The daemon's watchdog writes the same rows with source `daemon` and its evidence.
 
 ### `muxcode delivery-ack`
 
@@ -1822,6 +1865,31 @@ Before this, `--since` kept the default limit: `lifecycle show --since 8h` retur
 
 MUX-254's rows are described in [Architecture → tmux exhaustion](architecture.md#tmux-exhaustion);
 its end-to-end test is `scripts/test-tmux-fd-exhaustion.sh`.
+
+MUX-241's rows — the frozen-agent watchdog, `muxcode kill` and the guard's warning:
+
+| Source | Event | Level | When |
+|--------|-------|-------|------|
+| daemon | frozen-agent-detected | warn | The freeze signal held for the threshold and the role is under the hour's cap: `<role>: attempt <n>/2 this hour; pane static <duration> while active; unread [ids]; unanswered [ids]; last line "<scrubbed>"` |
+| daemon | frozen-agent-restarted | info | The kill and relaunch finished |
+| daemon | frozen-agent-restart-failed | error | The kill or the relaunch failed, with the error |
+| daemon | frozen-agent-giveup | error | A further freeze after 2 recoveries in the hour: not restarted, edit alerted (`agent-frozen`). Once per capped spell |
+| daemon | frozen-agent-drained | info | The relaunched agent consumed the requests it froze on |
+| daemon | frozen-agent-rewake | warn | They were still queued at the drain deadline; the agent was re-woken once |
+| daemon | frozen-agent-undrained | error | Still queued a second deadline later; edit alerted (`agent-undrained`) |
+| daemon | frozen-agent-alert-failed | error | An alert to edit (`agent-frozen` or `agent-undrained`) could not be sent, with the error; it stays queued and is retried every sweep. Logged on the first failure |
+| daemon | frozen-agent-alert-delivered | info | A queued alert was sent after an earlier failure |
+| daemon | frozen-agent-state-unsaved | error | A change other than a kill — an alert queued or delivered, a give-up — could not be written to `frozen-attempts.json`. It still takes effect in memory; a daemon restart would forget it |
+| daemon | frozen-agent-recovery-withheld | error | A freeze was detected and not acted on because the cap could not be kept: the attempt could not be written before its kill, or the state file is unreadable. `<role>: not recovered — <reason>; <evidence>` |
+| daemon | frozen-agent-state-unreadable | error | `frozen-attempts.json` exists but cannot be read or parsed. No agent is recovered automatically until it can be. Once per unreadable spell |
+| daemon | frozen-agent-state-restored | info | The state file reads again, ending that spell |
+| manual / daemon | agent-kill | warn | A kill is about to signal: role, pid, command, and the watchdog's evidence when it is the caller |
+| manual / daemon | agent-killed | info | The process exited, naming the signal that ended it (`SIGTERM` or `SIGKILL`) |
+| manual / daemon | agent-kill-failed | error | A signal could not be sent, or the process outlived SIGKILL |
+| hook | guard-warned | info | The hook guard warned about a blocking foreground command and let it run: `<role>: <tool> — blocking foreground command: <statement>` |
+
+They are described in [Architecture → Frozen-agent watchdog](architecture.md#frozen-agent-watchdog);
+the end-to-end test is `scripts/test-frozen-agent-recovery.sh`.
 
 **Rotation:** 1000 entries per file (configurable via `MUXCODE_LIFECYCLE_LOG_MAX` env var).
 

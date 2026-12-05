@@ -52,7 +52,7 @@ phases rewritten to them. All six are in `backlog/` and eligible for `55-defect-
 | Spec | Now | What was decided |
 |------|-----|------------------|
 | [MUX-215](../completed/MUX-215-non-reproducible-test-sh-failures-and-lost-failing-output.md) | closed 2026-12-05 at 17/17 | PR #196's order-dependent flake (`stubSpawnWindow` / `graphSpawnWakeFn`) is accepted as the identification of the 2026-11-13 failures — accepted, not proven. Criteria 3 and 4 and Phase 2 ticked against it; Phase 3 and criterion 2 remain |
-| MUX-241 | 5/41 | Freeze signal: pane static while the agent reads as active **and** it holds an unread or unanswered message. Recovery automatic and capped: frozen 5 min → resume-first restart, at most 2 per agent per hour, then stop and alert edit; edit never auto-restarted. The hook guard warns, not denies, on a blocking foreground command in a non-watch pane |
+| [MUX-241](../completed/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | closed 2026-12-05 at 41/41 | Freeze signal: pane static while the agent reads as active **and** it holds an unread or unanswered message. Recovery automatic and capped: frozen 5 min → resume-first restart, at most 2 per agent per hour, then stop and alert edit; edit never auto-restarted. The hook guard warns, not denies, on a blocking foreground command in a non-watch pane |
 | MUX-243 | 2/34 | A `muxcode halt <role>` command; stops in-flight tasks, the pending inbox and the running turn, the agent left alive and idle; a graph-owned run parks at a gate naming the halt; the user and edit may halt; a halted Claude role relaunches fresh, not `--resume` |
 | MUX-244 | 3/22 | Option B: a diff check run in review over comment-tagged control tests. A removed tagged test or a changed assertion in one is a must-fix (review `EXIT=1`) unless the same diff adds a tagged replacement |
 | MUX-245 | 7/12 | Prose only — `CLAUDE.md`, `agents/code-reviewer.md`, edit's definition; no mechanical form. The mechanical-form items are ticked as not built |
@@ -140,17 +140,15 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 2 | 6 | [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No watchdog recovers a frozen-but-alive agent | Medium | — |
-| 3 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 4 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 5 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 6 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 2 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 3 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 4 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 5 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 
 ### Reliability & observability
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-241`](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No Watchdog Recovers a Frozen-but-Alive Agent | Medium | — |
 | [`MUX-242`](./MUX-242-session-memory-footprint-has-no-reclamation-path.md) | A Session's Memory Footprint Only Grows — the Largest Consumers Have No Reclamation Path | Medium | — |
 | [`MUX-125`](./MUX-125-usage-and-billing-modal.md) | Usage and Billing Modal | Medium | — |
 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-Agent Turn Budget — Attribute, Then Fix | High | — |
@@ -420,6 +418,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-210`](../completed/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md) | `test-graph-tui.sh` Fails — a Narrow Pane Renders No Flat Fallback, and a Failed Node Lists After a Done One |
 | [`MUX-231`](../completed/MUX-231-rename-session-strands-a-live-session.md) | `tmux rename-session` Strands a Live Session — Its Monitor and Listeners Exit |
 | [`MUX-240`](../completed/MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md) | Idle-Task Rescue Re-Queues and Times Out a Task Whose Role Still Has Live Background Work |
+| [`MUX-241`](../completed/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | No Watchdog Recovers a Frozen-but-Alive Agent |
 | [`MUX-239`](../completed/MUX-239-validate-accepts-a-review-node-with-no-failure-route.md) | `Validate()` Accepts a Graph Whose Review Node Has No Failure Route |
 | [`MUX-238`](../completed/MUX-238-nothing-fails-when-a-test-binds-a-socket.md) | Nothing Fails When a Test Binds a Socket |
 | [`MUX-247`](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) | The Bus Suite Fails Under Codex's Opt-In Workspace-Write Sandbox |

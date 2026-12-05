@@ -281,6 +281,9 @@ func triggerChain(session, from, eventType, outcome, exitCode, command, toolUseI
 // hook-road evidence rule bind roles that have no delegation rules. An allowed
 // Bash call from a hook-road Codex agent of a PII-sensitive role is answered
 // with the scrub wrap instead of silence (bus.CodexScrubWrapAnswer, MUX-203).
+// An allowed call that would hold the pane in the foreground (a `--watch`, a
+// `tail -f`) is warned about, never denied: a `guard-warned` row, and on
+// Claude a warn-only answer (bus.BlockingForegroundWarning, MUX-241).
 func hookGuard() {
 	session := hookSession()
 	if session == "" {
@@ -315,6 +318,14 @@ func hookGuard() {
 		return
 	}
 	bus.RecordRunProvenance(session, role, ev)
+	if command, warning := bus.BlockingForegroundWarning(role, ev); warning != "" {
+		bus.LogLifecycle(session, "info", "hook", "guard-warned",
+			fmt.Sprintf("%s: %s — blocking foreground command: %s", role, ev.ToolName, firstLine(command, 160)))
+		if bus.IsClaudeTUI(provider) {
+			fmt.Println(bus.FormatGuardWarn(warning))
+			return
+		}
+	}
 	if answer, ok := bus.CodexScrubWrapAnswer(session, role, provider, ev); ok {
 		fmt.Println(answer)
 	}

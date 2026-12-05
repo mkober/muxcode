@@ -65,6 +65,16 @@
 // the shells still running and everything they started (shellGroup), and
 // starts no more; in this mode a SIGHUP (the pane closing) tears down too,
 // since the shells sit outside the pane's foreground group.
+//
+// Writing "1" or "2" to the file named by CLAUDE_STUB_FREEZE_FILE after the
+// stub started freezes it — a TUI alive but deaf (MUX-241's
+// scripts/test-frozen-agent-recovery.sh): one static working-spinner frame,
+// the listener stopped, the tty set -echo -isig so keystrokes neither show nor
+// signal, and every typed line swallowed. Under "1" a SIGTERM tears down as
+// usual; under "2" it is ignored too, so only SIGKILL ends it. A write made
+// before the stub started is ignored, so a relaunched stub is not frozen by
+// the file that froze its predecessor; the stub resets the tty at start, since
+// a SIGKILLed predecessor left it raw.
 package main
 
 import (
@@ -139,6 +149,24 @@ func main() {
 		fmt.Println("Resume this session with: claude --resume " + bannerSessionID())
 	}
 
+	var freezeMode atomic.Value
+	freezeMode.Store("")
+	frozen := func() bool { return freezeMode.Load().(string) != "" }
+	if path := os.Getenv("CLAUDE_STUB_FREEZE_FILE"); path != "" {
+		stty("sane")
+		go watchFreeze(path, time.Now(), func(mode string) {
+			mu.Lock()
+			stopped = true
+			if listener != nil && listener.Process != nil {
+				_ = listener.Process.Kill()
+			}
+			mu.Unlock()
+			stty("-echo", "-isig")
+			freezeMode.Store(mode)
+			fmt.Print("✻ Working… (12s · esc to interrupt)\n")
+		})
+	}
+
 	var wedged atomic.Bool
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -149,6 +177,12 @@ func main() {
 		for s := range sig {
 			switch {
 			case s == syscall.SIGHUP:
+				teardown()
+				os.Exit(0)
+			case frozen() && (s == syscall.SIGINT || freezeMode.Load() == "2"):
+				continue
+			case frozen():
+				stty("sane")
 				teardown()
 				os.Exit(0)
 			case wedged.Load() && s == syscall.SIGINT:
@@ -171,12 +205,12 @@ func main() {
 		}
 	}()
 
-	go showBusy()
+	go showBusy(frozen)
 	fmt.Print("❯ \n")
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		line := strings.TrimSpace(strings.TrimLeft(sc.Text(), "\x1b"))
-		if wedged.Load() {
+		if wedged.Load() || frozen() {
 			logTyped(line)
 			continue
 		}
@@ -211,10 +245,13 @@ func handleTyped(line string) {
 }
 
 // showBusy renders the working spinner while CLAUDE_STUB_BUSY_FILE holds "1"
-// — see the package doc.
-func showBusy() {
+// — see the package doc. A frozen stub draws nothing.
+func showBusy(frozen func() bool) {
 	busy := false
 	for secs := 1; ; time.Sleep(time.Second) {
+		if frozen() {
+			continue
+		}
 		b, _ := os.ReadFile(os.Getenv("CLAUDE_STUB_BUSY_FILE"))
 		now := strings.TrimSpace(string(b)) == "1"
 		switch {
@@ -227,6 +264,29 @@ func showBusy() {
 		}
 		busy = now
 	}
+}
+
+// watchFreeze calls freeze once, with the file's mode, when path is written
+// with "1" or "2" after start — see the package doc.
+func watchFreeze(path string, start time.Time, freeze func(mode string)) {
+	for ; ; time.Sleep(200 * time.Millisecond) {
+		info, err := os.Stat(path)
+		if err != nil || !info.ModTime().After(start) {
+			continue
+		}
+		b, _ := os.ReadFile(path)
+		if mode := strings.TrimSpace(string(b)); mode == "1" || mode == "2" {
+			freeze(mode)
+			return
+		}
+	}
+}
+
+// stty applies args to the pane's tty, the stub's stdin.
+func stty(args ...string) {
+	cmd := exec.Command("stty", args...)
+	cmd.Stdin = os.Stdin
+	_ = cmd.Run()
 }
 
 // logTyped appends a typed line to CLAUDE_STUB_TYPED_LOG, when set.
