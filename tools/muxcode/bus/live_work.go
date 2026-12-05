@@ -98,11 +98,51 @@ var (
 	}
 )
 
-// backgroundShellUnder finds the claude process — the pane's own process when
-// the pane exec'd it, else the first among its descendants — in ps output
-// ("<pid> <ppid> <command>" per line) and names its first snapshot-shell
-// child whose command is not the inbox listener.
+// backgroundShellUnder names the first snapshot shell under the pane's claude
+// process (snapshotShellsUnder) whose command is not the inbox listener.
 func backgroundShellUnder(psOutput string, panePID int) (string, error) {
+	shells, err := snapshotShellsUnder(psOutput, panePID)
+	for _, s := range shells {
+		if !runsListener(s.command) {
+			return fmt.Sprintf("shell pid %d: %s", s.pid, s.command), nil
+		}
+	}
+	return "", err
+}
+
+// ClaudeShells lists every Claude Bash-call shell role's agent holds, its
+// inbox listener included — what Claude's "N shells still running" indicator
+// counts, read from the process tree so diagnose can tell a stale indicator
+// from a live hang (MUX-241). Commands are scrubbed for role.
+func ClaudeShells(session, role string) ([]string, error) {
+	pane, err := shellProbePanePID(session, role)
+	if err != nil {
+		return nil, fmt.Errorf("pane pid for %s: %w", role, err)
+	}
+	ps, err := shellProbePS()
+	if err != nil {
+		return nil, fmt.Errorf("process table: %w", err)
+	}
+	shells, err := snapshotShellsUnder(ps, pane)
+	var out []string
+	for _, s := range shells {
+		cmd, _ := ScrubForRole(role, s.command)
+		out = append(out, fmt.Sprintf("pid %d: %s", s.pid, cmd))
+	}
+	return out, err
+}
+
+// claudeShell is one Claude Bash-call shell: its pid and the command it
+// evals.
+type claudeShell struct {
+	pid     int
+	command string
+}
+
+// snapshotShellsUnder finds the claude process — the pane's own process when
+// the pane exec'd it, else the first among its descendants — in ps output
+// ("<pid> <ppid> <command>" per line) and lists its snapshot-shell children.
+func snapshotShellsUnder(psOutput string, panePID int) ([]claudeShell, error) {
 	children := map[int][]censusProc{}
 	claude := 0
 	for _, p := range parseCensus(psOutput) {
@@ -121,14 +161,15 @@ func backgroundShellUnder(psOutput string, panePID int) (string, error) {
 		}
 	}
 	if claude == 0 {
-		return "", fmt.Errorf("no claude process under pane pid %d", panePID)
+		return nil, fmt.Errorf("no claude process under pane pid %d", panePID)
 	}
+	var shells []claudeShell
 	for _, c := range children[claude] {
-		if cmd, ok := snapshotShellCommand(c.command); ok && !runsListener(cmd) {
-			return fmt.Sprintf("shell pid %d: %s", c.pid, cmd), nil
+		if cmd, ok := snapshotShellCommand(c.command); ok {
+			shells = append(shells, claudeShell{c.pid, cmd})
 		}
 	}
-	return "", nil
+	return shells, nil
 }
 
 // snapshotShellCommand returns the command a Claude Bash-call shell evals, or

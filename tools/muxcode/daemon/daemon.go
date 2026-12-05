@@ -125,6 +125,8 @@ type Daemon struct {
 	lastStuckReload map[string]int64 // role → last auto-reload (cooldown)
 	stuckGaveUp     map[string]bool  // role → alerted once after hitting the reload cap
 
+	frozen frozenWatch // checkFrozenAgents' per-role memory (MUX-241)
+
 	lastPermBlockCheck     int64
 	lastCodexApprovalCheck int64
 	permBlockSeen          map[string]int  // role → consecutive permission-block sightings (debounce)
@@ -187,6 +189,8 @@ type Daemon struct {
 	stopAgent         func(session, role string) error
 	recordAgentExit   func(session, role string, at int64) error
 	recentAgentExits  func(session string, now, window int64) ([]bus.ExitSighting, error)
+	pendingWork       func(session string) func(role string) (unread, unanswered []string, err error) // one snapshot per watchdog sweep
+	recoverFrozen     func(session, role, evidence string, heartbeat func()) error
 
 	daemonRestarted map[string]bool // role → relaunched by checkAgentHealth, not yet verified
 	pendingStop     map[string]bool // role → refused as unrestricted, termination not yet confirmed
@@ -316,6 +320,13 @@ func New(session string, pollSecs, debounceSecs int) *Daemon {
 		paneResumeID:      bus.PaneResumeID,
 		recordAgentExit:   bus.RecordAgentExit,
 		recentAgentExits:  defaultRecentAgentExits,
+		pendingWork: func(session string) func(string) ([]string, []string, error) {
+			return bus.NewPendingWork(session).For
+		},
+		recoverFrozen: func(session, role, evidence string, heartbeat func()) error {
+			_, err := bus.KillAgent(session, role, bus.KillOptions{Source: bus.KillSourceDaemon, Evidence: evidence, Heartbeat: heartbeat})
+			return err
+		},
 		stopAgent: func(session, role string) error {
 			return stopMarked(session, role, bus.MarkAgentStopped, func(s, r string) error { return bus.GracefulStop(s, r, false) })
 		},
@@ -406,6 +417,7 @@ func (d *Daemon) Run() error {
 		d.checkLoops()
 		d.checkActiveWatchdog()
 		d.checkStuckProviders()
+		d.checkFrozenAgents()
 		d.checkStuckPermissions()
 		d.checkCodexApprovals()
 		d.checkDefinitionless()

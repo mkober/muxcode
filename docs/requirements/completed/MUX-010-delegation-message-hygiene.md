@@ -6,7 +6,7 @@
 Auto-Recovery & Delegation Hygiene"; it keeps the hygiene half and the id. The frozen-but-alive
 watchdog — detecting a hung agent, force-killing and respawning it, verifying the respawn drained
 its inbox — moved whole to
-[MUX-241](../backlog/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md), parked. Issue #10 still
+[MUX-241](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md), parked then and closed 2026-12-05. Issue #10 still
 carries the old title and both halves.
 
 A delegation is a `muxcode send` string. It must be short, single-line and intent-level, because a
@@ -496,7 +496,7 @@ acceptance criteria and 24 phase steps, none open, none deferred.
 | Missing, not unreadable | The script's refusal case is a path that does not exist; an unreadable file takes the same branch and is not run separately |
 | A mistyped strict value | `MUXCODE_SEND_STRICT=flase` turns strict mode on |
 | Issue #10 | Still open, and still carries the pre-split title and both halves. Not touched by this run |
-| Frozen-agent recovery | Not this spec — [MUX-241](../backlog/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md), parked |
+| Frozen-agent recovery | Not this spec — [MUX-241](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md), parked then and closed 2026-12-05 |
 
 ### How it got here
 

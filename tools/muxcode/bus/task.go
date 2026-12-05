@@ -24,6 +24,7 @@ type Task struct {
 	ResponseID string `json:"response_id"`
 	ResponseAt int64  `json:"response_at"`
 	ClearedBy  string `json:"cleared_by,omitempty"` // the relaunch that timed it out (ClearInFlightTasksForRole)
+	Withdrawn  string `json:"withdrawn,omitempty"`  // why the addressee no longer owes it: a graph cancel or a relaunch (cancelTask, withdrawTask); read by PendingWork only
 	GraphRun   string `json:"graph_run,omitempty"`  // the graph run and node whose dispatch this is (MUX-170)
 	GraphNode  string `json:"graph_node,omitempty"`
 }
@@ -95,11 +96,48 @@ func TimeoutTask(session, taskID string) {
 // not. A task that does not exist, or has already left in-flight, is not
 // an error.
 func expireTask(session, taskID string) error {
-	return expireTaskBecause(session, taskID, "")
+	return expireTaskWith(session, taskID, func(*Task) {})
 }
 
 // expireTaskBecause is expireTask recording cause as the task's ClearedBy.
 func expireTaskBecause(session, taskID, cause string) error {
+	return expireTaskWith(session, taskID, func(t *Task) { t.ClearedBy = cause })
+}
+
+// taskCancelledReason is the Withdrawn reason a graph cancel records.
+const taskCancelledReason = "graph cancel"
+
+// cancelTask withdraws a request deliberately (a graph cancel): an in-flight
+// task times out, and one that already timed out on its own clock is marked
+// too (withdrawTask), so neither is read as an ordinary timeout the addressee
+// still owes (PendingWork).
+func cancelTask(session, taskID string) error {
+	if err := expireTaskWith(session, taskID, func(t *Task) { t.Withdrawn = taskCancelledReason }); err != nil {
+		return err
+	}
+	return withdrawTask(session, taskID, taskCancelledReason)
+}
+
+// withdrawTask records reason as the Withdrawn of a task that timed out on
+// its own clock (no ClearedBy, not yet withdrawn); any other task is left as
+// it is, so a completed task and the graph's relaunch re-drive (ClearedBy)
+// are untouched.
+func withdrawTask(session, taskID, reason string) error {
+	t, err := ReadTask(session, taskID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if t.Status != TaskTimedOut || t.ClearedBy != "" || t.Withdrawn != "" {
+		return nil
+	}
+	t.Withdrawn = reason
+	return writeTask(session, t)
+}
+
+func expireTaskWith(session, taskID string, mark func(*Task)) error {
 	t, err := ReadTask(session, taskID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -111,7 +149,7 @@ func expireTaskBecause(session, taskID, cause string) error {
 		return nil
 	}
 	t.Status = TaskTimedOut
-	t.ClearedBy = cause
+	mark(&t)
 	return writeTask(session, t)
 }
 
@@ -147,7 +185,12 @@ func expireTaskBecause(session, taskID, cause string) error {
 // records cause as its ClearedBy, so a graph node failed on it names the
 // relaunch rather than a bare "task timed-out" seconds into its allowance
 // (MUX-217). Returns the count.
+//
+// A consumed task that had already timed out on its own clock is withdrawn
+// (withdrawTimedOutForRole) rather than cleared: its status and ClearedBy stay
+// as the graph's re-drive reads them.
 func ClearInFlightTasksForRole(session, role, cause string) int {
+	withdrawTimedOutForRole(session, role, cause)
 	tasks, err := ListTasks(session, TaskInFlight)
 	if err != nil {
 		return 0
@@ -177,6 +220,25 @@ func ClearInFlightTasksForRole(session, role, cause string) int {
 		settle(nil, err)
 	}
 	return cleared
+}
+
+// withdrawTimedOutForRole records cause as the Withdrawn of every task to
+// role's window that timed out on its own clock after a previous instance
+// consumed it: the relaunched agent never saw it, so it no longer owes it.
+func withdrawTimedOutForRole(session, role, cause string) {
+	tasks, err := ListTasks(session, TaskTimedOut)
+	if err != nil {
+		return
+	}
+	host := WindowForRole(role)
+	for _, t := range tasks {
+		if WindowForRole(t.To) != host {
+			continue
+		}
+		if _, consumed := ReadReceipt(session, t.ID); consumed {
+			_ = withdrawTask(session, t.ID, cause)
+		}
+	}
 }
 
 // clearUnlessQueued times out t unless its request is unconsumed and queued —

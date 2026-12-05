@@ -335,7 +335,7 @@ func RestartLocalAgent(session, role string, heartbeat func()) error {
 	} else if ResumeOnlyRole(role) {
 		mode = relaunchResumeOnly
 	}
-	_, err = scrapeAndRelaunch(session, role, PaneTarget(session, role), "daemon", "", LaunchReasonRestart, mode, heartbeat)
+	_, err = scrapeAndRelaunch(session, role, PaneTarget(session, role), "daemon", "", LaunchReasonRestart, mode, heartbeat, "")
 	return err
 }
 
@@ -396,15 +396,18 @@ const (
 // recorded on every row; a non-empty actor is appended to each row's detail;
 // reason is the launch reason the relaunch carries. A resume writes an
 // `agent-resume` row naming id and source; a fresh launch is preceded by the
-// row saying why (resume-scrape-miss/-stale, resume-disabled). It returns the
-// session id it resumed, empty for a fresh launch.
+// row saying why (resume-scrape-miss/-stale, resume-disabled). A valid
+// recordID — the session a killed process's own launch record says it resumed
+// (KillAgent) — stands in when the pane shows no banner, with source
+// launch-record. It returns the session id it resumed, empty for a fresh
+// launch.
 //
 // The launch line is typed only once the pane's foreground process is its
 // shell again, and the relaunch succeeds only once the pane shows a started
 // agent (paneShowsStartedAgent); either wait passing its bound writes an
 // `agent-relaunch-unverified` row and returns ErrRestartUnverified. heartbeat,
 // when non-nil, is called on every round of both waits.
-func scrapeAndRelaunch(session, role, target, source, actor string, reason LaunchReason, mode relaunchMode, heartbeat func()) (string, error) {
+func scrapeAndRelaunch(session, role, target, source, actor string, reason LaunchReason, mode relaunchMode, heartbeat func(), recordID string) (string, error) {
 	by := ""
 	if actor != "" {
 		by = " (by " + actor + ")"
@@ -425,8 +428,12 @@ func scrapeAndRelaunch(session, role, target, source, actor string, reason Launc
 			detail += ": capture failed: " + captureErr.Error()
 		}
 		LogLifecycle(session, "info", source, event, detail+by)
+		resumeSource := ResumeSourcePane
+		if id == "" && ValidResumeSessionID(recordID) {
+			id, resumeSource = recordID, ResumeSourceLaunchRecord
+		}
 		if id != "" {
-			LogLifecycle(session, "info", source, "agent-resume", fmt.Sprintf("%s: id=%s source=%s%s", role, id, ResumeSourcePane, by))
+			LogLifecycle(session, "info", source, "agent-resume", fmt.Sprintf("%s: id=%s source=%s%s", role, id, resumeSource, by))
 		} else if mode == relaunchResumeOnly {
 			LogLifecycle(session, "warn", source, "agent-resume-unavailable", role+": resume-only, no resumable session — left down"+by)
 			return "", ErrResumeUnavailable

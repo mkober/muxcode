@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -93,7 +95,8 @@ type AgentStateEvidence struct {
 	WiderCaptureIdle bool   `json:"wider_capture_idle"`
 	PaneLastLine     string `json:"pane_last_line"`
 	ResumeSessionID  string `json:"resume_session_id,omitempty"`
-	NoConsumer       bool   `json:"no_consumer"` // nothing can read the role's inbox (RoleHasConsumer, MUX-145)
+	NoConsumer       bool   `json:"no_consumer"`               // nothing can read the role's inbox (RoleHasConsumer, MUX-145)
+	ShellReconcile   string `json:"shell_reconcile,omitempty"` // the pane's "N shells still running" checked against the process tree (MUX-241)
 
 	ReloadMarker *ReloadMarkerState `json:"reload_marker,omitempty"` // the role's reload marker, when one is present (MUX-194)
 }
@@ -212,6 +215,12 @@ func CollectAgentState(session, role string) AgentStateEvidence {
 		wideContent, err := TmuxCapturePaneLines(target, widePaneCaptureLines)
 		if err == nil {
 			ev.WiderCaptureIdle = PaneShowsRecoverableIdle(wideContent)
+			if IsClaudeTUI(provider) {
+				if n, ok := paneShellIndicator(wideContent); ok {
+					shells, probeErr := diagnoseClaudeShells(session, role)
+					ev.ShellReconcile = reconcileShellIndicator(n, shells, probeErr)
+				}
+			}
 		}
 	}
 
@@ -1337,6 +1346,10 @@ func checkActiveWithStaleMessages(report *DiagnosticReport) *DiagnosticFinding {
 				report.NotifyState.ReceiptGapCount, report.NotifyState.ReceiptGapAge))
 	}
 
+	if report.AgentState.ShellReconcile != "" {
+		evidence = append(evidence, report.AgentState.ShellReconcile)
+	}
+
 	return &DiagnosticFinding{
 		Severity:    severity,
 		FailureMode: "active-with-stale-messages",
@@ -1346,9 +1359,23 @@ func checkActiveWithStaleMessages(report *DiagnosticReport) *DiagnosticFinding {
 			"Agent may be genuinely busy — check the pane before forcing",
 			"If stuck, check pane for permission prompts or errors",
 			fmt.Sprintf("Force-deliver pending inbox: muxcode deliver %s --force", report.Role),
-			"If wedged, restart it: " + relaunchCommand(report, true),
+			wedgedRemedy(report),
 		},
 	}
+}
+
+// wedgedRemedy is the last road for an active agent that will not drain: for
+// Claude, `muxcode kill` — a frozen TUI ignores every keystroke, so the
+// send-keys roads (deliver, reload, resume --force) cannot reach it (MUX-241).
+func wedgedRemedy(report *DiagnosticReport) string {
+	if report.AgentState.Provider == "claude" && !IsHostedRole(report.Role) {
+		return fmt.Sprintf("If the pane ignores keystrokes (a frozen TUI), kill and relaunch it resume-first: muxcode kill %s "+
+			"(add --force over a live spinner) — deliver, reload and resume all type into the pane and cannot reach it", report.Role)
+	}
+	if report.AgentState.Provider == "claude" {
+		return fmt.Sprintf("If the pane ignores keystrokes (a frozen TUI), kill and relaunch its host: muxcode kill %s", WindowForRole(report.Role))
+	}
+	return "If wedged, restart it: " + relaunchCommand(report, true)
 }
 
 // checkAgentDown detects an agent whose process is gone without an intentional
@@ -1411,6 +1438,39 @@ func checkAgentDown(report *DiagnosticReport) *DiagnosticFinding {
 // the host and branches on the host's provider: `muxcode resume docs` refuses,
 // and `muxcode reload docs` would relaunch plan's pane as the doc-writer agent
 // (MUX-221).
+// diagnoseClaudeShells is the process-tree probe CollectAgentState reconciles
+// the shell indicator against; tests replace it.
+var diagnoseClaudeShells = ClaudeShells
+
+var shellIndicatorPattern = regexp.MustCompile(`\b(\d+) (?:background )?shells? (?:still )?running\b`)
+
+// paneShellIndicator reads the count from Claude's "N shell(s) still running"
+// indicator in a pane capture — the last one shown.
+func paneShellIndicator(content string) (int, bool) {
+	m := shellIndicatorPattern.FindAllStringSubmatch(content, -1)
+	if len(m) == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[len(m)-1][1])
+	return n, err == nil && n > 0
+}
+
+// reconcileShellIndicator states the pane's shell count against the shells
+// that run under its claude process (ClaudeShells), so a stale indicator is
+// not read as a live hang: on 2026-11 the commit pane said "1 shell still
+// running" with no `gh` process left anywhere.
+func reconcileShellIndicator(shown int, live []string, probeErr error) string {
+	switch {
+	case probeErr != nil:
+		return fmt.Sprintf("Pane says %d shell(s) still running; the process tree could not be read (%v)", shown, probeErr)
+	case len(live) == 0:
+		return fmt.Sprintf("Pane says %d shell(s) still running, but no shell runs under its claude process — the indicator is stale, not a live hang", shown)
+	case len(live) < shown:
+		return fmt.Sprintf("Pane says %d shell(s) still running, but only %d run under its claude process (%s) — the indicator is partly stale", shown, len(live), strings.Join(live, "; "))
+	}
+	return fmt.Sprintf("Pane says %d shell(s) still running; %d run under its claude process (%s)", shown, len(live), strings.Join(live, "; "))
+}
+
 func relaunchCommand(report *DiagnosticReport, live bool) string {
 	role, provider := report.Role, report.AgentState.Provider
 	if IsHostedRole(role) {

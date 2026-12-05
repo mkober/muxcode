@@ -624,6 +624,84 @@ Core code: `bus/tmux.go` (`runTmux`, `TmuxError`), `bus/tmux_exhaust.go`
 `TmuxLoadWatch`, `FormatTmuxServerStatus`), `daemon/daemon.go` (`checkTmuxLoad`),
 `bus/diagnose.go` (`CollectTmuxServer`, `checkTmuxServerLoad`).
 
+#### Frozen-agent watchdog
+
+A Claude agent whose TUI has hung — the process alive, every keystroke ignored — is out of
+reach of every recovery road that types into the pane: `deliver --force`, `reload` and
+`resume --force` all go through `tmux send-keys`, and the health sweep restarts only a dead
+pane. [MUX-241](requirements/completed/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md)
+adds a watchdog that recovers one by killing the process.
+
+**The signal** (`checkFrozenAgents`, `daemon/frozen.go`), decided by the user on 2026-12-04. All
+four must hold continuously for `MUXCODE_FROZEN_AGENT_SECS` (300; `0` turns the watchdog off):
+
+| Condition | Read from |
+|-----------|-----------|
+| The agent is alive | The health probe |
+| It reads as active, not idle | The provider's idle probe |
+| It holds an unread request, or one it consumed and never answered | `bus.PendingRequests`. A consumed request whose task timed out on its own clock (`checkTrackedTasks`, 600 s by default) still counts as owed for an hour after it was sent, so a freeze several minutes into a request keeps its signal. Not owed: a task with `cleared_by` set (a relaunch cleared it), or with `withdrawn` set — a reason string written by a graph cancel, including on a task that had already timed out, and by a relaunch for a consumed task that had already timed out. A relaunch's withdrawal leaves the task's status and `cleared_by` as they were, so the graph's relaunch re-drive is unchanged; a completed task is never touched |
+| Its visible pane is byte-identical | A capture every tenth of the threshold, at most every 30 s; any change restarts the clock |
+
+A live turn redraws its spinner counter every second, so a working agent is never static, and a
+static pane with nothing waiting is not a freeze.
+
+An inbox or task list that cannot be read is an error, never "nothing owed": the role is not
+judged that sweep, and a drain check decides nothing and is retried on the next one, its first
+failure logged once as `frozen-agent-drain-unreadable`.
+
+**Never judged:** edit; a hosted role, a spawn worker, a role with no window; a stopped,
+reloading, restart-verifying, harness or health-excluded role; and any non-Claude provider —
+their idle probes are not trusted for this, and they cannot resume.
+
+**The response** is `bus.KillAgent`, the same road as [`muxcode kill`](agent-bus.md#muxcode-kill):
+SIGTERM, then SIGKILL, then a resume-first relaunch. The daemon does not force it: the kill
+goes through `KillAgent`'s moving-spinner check, so an agent that resumed a live turn between
+detection and recovery is not killed (`frozen-agent-recovery-refused`). With
+`MUXCODE_AUTO_RESUME_DISABLE=1` the daemon's recovery relaunches fresh; a manual `muxcode kill`
+still resumes.
+
+| Event | What happens | Lifecycle row (source `daemon`) |
+|-------|--------------|---------------------------------|
+| A freeze, fewer than 2 recoveries for the role in the last hour | Kill and relaunch | `frozen-agent-detected` (the evidence: how long static, the unread and unanswered ids, the pane's scrubbed last line), then `frozen-agent-restarted`, `frozen-agent-restart-failed`, or `frozen-agent-recovery-refused` when the kill was refused |
+| A further freeze inside the hour | Left alone; edit gets one `agent-frozen` alert with the evidence and the manual command | `frozen-agent-giveup`, once |
+| The relaunched agent read the requests it froze on, within `MUXCODE_FROZEN_DRAIN_SECS` (120) | Nothing more | `frozen-agent-drained` |
+| It has not | One re-wake | `frozen-agent-rewake` |
+| It still has not, a second deadline later | Edit gets one `agent-undrained` alert | `frozen-agent-undrained` |
+
+**The cap survives a daemon restart, and fails closed.** `<bus dir>/frozen-attempts.json` holds
+the recoveries of the last hour and the gave-up flag per role, and the alerts not yet delivered.
+A restarted or upgraded daemon reads it, so it cannot grant extra kills inside the hour.
+
+| State of the file | What the watchdog does | Lifecycle row |
+|-------------------|------------------------|---------------|
+| Missing | A first run: no attempts yet | — |
+| An attempt cannot be written before its kill | The freeze is not acted on and the attempt is not counted | `frozen-agent-recovery-withheld` |
+| Unreadable or malformed | Not read as "no attempts": no agent is recovered automatically until it can be read, and the file is never overwritten while unread | `frozen-agent-state-unreadable` once per spell, `frozen-agent-recovery-withheld` for each freeze withheld, `frozen-agent-state-restored` when it reads again |
+| A change other than a kill cannot be written — an alert queued or delivered, a give-up | The change still takes effect in memory | `frozen-agent-state-unsaved` |
+
+**An alert is never lost to a full inbox, or to a restart.** The two alerts to edit
+(`agent-frozen`, `agent-undrained`) are queued and retried on every sweep until a send
+succeeds. Each is persisted with its message, so a retry after a restart sends the same message
+id. One is removed only once delivered, or once found already in the session log or edit's
+inbox — a send that landed just before a crash is not repeated. The first failure logs
+`frozen-agent-alert-failed` with the error; a later success logs
+`frozen-agent-alert-delivered`.
+
+Each sweep takes one snapshot of pending work (`bus.PendingWork`: the in-flight tasks listed
+once and indexed by destination), shared by the drain checks and the detection.
+
+The drain check covers unread requests only. A request the frozen agent had consumed and not
+answered is cleared at launch (`inflight-task-cleared`) and is not delivered again — launch
+behaviour that MUX-241 leaves as it was.
+
+**`muxcode diagnose`** names `muxcode kill <role>` as the remedy for a Claude pane that ignores
+keystrokes, and reconciles a pane's "N shells still running" indicator against the agent's
+process tree (`shell_reconcile`), so a stale indicator is not read as a live hang.
+
+Core code: `daemon/frozen.go` (`checkFrozenAgents`, `respondToFreeze`, `checkFrozenDrains`),
+`bus/kill.go` (`KillAgent`, `FindAgentProcess`), `bus/inbox.go` (`PendingRequests`, `PendingWork`),
+`bus/diagnose.go` (`reconcileShellIndicator`).
+
 ### Agent diagnostics
 
 `muxcode diagnose <role>` is the operator's root-cause tool for an agent that is not responding. It collects evidence from five sources — agent state, inbox, the notification pipeline, daemon health, and the lifecycle timeline — and pattern-matches against nineteen known failure modes: `no-consumer`, `consumed-unanswered`, stale notified IDs, missed send-keys, idle detection failure, daemon not waking, post-restart wake gap, provider mismatch, reload marker stuck, pending input blocking, active with stale messages, `wake-blocked-by-task`, no actionable messages, daemon dead, agent down, receipt gap, `binary-daemon-version-mismatch`, `tmux-exhaustion` (a tmux server at or near a ceiling, [MUX-254](#tmux-exhaustion)), and unexplained stuck inbox. The report also lists the role's **in-flight tasks** (`in_flight_tasks` in `--json`), each with any answer already found and whether the shared wake gate blocks on it (fields `blocks_wake`, `received`, `stalled`, `redrives` and `watchdog_gave_up`, and since MUX-253 `live_work` — the role's live background work, shown in the text report as "waiting on live background work"). For a provider whose `IsIdle` is a constant rather than a pane reading (Codex, OpenCode — `idleProbeConstant`), `active-with-stale-messages` is not emitted: "not idle" is no evidence about such an agent, and on 2026-09-25 that finding sent the operator to look for a busy agent while the real blocker — an in-flight task the unforced wake refused on — went unnamed ([MUX-192](requirements/completed/MUX-192-stale-in-flight-task-starves-codex-delivery.md)). Those roles get `wake-blocked-by-task` instead, which fires only on the gate's own decision, names the blocking task and the listenerless road, keeps other tasks as context, and recommends `deliver --force` by task. Output is a Dracula-coloured report by default or JSON (`--json`); `--all` renders a summary table for every agent; the exit code is non-zero on a critical finding. Any agent may run it on a peer — edit runs `muxcode diagnose commit` when a delegation times out.

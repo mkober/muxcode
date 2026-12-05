@@ -221,6 +221,21 @@ Detection follows **command position**. `shellWords` splits the statement (quote
 
 The denial names the statement and says to run exactly `muxcode inbox --poll --loop` as its own call with `run_in_background=true` — no `nohup`, subshell, `&`, `disown`, `>` or pipe — and writes the usual `guard-denied` row. The positional form is the third cut of 2026-09-22: the first matched a fixed detach-word list (`nohup`, `setsid`, `(`), which `env`, `timeout`, a `{ }` group or a `sh -c` string walked straight past (review must-fix); the second matched an unquoted listener anywhere in the statement, which refused `echo muxcode inbox --poll`, an `rg -c` pattern and any bus message containing `eval` (review should-fix). Peeling a known wrapper set to the executed word is the rule that refuses every detached shape in the test table while leaving data alone. The rule binds every role because none has a use for a detached listener; it is why `hookGuard` (`cmd/hook.go`) lost its role gate and `HasAtlassianAuthorityLimit` its only caller. It refuses the one orphaning cause an agent makes deliberately; orphans from other causes (a turn-end SIGTERM that misses the child) remain MUX-156's open work. Covered by `bus/listener_guard_test.go`.
 
+**Blocking foreground commands — a warning, never a denial** (MUX-241, the user's decision of 2026-12-04). An agent busy in its own pane receives nothing, because the daemon delivers only to an idle agent: `gh pr checks --watch` in the commit pane once held its inbox for 8.5 minutes. `hookGuard` therefore warns on a Bash call that would hold a pane in the foreground until it ends, and lets it run as written (`bus.BlockingForegroundWarning`, `bus/blocking_guard.go`).
+
+| Warned | Silent |
+|--------|--------|
+| Any statement with `--watch`; `gh run watch`; `tail -f`, `-F` or `--follow`; `journalctl -f` or `--follow`; `<tool> logs -f` or `--follow`; `kubectl … -w`; `watch`; `stern` | The watch agent's pane, whose job this is; a call with `run_in_background`; a statement bounded by `timeout`; the same words inside quoted text |
+
+| Provider | What the agent sees | Lifecycle row |
+|----------|---------------------|---------------|
+| Claude | A warn-only answer: `systemMessage` for the user and `hookSpecificOutput.additionalContext` for the agent, with no `permissionDecision`, so the call goes through the normal permission flow. It points at the watch agent and a background `muxcode proc` | `guard-warned` |
+| Another provider on the hook road | Nothing in the pane | `guard-warned` |
+
+The command quoted in the warning and in the `guard-warned` row is scrubbed for the role (`ScrubForRole`), since both reach the lifecycle log and the transcript; the call itself runs unchanged.
+
+A provider without hooks is not covered — the guard never runs for it. Covered by `bus/blocking_guard_test.go` and section G of `scripts/test-frozen-agent-recovery.sh`.
+
 ### muxcode-preview-hook.sh
 
 **Phase:** PreToolUse

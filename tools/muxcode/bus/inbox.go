@@ -792,17 +792,126 @@ func HasMessages(session, role string) bool {
 //     finished work — on 2026-08-17 each such wake re-fired build's chain
 //     (MUX-009).
 func HasActionableMessages(session, role string) bool {
+	ids, _ := actionableRequestIDs(session, role)
+	return len(ids) > 0
+}
+
+// actionableRequestIDs lists the requests HasActionableMessages counts, in
+// inbox order. A missing inbox lists none; an unreadable one is an error.
+func actionableRequestIDs(session, role string) ([]string, error) {
 	msgs, err := Peek(session, role)
-	if err != nil || len(msgs) == 0 {
-		return false
+	if err != nil {
+		return nil, err
 	}
+	var ids []string
 	for _, m := range msgs {
 		if m.Type != "request" || isLoopingSelfSend(m) || WindowForRole(m.To) != role || IsResponded(session, m.ID) {
 			continue
 		}
-		return true
+		ids = append(ids, m.ID)
 	}
-	return false
+	return ids, nil
+}
+
+// PendingRequests is the work role owes: unread, the actionable requests
+// still in its inbox (HasActionableMessages), and unanswered, the tasks
+// addressed to it that it consumed — a receipt proves it — and never
+// answered, which no inbox read shows (diagnose's consumed-unanswered).
+// The frozen-agent watchdog needs one or the other before it calls a static
+// pane frozen (MUX-241). An inbox or task list that cannot be read is an
+// error, never "nothing owed".
+func PendingRequests(session, role string) (unread, unanswered []string, err error) {
+	return NewPendingWork(session).For(role)
+}
+
+// owedAfterTimeoutSecs is how long a task that timed out unanswered still
+// counts as owed. checkTrackedTasks times a task out at its allowance (600 s
+// by default) whether or not the addressee is still on it, so an agent that
+// froze several minutes into a consumed request would otherwise lose its
+// pending-work signal before the freeze threshold elapsed.
+const owedAfterTimeoutSecs = 3600
+
+// owedTask reports whether t is still owed by its addressee: in flight, or
+// timed out on its own clock within owedAfterTimeoutSecs of its send. A task
+// a relaunch cleared (ClearedBy) or that a relaunch or graph cancel withdrew
+// (Withdrawn, whether before or after it timed out) is not owed: the fresh
+// instance never saw it, or nobody wants the answer.
+func owedTask(t Task, now int64) bool {
+	switch {
+	case t.Status == TaskInFlight:
+		return true
+	case t.Status != TaskTimedOut, t.ClearedBy != "", t.Withdrawn != "":
+		return false
+	}
+	return now-t.SentAt < owedAfterTimeoutSecs
+}
+
+// PendingWork answers PendingRequests for many roles from one snapshot: the
+// tasks are listed once, on first use, and indexed by destination window, and
+// each role's answer is computed once. A watchdog sweep asking for every
+// role, then again for its drain checks, reads the task files once instead of
+// once per question. Not safe for concurrent use.
+type PendingWork struct {
+	session string
+	byRole  map[string][]Task
+	loaded  bool
+	listErr error
+	answers map[string]pendingAnswer
+}
+
+type pendingAnswer struct {
+	unread, unanswered []string
+	err                error
+}
+
+// NewPendingWork starts an empty snapshot for session.
+func NewPendingWork(session string) *PendingWork {
+	return &PendingWork{session: session, answers: map[string]pendingAnswer{}}
+}
+
+// For is PendingRequests for role, from the snapshot.
+func (p *PendingWork) For(role string) (unread, unanswered []string, err error) {
+	if a, ok := p.answers[role]; ok {
+		return a.unread, a.unanswered, a.err
+	}
+	if !p.loaded {
+		p.loaded = true
+		p.byRole = map[string][]Task{}
+		tasks, unreadable, err := scanTasks(p.session, "")
+		if err == nil && len(unreadable) > 0 {
+			err = unreadable[0]
+		}
+		p.listErr = err
+		now := time.Now().Unix()
+		for _, t := range tasks {
+			if owedTask(t, now) {
+				w := WindowForRole(t.To)
+				p.byRole[w] = append(p.byRole[w], t)
+			}
+		}
+	}
+	a := pendingAnswer{err: p.listErr}
+	unread, err = actionableRequestIDs(p.session, role)
+	if err != nil {
+		a.err = fmt.Errorf("inbox of %s: %w", role, err)
+	} else if a.err != nil {
+		a.err = fmt.Errorf("task list: %w", a.err)
+	}
+	queued := map[string]bool{}
+	for _, id := range unread {
+		queued[id] = true
+	}
+	for _, t := range p.byRole[role] {
+		if queued[t.ID] || IsResponded(p.session, t.ID) {
+			continue
+		}
+		if _, received := ReadReceipt(p.session, t.ID); received {
+			unanswered = append(unanswered, t.ID)
+		}
+	}
+	a.unread, a.unanswered = unread, unanswered
+	p.answers[role] = a
+	return a.unread, a.unanswered, a.err
 }
 
 // HasOwedReply reports whether role's inbox holds a response to a request

@@ -27,7 +27,7 @@ var knownSubcommands = map[string]bool{
 	"simulate": true, "track": true, "remote": true, "spec": true,
 	"resize": true, "deliver": true, "delivery-ack": true, "upgrade-daemons": true, "upgrade": true, "upgrade-ui": true,
 	"branch-time": true, "clear": true, "graph": true, "pane": true,
-	"version": true, "approve": true, "resume": true, "bus-dir": true,
+	"version": true, "approve": true, "resume": true, "kill": true, "bus-dir": true,
 	"sync-main": true, "pr-override": true,
 }
 
@@ -218,6 +218,7 @@ Commands:
   pii-scrub     Scrub PII and secrets from stdin (pipe filter)
   reload        Stop an agent, reconfigure, and relaunch (hot reload)
   resume        Relaunch a dead Claude agent into its last session (not session resume)
+  kill          Kill a frozen agent's process (TERM, then KILL) and relaunch it resume-first
   config        View or change agent CLI/model configuration (set, get, list)
   plugin        Manage LLM provider plugins (list, add, remove, sync)
   model         Manage provider models for hot reload (list, add, remove, default)
@@ -312,6 +313,8 @@ func main() {
 		cmd.Session(args)
 	case "resume":
 		cmd.Resume(args)
+	case "kill":
+		cmd.Kill(args)
 	case "cron":
 		cmd.Cron(args)
 	case "status":

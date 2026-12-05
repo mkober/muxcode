@@ -99,7 +99,7 @@ tracked by default (`defaultsToTrack`, `tools/muxcode/cmd/send.go`). See
   `muxcode proc` road.
 - [MUX-176](../completed/MUX-176-run-chain-fires-success-on-backgrounded-call.md) —
   established that Claude completes a background call at dispatch and fires no hook at its end.
-- [MUX-241](../backlog/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) — the opposite case, an
+- [MUX-241](./MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) — the opposite case, an
   agent that is alive and doing nothing. A wider decline must not hide it.
 - `scripts/test-idle-rescue-live-work.sh` also pins an unfiled defect: the rescue's re-queue is
   refused by `bus.Send`'s in-flight-task guard, so the retry never reaches the agent.
