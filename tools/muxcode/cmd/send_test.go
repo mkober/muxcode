@@ -349,6 +349,8 @@ func TestResolvePayload(t *testing.T) {
 		{"file, its trailing newline kept", sendFlags{payloadFile: file, payloadFileSet: true}, "", long + "\n", true, ""},
 		{"stdin, no trailing newline", sendFlags{inline: "-", inlineSet: true}, long, long, true, ""},
 		{"stdin, CRLF kept", sendFlags{inline: "-", inlineSet: true}, "one\r\ntwo\r\n", "one\r\ntwo\r\n", true, ""},
+		{"--payload-file - reads stdin", sendFlags{payloadFile: "-", payloadFileSet: true}, long, long, true, ""},
+		{"--payload-file - beside an inline payload", sendFlags{inline: "inline too", inlineSet: true, payloadFile: "-", payloadFileSet: true}, long, "", false, "give the payload once"},
 		{"control: inline", sendFlags{inline: "short and single-line", inlineSet: true}, "", "short and single-line", false, ""},
 		{"missing file", sendFlags{payloadFile: file + ".gone", payloadFileSet: true}, "", "", false, file + ".gone"},
 		{"two sources", sendFlags{inline: "inline too", inlineSet: true, payloadFile: file, payloadFileSet: true}, "", "", false, "give the payload once"},

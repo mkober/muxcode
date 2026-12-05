@@ -153,7 +153,13 @@ check "D: still one declined row for build — once per episode, not per check" 
 
 echo "-- the cleanup kills only what this script owns"
 kill_owned
-check "cleanup: the unrelated sleep $PROC_SECS survives kill_owned" kill -0 "$DECOY"
+# D's waits can outlast the decoy's own PROC_SECS, so "untouched" is: still
+# running, or exited 0 by itself — a kill_owned signal would exit it 128+n.
+decoy_untouched() {
+  kill -0 "$DECOY" 2>/dev/null && return 0
+  wait "$DECOY" 2>/dev/null
+}
+check "cleanup: the unrelated sleep $PROC_SECS survives kill_owned (running, or ended on its own)" decoy_untouched
 { kill -9 "$DECOY"; wait "$DECOY"; } 2>/dev/null; DECOY=""
 
 echo "=== $PASS passed, $FAIL failed ==="

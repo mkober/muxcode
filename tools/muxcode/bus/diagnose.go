@@ -36,6 +36,9 @@ type DiagnosticReport struct {
 // the stall watchdog and the graph executor alike — observed attempts, not a
 // budget; WatchdogGaveUp is the running daemon's task-stall-giveup row naming
 // it, the one proof its watchdog's re-drive budget is spent (MUX-232).
+// LiveWork is the role's live background work (LiveBackgroundWork) — a proc,
+// a spawn, or a Claude background shell — that the task is likely waiting on;
+// empty when none (MUX-253).
 type InFlightTaskEvidence struct {
 	ID             string `json:"id"`
 	From           string `json:"from"`
@@ -47,6 +50,7 @@ type InFlightTaskEvidence struct {
 	Stalled        bool   `json:"stalled"`
 	Redrives       int    `json:"redrives"`
 	WatchdogGaveUp bool   `json:"watchdog_gave_up"`
+	LiveWork       string `json:"live_work,omitempty"`
 }
 
 // AgentStateEvidence captures the current state of the agent process and pane.
@@ -333,9 +337,13 @@ func CollectInFlightTasks(session, role string) []InFlightTaskEvidence {
 	now := time.Now().Unix()
 	lifecycle, _ := ReadLifecycleLog(session)
 	var out []InFlightTaskEvidence
+	liveWork, workRead := "", false
 	for _, t := range tasks {
 		if t.To != role {
 			continue
+		}
+		if !workRead {
+			liveWork, workRead = LiveBackgroundWork(session, role), true
 		}
 		ev := InFlightTaskEvidence{
 			ID: t.ID, From: t.From, Action: t.Action, AgeSecs: now - t.SentAt,
@@ -343,6 +351,7 @@ func CollectInFlightTasks(session, role string) []InFlightTaskEvidence {
 			Stalled:        TaskStalled(t, now, TaskStallSecs()),
 			Redrives:       countTaskRedrives(lifecycle, t.ID),
 			WatchdogGaveUp: watchdogGaveUp(lifecycle, t.ID),
+			LiveWork:       liveWork,
 		}
 		ds, dsErr := ReadDeliveryStatus(session, t.ID)
 		ev.Received = dsErr == nil && ds.AckedAt > 0
@@ -1630,6 +1639,16 @@ func FormatDiagnosticReport(report *DiagnosticReport) string {
 			diagColorPurple, m.From, m.Action, diagColorReset,
 			m.Preview,
 			diagColorComment, m.AgeSecs, diagColorReset))
+	}
+	if len(report.InFlightTasks) > 0 {
+		b.WriteString(fmt.Sprintf("\n  %sIn-flight tasks:%s %d\n", diagColorComment, diagColorReset, len(report.InFlightTasks)))
+		for _, t := range report.InFlightTasks {
+			b.WriteString(fmt.Sprintf("    %s[%s→%s]%s %s  %s(%ds old)%s\n",
+				diagColorPurple, t.From, t.Action, diagColorReset, t.ID, diagColorComment, t.AgeSecs, diagColorReset))
+			if t.LiveWork != "" {
+				b.WriteString(fmt.Sprintf("      waiting on live background work: %s\n", t.LiveWork))
+			}
+		}
 	}
 
 	// Notification state
