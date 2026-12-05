@@ -83,6 +83,7 @@ type Daemon struct {
 	idleTaskFirstSeen map[string]int64  // taskID → when first observed idle with in-flight task
 	idleTaskRetried   map[string]bool   // taskID → request already re-queued once
 	idleTaskDeclined  map[string]string // taskID → why its idle-task-rescue-declined row was written this episode (MUX-240)
+	idleTaskWorkBlind map[string]bool   // taskID → its live-work-unknown row is written (MUX-253)
 
 	lastHeartbeatCheck int64
 	heartbeatInterval  int // seconds; 0 = disabled
@@ -239,6 +240,7 @@ func New(session string, pollSecs, debounceSecs int) *Daemon {
 		idleTaskFirstSeen:     make(map[string]int64),
 		idleTaskRetried:       make(map[string]bool),
 		idleTaskDeclined:      make(map[string]string),
+		idleTaskWorkBlind:     make(map[string]bool),
 		lastHeartbeatCheck:    now,
 		heartbeatInterval:     bus.AgentHeartbeatInterval(),
 		lastDiskPressureCheck: now,
@@ -3462,12 +3464,16 @@ func (d *Daemon) checkTrackedTasks() {
 			// (delivered while the agent was busy, then never acted on) so they
 			// stop blocking new requests via the in-flight dedup suppression.
 			if task.Status == bus.TaskInFlight && bus.TaskExpired(task, now) {
+				waitingOn := ""
+				if work, _ := liveWorkFn(d.session, task.To); work != "" {
+					waitingOn = " — " + task.To + " was still waiting on its live background work: " + work
+				}
 				bus.TimeoutTask(d.session, task.ID)
 				ts := time.Now().Format("15:04:05")
-				fmt.Printf("  %s  Tracked task %s→%s:%s timed out (no response within %ds) — unblocking new requests\n",
-					ts, task.From, task.To, task.Action, task.Timeout)
+				fmt.Printf("  %s  Tracked task %s→%s:%s timed out (no response within %ds) — unblocking new requests%s\n",
+					ts, task.From, task.To, task.Action, task.Timeout, waitingOn)
 				bus.LogLifecycle(d.session, "warn", "daemon", "task-timeout",
-					fmt.Sprintf("%s→%s:%s expired in-flight", task.From, task.To, task.Action))
+					fmt.Sprintf("%s→%s:%s expired in-flight%s", task.From, task.To, task.Action, waitingOn))
 			}
 			continue
 		}
@@ -4112,6 +4118,10 @@ var agentIdleFn = bus.IsAgentIdle
 // and the dead-pane check; a seam for the same reason as agentIdleFn.
 var rescuePaneCaptureFn = bus.TmuxCapturePaneLines
 
+// liveWorkFn is the rescue's and the expiry notice's live-work question; a
+// seam so a Claude background shell can be stood in without a process tree.
+var liveWorkFn = bus.LiveBackgroundWorkDetail
+
 func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 	if now-d.lastIdleTaskCheck < 10 {
 		return
@@ -4128,6 +4138,9 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			d.forgetIdleTask(k)
 		}
 		for k := range d.idleTaskDeclined {
+			d.forgetIdleTask(k)
+		}
+		for k := range d.idleTaskWorkBlind {
 			d.forgetIdleTask(k)
 		}
 		return
@@ -4159,9 +4172,13 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			delete(d.idleTaskFirstSeen, task.ID)
 			continue
 		}
-		if work := bus.LiveBackgroundWork(d.session, task.To); work != "" {
+		work, unreadable := liveWorkFn(d.session, task.To)
+		if work != "" {
 			d.declineIdleRescue(task, declinedLiveWork, "it owns live background work: "+work)
 			continue
+		}
+		if unreadable != nil {
+			d.noteLiveWorkUnknown(task, unreadable)
 		}
 		if d.idleTaskDeclined[task.ID] == declinedLiveWork {
 			delete(d.idleTaskDeclined, task.ID) // the work ended: a later decline is a new episode
@@ -4281,6 +4298,11 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			delete(d.idleTaskDeclined, k)
 		}
 	}
+	for k := range d.idleTaskWorkBlind {
+		if !taskIDs[k] {
+			delete(d.idleTaskWorkBlind, k)
+		}
+	}
 }
 
 // forgetIdleTask drops every piece of the idle rescue's bookkeeping for one task.
@@ -4288,6 +4310,19 @@ func (d *Daemon) forgetIdleTask(id string) {
 	delete(d.idleTaskFirstSeen, id)
 	delete(d.idleTaskRetried, id)
 	delete(d.idleTaskDeclined, id)
+	delete(d.idleTaskWorkBlind, id)
+}
+
+// noteLiveWorkUnknown writes one idle-task-rescue-live-work-unknown row per
+// task when the role's process tree cannot be read (MUX-253): the rescue then
+// proceeds as it did before the shell probe, and says so once.
+func (d *Daemon) noteLiveWorkUnknown(task bus.Task, why error) {
+	if d.idleTaskWorkBlind[task.ID] {
+		return
+	}
+	d.idleTaskWorkBlind[task.ID] = true
+	bus.LogLifecycle(d.session, "info", "daemon", "idle-task-rescue-live-work-unknown",
+		fmt.Sprintf("%s idle with unresponded task %s (%s) from %s — background shells unreadable (%v); rescuing as before", task.To, task.ID, task.Action, task.From, why))
 }
 
 // The two reasons the idle rescue declines a task (MUX-240).

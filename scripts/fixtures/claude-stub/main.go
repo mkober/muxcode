@@ -55,6 +55,14 @@
 // live turn (MUX-190's scripts/test-guard-denied-redrive.sh); when it stops
 // holding "1" the stub prints enough prompt rows to push the spinner out of
 // the pane's live tail (recoverableIdleTailLines), and reads idle again.
+//
+// With CLAUDE_STUB_SNAPSHOT_SHELLS=1 its shells take Claude Code's Bash-call
+// shape, `bash -c source ~/.claude/shell-snapshots/… eval '<command>'`, as
+// direct children of the stub (MUX-253's
+// scripts/test-idle-rescue-background-shell.sh): the listener runs that way,
+// and whenever the file named by CLAUDE_STUB_WORK_FILE holds a command not yet
+// started, that command runs as a background shell beside it. Teardown kills
+// the shells still running (workShells) and starts no more.
 package main
 
 import (
@@ -112,6 +120,10 @@ func main() {
 	if strings.Contains(prompt.String(), "muxcode inbox --poll --loop") {
 		go superviseListener(&mu, &listener, &stopped)
 	}
+	var work workShells
+	if snapshotShells() {
+		go work.watch(os.Getenv("CLAUDE_STUB_WORK_FILE"))
+	}
 	teardown := func() { // screen restore + resume hint — see package doc
 		mu.Lock()
 		stopped = true
@@ -119,6 +131,7 @@ func main() {
 			_ = listener.Process.Kill()
 		}
 		mu.Unlock()
+		work.stop()
 		fmt.Print(strings.Repeat("\n", 60)) // past any pane height: the prompt must land on the bottom row
 		fmt.Println("Resume this session with: claude --resume " + bannerSessionID())
 	}
@@ -240,6 +253,92 @@ func exitDelay() {
 	}
 }
 
+func snapshotShells() bool { return os.Getenv("CLAUDE_STUB_SNAPSHOT_SHELLS") == "1" }
+
+// snapshotShell is command in Claude Code's Bash-call shape — see the package
+// doc.
+func snapshotShell(command string) *exec.Cmd {
+	home, _ := os.UserHomeDir()
+	quoted := "'" + strings.ReplaceAll(command, "'", `'"'"'`) + "'"
+	return exec.Command("bash", "-c", "source "+home+"/.claude/shell-snapshots/snapshot-bash-stub.sh 2>/dev/null || true && eval "+quoted+" < /dev/null")
+}
+
+// workShells owns the stub's work shells for their whole life: a shell is
+// started and registered under mu, unregistered under mu once reaped, and
+// stop kills only the registered ones and refuses every later start. Kills go
+// through os.Process.Kill, which Go serializes with the reap, so no signal can
+// reach a pid the stub has already released — never a raw group kill, which
+// has no such guard.
+type workShells struct {
+	mu      sync.Mutex
+	live    map[*exec.Cmd]bool
+	stopped bool
+}
+
+// watch starts the work file's command each time it changes to one not yet
+// started, checking every 250 ms, until stop.
+func (w *workShells) watch(path string) {
+	last := ""
+	for ; ; time.Sleep(250 * time.Millisecond) {
+		b, _ := os.ReadFile(path)
+		command := strings.TrimSpace(string(b))
+		if command == "" || command == last {
+			continue
+		}
+		last = command
+		cmd, err := w.start(command)
+		if err != nil {
+			fmt.Printf("claude-stub: work shell not started: %v\n", err)
+			if w.isStopped() {
+				return
+			}
+			continue
+		}
+		fmt.Printf("claude-stub: work shell pid=%d\n❯ \n", cmd.Process.Pid)
+		go w.reap(cmd)
+	}
+}
+
+func (w *workShells) start(command string) (*exec.Cmd, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return nil, fmt.Errorf("stub torn down")
+	}
+	cmd := snapshotShell(command)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	if w.live == nil {
+		w.live = map[*exec.Cmd]bool{}
+	}
+	w.live[cmd] = true
+	return cmd, nil
+}
+
+func (w *workShells) reap(cmd *exec.Cmd) {
+	_ = cmd.Wait()
+	w.mu.Lock()
+	delete(w.live, cmd)
+	w.mu.Unlock()
+}
+
+func (w *workShells) isStopped() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.stopped
+}
+
+// stop kills every shell still registered and refuses later starts.
+func (w *workShells) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+	for cmd := range w.live {
+		_ = cmd.Process.Kill()
+	}
+}
+
 // bannerSessionID is the id the exit banner offers — see the package doc.
 func bannerSessionID() string {
 	if b, err := os.ReadFile(os.Getenv("CLAUDE_STUB_SESSION_FILE")); err == nil {
@@ -263,6 +362,9 @@ func superviseListener(mu *sync.Mutex, listener **exec.Cmd, stopped *bool) {
 			return
 		}
 		cmd := exec.Command("muxcode", "inbox", "--poll", "--loop")
+		if snapshotShells() {
+			cmd = snapshotShell("muxcode inbox --poll --loop")
+		}
 		if err := cmd.Start(); err != nil {
 			mu.Unlock()
 			fmt.Printf("claude-stub: listener failed: %v\n", err)

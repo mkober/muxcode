@@ -50,7 +50,7 @@ func notSent(format string, args ...any) {
 func Send(args []string) {
 	if len(args) < 2 {
 		fmt.Fprintf(os.Stderr, "Usage: muxcode send <to> <action> (\"<payload>\" | - | --payload-file PATH) [--type TYPE] [--reply-to ID] [--no-notify] [--force] [--wait] [--track]\n")
-		fmt.Fprintf(os.Stderr, "  - reads the payload from stdin; --payload-file sends a file's content — either carries a long or multi-line payload on a one-line command\n")
+		fmt.Fprintf(os.Stderr, "  - (or --payload-file -) reads the payload from stdin; --payload-file sends a file's content — either carries a long or multi-line payload on a one-line command\n")
 		fmt.Fprintf(os.Stderr, "  --reply-to on a response must name the request it answers; an id naming no message is attached to your one open request from <to>, else the reply is refused (exit 1) and a reply command printed for each open request\n")
 		os.Exit(1)
 	}
@@ -760,8 +760,9 @@ func parseSendFlags(remaining []string) (sendFlags, error) {
 }
 
 // resolvePayload returns the payload from its one source — the inline
-// argument, `--payload-file <path>`, or stdin when the inline argument is `-`
-// — and whether it came by reference (file or stdin), which skips
+// argument, `--payload-file <path>`, or stdin when the inline argument or the
+// path is `-` (the Unix convention: on 2026-12-04 watch wrote
+// `--payload-file -` and was refused "open -: no such file") — and whether it came by reference (file or stdin), which skips
 // validatePayload's newline and length warnings: passing it by reference is
 // the remedy those warnings ask for, and the command line stays one line the
 // `Bash(muxcode *)` glob matches (MUX-010). A by-reference payload is sent
@@ -772,16 +773,16 @@ func resolvePayload(f sendFlags, stdin io.Reader) (payload string, byRef bool, e
 	switch {
 	case f.payloadFileSet && f.inlineSet:
 		return "", false, fmt.Errorf("give the payload once: --payload-file %s and an inline payload (%q) were both given", f.payloadFile, f.inline)
+	case (f.payloadFileSet && f.payloadFile == "-") || (f.inlineSet && f.inline == "-"):
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", false, fmt.Errorf("reading the payload from stdin: %w", err)
+		}
+		return string(data), true, nil
 	case f.payloadFileSet:
 		data, err := os.ReadFile(f.payloadFile)
 		if err != nil {
 			return "", false, fmt.Errorf("--payload-file %s: %w", f.payloadFile, err)
-		}
-		return string(data), true, nil
-	case f.inlineSet && f.inline == "-":
-		data, err := io.ReadAll(stdin)
-		if err != nil {
-			return "", false, fmt.Errorf("reading the payload from stdin: %w", err)
 		}
 		return string(data), true, nil
 	case f.inlineSet:

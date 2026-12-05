@@ -643,6 +643,26 @@ The session stays supervised meanwhile — its monitor and inbox listeners keep 
 | Genuinely frozen TUI | Kill the OS process (`-TERM`, then `-KILL`) and let the daemon restart it |
 | A Claude agent dead at its shell | `muxcode resume <role>` relaunches it into its conversation with the full launch flags (`--force` exits a live one first); not `muxcode session resume`, which prints memory summaries |
 
+### `muxcode diagnose`
+
+```bash
+muxcode diagnose <role> [--json] [--all]
+```
+
+Root-causes an unresponsive agent; the failure modes and the evidence it reads are in
+[Architecture → Agent diagnostics](architecture.md#agent-diagnostics). This section records the
+in-flight task output, added with MUX-253.
+
+- **`--json`**: each `in_flight_tasks` entry carries `live_work` (omitted when empty) — the role's
+  live background work: a `muxcode proc`, a spawn worker, or `shell pid <n>: <command>` for a Claude
+  background shell (`InFlightTaskEvidence.LiveWork`, filled by `CollectInFlightTasks`).
+- **Text report**: an `In-flight tasks: N` section, shown only when there are tasks. One line per
+  task, `[from→action] id (Ns old)`, followed by `waiting on live background work: <work>` when the
+  role has some.
+
+A task whose role is waiting on live work is the one the idle-task rescue declines — see
+[Daemon watchdogs](architecture.md#daemon-watchdogs).
+
 ### `muxcode delivery-ack`
 
 Roll the **receipt-based delivery cutover** ([delivery-acknowledgement](architecture.md#delivery-tracking)) — now the **default** — on or off at runtime, no daemon restart.
