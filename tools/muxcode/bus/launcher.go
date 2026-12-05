@@ -290,9 +290,8 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	LogLifecycle(session, "info", "launcher", "session-create",
 		fmt.Sprintf("Windows: %s", strings.Join(cfg.Windows, " ")))
 
-	// Create first window content
-	if err := createWindowContent(cfg, session, firstWin, projectDir); err != nil {
-		return fmt.Errorf("first window: %w", err)
+	if err := buildFirstWindow(cfg, session, firstWin, projectDir); err != nil {
+		return err
 	}
 
 	// Create remaining windows
@@ -345,6 +344,29 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 
 	// Attach or switch to session
 	return AttachToSession(session)
+}
+
+// buildFirstWindow fills a new session's first window, rolling the session
+// back when it cannot (rollBackSession).
+func buildFirstWindow(cfg *LauncherConfig, session, firstWin, projectDir string) error {
+	if err := createWindowContent(cfg, session, firstWin, projectDir); err != nil {
+		return rollBackSession(session, fmt.Errorf("first window: %w", err))
+	}
+	return nil
+}
+
+// rollBackSession kills a session whose first window could not be built, so
+// a retry starts a fresh session rather than attaching to one with no edit
+// agent (MUX-254 review). The daemon and monitor already started for it exit
+// on their own once the session is gone (daemon-session-gone, session-gone).
+// A failed kill is reported alongside cause.
+func rollBackSession(session string, cause error) error {
+	if err := TmuxKillSession(session); err != nil {
+		LogLifecycle(session, "warn", "launcher", "session-rollback-failed", fmt.Sprintf("%v; kill: %v", cause, err))
+		return fmt.Errorf("%w (session %s left incomplete; kill it before retrying: %v)", cause, session, err)
+	}
+	LogLifecycle(session, "warn", "launcher", "session-rolled-back", cause.Error())
+	return cause
 }
 
 // createWindowContent sets up the content (panes) for a window: pane 0

@@ -69,11 +69,12 @@ func Diagnose(args []string) {
 // diagnoseAll runs diagnosis for all diagnosable roles and prints a summary.
 func diagnoseAll(session string, jsonOutput bool) {
 	roles := bus.DiagnosableRoles()
+	tmux := bus.CollectTmuxServer(session)
 
 	if jsonOutput {
 		var reports []bus.DiagnosticReport
 		for _, role := range roles {
-			report := bus.CollectEvidence(session, role)
+			report := bus.CollectEvidenceWith(session, role, tmux)
 			report.Timeline = bus.BuildTimeline(session, role, 10)
 			bus.RunDiagnostics(&report)
 			reports = append(reports, report)
@@ -89,7 +90,7 @@ func diagnoseAll(session string, jsonOutput bool) {
 
 	hasCritical := false
 	for _, role := range roles {
-		report := bus.CollectEvidence(session, role)
+		report := bus.CollectEvidenceWith(session, role, tmux)
 		report.Timeline = bus.BuildTimeline(session, role, 10)
 		bus.RunDiagnostics(&report)
 		fmt.Println(bus.FormatDiagnosticSummary(&report))

@@ -95,9 +95,14 @@ func (l TmuxLoad) String() string {
 
 // TmuxFilesWarnPct is the share of the server's open-file limit at which the
 // daemon warns, before any pane fails. MUXCODE_TMUX_FILES_WARN_PCT, 1-100,
-// default 85.
+// default 85, from the environment, else the shell config files — so diagnose
+// and session status run by hand agree with the daemon the launcher started.
 func TmuxFilesWarnPct() int {
-	if n, err := strconv.Atoi(os.Getenv("MUXCODE_TMUX_FILES_WARN_PCT")); err == nil && n >= 1 && n <= 100 {
+	v := os.Getenv("MUXCODE_TMUX_FILES_WARN_PCT")
+	if v == "" {
+		v = GetShellConfig("")["MUXCODE_TMUX_FILES_WARN_PCT"]
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 100 {
 		return n
 	}
 	return 85
@@ -239,6 +244,7 @@ type TmuxEpisode struct {
 	Since   int64  `json:"since"`
 	Last    int64  `json:"last"`
 	Detail  string `json:"detail"`
+	Alerted bool   `json:"alerted"` // edit's alert for this episode was delivered
 }
 
 func tmuxEpisodePath(session string) string {
@@ -303,23 +309,33 @@ func tmuxLevelRank(level string) int {
 }
 
 // ReportTmuxExhaustion opens, escalates or renews the ceiling's episode and
-// reports whether it alerted. Opening or escalating writes one lifecycle row
-// (tmux-exhausted or tmux-files-warning) and sends edit one event naming the
-// remedies; a renewal — any report at or below the episode's level — only
-// advances its Last.
+// reports whether it opened or escalated one. Opening or escalating writes
+// one lifecycle row (tmux-exhausted or tmux-files-warning) and sends edit one
+// event naming the remedies; a renewal — any report at or below the
+// episode's level — advances its Last, and retries the alert only if the
+// episode's was never delivered (an inbox at its cap). The send runs under
+// the episode lock and its outcome is stored with the episode, so an alert
+// is delivered at most once per episode and is not lost to a full inbox; a
+// failed first send writes a tmux-alert-undelivered row.
 func ReportTmuxExhaustion(session, ceiling, level, detail string, now int64) bool {
-	opened := false
+	opened, undelivered := false, error(nil)
 	err := updateTmuxEpisodes(session, func(eps map[string]*TmuxEpisode) {
 		ep := eps[ceiling]
 		if ep != nil && tmuxLevelRank(ep.Level) >= tmuxLevelRank(level) {
 			ep.Last = max(ep.Last, now)
+			if !ep.Alerted {
+				ep.Alerted = sendTmuxAlert(session, ep) == nil
+			}
 			return
 		}
 		since := now
 		if ep != nil {
 			since = ep.Since
 		}
-		eps[ceiling] = &TmuxEpisode{Ceiling: ceiling, Level: level, Since: since, Last: now, Detail: detail}
+		ep = &TmuxEpisode{Ceiling: ceiling, Level: level, Since: since, Last: now, Detail: detail}
+		undelivered = sendTmuxAlert(session, ep)
+		ep.Alerted = undelivered == nil
+		eps[ceiling] = ep
 		opened = true
 	})
 	if err != nil {
@@ -328,14 +344,26 @@ func ReportTmuxExhaustion(session, ceiling, level, detail string, now int64) boo
 	if !opened {
 		return false
 	}
-	event, lead := "tmux-files-warning", "near the "+ceiling
+	event := "tmux-files-warning"
 	if level == TmuxLevelExhausted {
-		event, lead = "tmux-exhausted", ceiling+" reached — new panes, windows and workers fail"
+		event = "tmux-exhausted"
 	}
 	LogLifecycle(session, "warn", "tmux", event, fmt.Sprintf("%s: %s", ceiling, detail))
-	payload := fmt.Sprintf("tmux %s: %s. Remedies: %s", lead, detail, TmuxCeilingRemedies(ceiling))
-	_ = Send(session, NewMessage("daemon", "edit", "event", "tmux-exhaustion", payload, ""))
+	if undelivered != nil {
+		LogLifecycle(session, "warn", "tmux", "tmux-alert-undelivered",
+			fmt.Sprintf("%s alert to edit not delivered (%v); retried on the episode's next report", ceiling, undelivered))
+	}
 	return true
+}
+
+// sendTmuxAlert sends edit the episode's alert naming the remedies.
+func sendTmuxAlert(session string, ep *TmuxEpisode) error {
+	lead := "near the " + ep.Ceiling
+	if ep.Level == TmuxLevelExhausted {
+		lead = ep.Ceiling + " reached — new panes, windows and workers fail"
+	}
+	payload := fmt.Sprintf("tmux %s: %s. Remedies: %s", lead, ep.Detail, TmuxCeilingRemedies(ep.Ceiling))
+	return Send(session, NewMessage("daemon", "edit", "event", "tmux-exhaustion", payload, ""))
 }
 
 // TmuxCeilingRemedies names both ways out of a ceiling: use fewer panes, or

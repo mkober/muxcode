@@ -35,6 +35,11 @@ func tmuxExhaustSession(t *testing.T) (session string, load *TmuxLoad, loadErr *
 	useTempBusDir(t)
 	t.Setenv("MUXCODE_LIFECYCLE_LOG_DIR", t.TempDir())
 	t.Setenv("MUXCODE_TMUX_FILES_WARN_PCT", "")
+	emptyConfig := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(emptyConfig, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUXCODE_CONFIG", emptyConfig)
 	if err := os.MkdirAll(BusDir(exhaustSession), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +124,160 @@ func TestNoteTmuxFailureAlertsOncePerEpisode(t *testing.T) {
 	msgs, _ := Peek(session, "edit")
 	if len(msgs) != 1 || !strings.Contains(msgs[0].Payload, "launchctl limit maxfiles") || !strings.Contains(msgs[0].Payload, "close muxcode sessions") {
 		t.Errorf("alert does not name both remedies: %+v", msgs)
+	}
+}
+
+// Review comment 4809001698: an alert refused by edit's full inbox is not
+// lost — the episode records it undelivered, writes tmux-alert-undelivered,
+// and the next report delivers it once; later renewals send nothing.
+func TestTmuxAlertRetriedAfterFullInbox(t *testing.T) {
+	session, _, _ := tmuxExhaustSession(t)
+	for i := 0; i < InboxCap; i++ {
+		if err := Send(session, NewMessage("plan", "edit", "event", "filler", "x", "")); err != nil {
+			t.Fatalf("filling edit's inbox: %v", err)
+		}
+	}
+	NoteTmuxFailure(session, tmuxErr(filesFull))
+	if ep := episodeFor(session, TmuxCeilingFiles); ep == nil || ep.Alerted {
+		t.Fatalf("episode %+v — want it open and its alert undelivered", ep)
+	}
+	if countEvents(t, session, "tmux-alert-undelivered") != 1 || countEvents(t, session, "tmux-exhausted") != 1 {
+		t.Fatal("want one tmux-exhausted and one tmux-alert-undelivered row")
+	}
+	if err := os.Truncate(InboxPath(session, "edit"), 0); err != nil {
+		t.Fatal(err)
+	}
+	NoteTmuxFailure(session, tmuxErr(filesFull))
+	NoteTmuxFailure(session, tmuxErr(filesFull))
+	if n := InboxCount(session, "edit"); n != 1 {
+		t.Errorf("%d alerts after the inbox drained and two more failures, want 1", n)
+	}
+	if ep := episodeFor(session, TmuxCeilingFiles); ep == nil || !ep.Alerted {
+		t.Errorf("episode %+v — want its alert recorded delivered", ep)
+	}
+	if countEvents(t, session, "tmux-exhausted") != 1 {
+		t.Error("the retry wrote another tmux-exhausted row")
+	}
+}
+
+// statefulTmux puts on PATH a `tmux` that keeps sessions and windows in a
+// state dir: new-window adds one, kill-window and kill-session remove them,
+// list-windows and list-sessions read them. split-window fails with the
+// exhaustion text unless FAKE_SPLIT_OK is set; kills fail when FAKE_KILL_FAIL
+// is set. Everything else succeeds silently. Seeds session s with window
+// edit. Returns windows(), listing "session:window" lines, and seed(), which
+// replaces them.
+func statefulTmux(t *testing.T) (windows func() []string, seed func(lines ...string)) {
+	t.Helper()
+	dir, state := t.TempDir(), t.TempDir()
+	script := `#!/bin/sh
+S="` + state + `"
+cmd=$1; shift
+tgt=""; name=""
+while [ $# -gt 0 ]; do
+  case "$1" in -t) tgt=$2; shift ;; -n|-s) name=$2; shift ;; esac
+  shift
+done
+sess=${tgt%%:*}
+case "$cmd" in
+  new-window) echo "$sess:$name" >>"$S/windows" ;;
+  split-window) [ -n "$FAKE_SPLIT_OK" ] && { echo "%9"; exit 0; }; echo "` + filesFull + `" >&2; exit 1 ;;
+  kill-window|kill-session)
+    [ -n "$FAKE_KILL_FAIL" ] && { echo "kill refused" >&2; exit 1; }
+    if [ "$cmd" = kill-window ]; then grep -vxF "$tgt" "$S/windows" >"$S/w"; else grep -v "^$tgt:" "$S/windows" >"$S/w"; fi
+    mv "$S/w" "$S/windows" ;;
+  list-windows) grep "^$sess:" "$S/windows" | cut -d: -f2- ;;
+  list-sessions) cut -d: -f1 "$S/windows" | sort -u ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seed = func(lines ...string) {
+		if err := os.WriteFile(filepath.Join(state, "windows"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("s:edit")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/bin:/usr/bin")
+	t.Setenv("FAKE_SPLIT_OK", "")
+	t.Setenv("FAKE_KILL_FAIL", "")
+	oldRun, oldQuiet, oldOut := tmuxRunner, tmuxQuietRunner, tmuxOutputRunner
+	tmuxRunner, tmuxQuietRunner, tmuxOutputRunner = defaultTmuxRun, defaultTmuxRunQuiet, defaultTmuxOutput
+	t.Cleanup(func() { tmuxRunner, tmuxQuietRunner, tmuxOutputRunner = oldRun, oldQuiet, oldOut })
+	windows = func() []string {
+		data, _ := os.ReadFile(filepath.Join(state, "windows"))
+		return strings.Fields(string(data))
+	}
+	return windows, seed
+}
+
+// Review comment 4809001603: a hold window whose split fails is killed, so
+// the retry's tmuxWindowExists check finds none and builds it again; a
+// failed kill is reported. Negative control: a split that succeeds keeps it.
+func TestModeCreateAgentRollsBackOnSplitFailure(t *testing.T) {
+	tmuxExhaustSession(t)
+	windows, _ := statefulTmux(t)
+	agent := &ModeAgent{Mode: "auto", Role: "auto", HoldWindow: "auto-hold"}
+
+	err := modeCreateAgent("s", agent)
+	if err == nil || !strings.Contains(err.Error(), "Too many open files") {
+		t.Fatalf("modeCreateAgent: %v — want the split's failure", err)
+	}
+	if tmuxWindowExists("s", "auto-hold") {
+		t.Fatalf("the incomplete hold window survived (windows %v) — a retry would swap it in with no agent", windows())
+	}
+
+	t.Setenv("FAKE_KILL_FAIL", "1")
+	if err := modeCreateAgent("s", agent); err == nil || !strings.Contains(err.Error(), "left in place") {
+		t.Errorf("a failed rollback reported as %v — want the incomplete window named", err)
+	}
+
+	t.Setenv("FAKE_KILL_FAIL", "")
+	t.Setenv("FAKE_SPLIT_OK", "1")
+	if err := modeCreateAgent("s", &ModeAgent{Mode: "research", Role: "research", HoldWindow: "research-hold"}); err != nil {
+		t.Fatalf("control: modeCreateAgent with a working split: %v", err)
+	}
+	if !tmuxWindowExists("s", "research-hold") {
+		t.Error("control: a completed hold window was removed")
+	}
+}
+
+// Review comment 4809001575: a session whose first window cannot be built is
+// killed, so a retry finds no session and launches anew rather than
+// attaching to one with no edit agent. Negative control: a first window that
+// builds leaves the session in place.
+func TestBuildFirstWindowRollsBackTheSession(t *testing.T) {
+	tmuxExhaustSession(t)
+	windows, seed := statefulTmux(t)
+	cfg := &LauncherConfig{}
+
+	err := buildFirstWindow(cfg, "s", "edit", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "Too many open files") {
+		t.Fatalf("buildFirstWindow: %v — want the split's failure", err)
+	}
+	if got := windows(); len(got) != 0 {
+		t.Fatalf("session s survived its failed first window: %v", got)
+	}
+	if countEvents(t, "s", "session-rolled-back") != 1 {
+		t.Error("no session-rolled-back row")
+	}
+
+	seed("s:edit")
+	t.Setenv("FAKE_KILL_FAIL", "1")
+	if err := buildFirstWindow(cfg, "s", "edit", t.TempDir()); err == nil || !strings.Contains(err.Error(), "left incomplete") {
+		t.Errorf("a failed rollback reported as %v — want the incomplete session named", err)
+	}
+
+	seed("s:edit")
+	t.Setenv("FAKE_KILL_FAIL", "")
+	t.Setenv("FAKE_SPLIT_OK", "1")
+	if err := buildFirstWindow(cfg, "s", "edit", t.TempDir()); err != nil {
+		t.Fatalf("control: buildFirstWindow with a working split: %v", err)
+	}
+	if got := windows(); len(got) != 1 || got[0] != "s:edit" {
+		t.Errorf("control: a session whose first window built was changed: %v", got)
 	}
 }
 
@@ -274,6 +433,31 @@ func TestTmuxEpisodeHelperProcess(t *testing.T) {
 		}
 	}
 	NoteTmuxFailure(exhaustSession, tmuxErr(filesFull))
+}
+
+// The threshold comes from the environment, else the config file the daemon
+// would read; an out-of-range value falls back to 85.
+func TestTmuxFilesWarnPctResolution(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config")
+	t.Setenv("MUXCODE_CONFIG", cfg)
+	for _, c := range []struct {
+		env, file string
+		want      int
+	}{
+		{"", "", 85},
+		{"", "MUXCODE_TMUX_FILES_WARN_PCT=60\n", 60},
+		{"70", "MUXCODE_TMUX_FILES_WARN_PCT=60\n", 70},
+		{"", "MUXCODE_TMUX_FILES_WARN_PCT=0\n", 85},
+		{"150", "", 85},
+	} {
+		if err := os.WriteFile(cfg, []byte(c.file), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MUXCODE_TMUX_FILES_WARN_PCT", c.env)
+		if got := TmuxFilesWarnPct(); got != c.want {
+			t.Errorf("env %q, config %q: %d, want %d", c.env, c.file, got, c.want)
+		}
+	}
 }
 
 // An unreadable load is said once per stretch, not every pass.

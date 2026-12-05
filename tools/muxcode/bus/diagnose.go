@@ -341,6 +341,14 @@ func CollectDaemonState(session string) DaemonStateEvidence {
 
 // CollectEvidence orchestrates all evidence collectors for a role.
 func CollectEvidence(session, role string) DiagnosticReport {
+	return CollectEvidenceWith(session, role, CollectTmuxServer(session))
+}
+
+// CollectEvidenceWith is CollectEvidence with the tmux server's evidence
+// supplied: it is server-wide, so a batch over many roles (diagnose --all)
+// collects it once — an lsof per role, and a probe timeout per role on an
+// unresponsive server, otherwise.
+func CollectEvidenceWith(session, role string, tmux TmuxServerEvidence) DiagnosticReport {
 	return DiagnosticReport{
 		Role:          role,
 		Session:       session,
@@ -350,7 +358,7 @@ func CollectEvidence(session, role string) DiagnosticReport {
 		NotifyState:   CollectNotifyState(session, role),
 		DaemonState:   CollectDaemonState(session),
 		InFlightTasks: CollectInFlightTasks(session, role),
-		TmuxServer:    CollectTmuxServer(session),
+		TmuxServer:    tmux,
 	}
 }
 

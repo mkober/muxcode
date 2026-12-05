@@ -263,11 +263,12 @@ func remoteDiagnose(args []string) {
 
 func remoteDiagnoseAll(session string, jsonOutput bool) {
 	roles := bus.DiagnosableRoles()
+	tmux := bus.CollectTmuxServer(session)
 
 	if jsonOutput {
 		var reports []bus.DiagnosticReport
 		for _, role := range roles {
-			report := bus.CollectEvidence(session, role)
+			report := bus.CollectEvidenceWith(session, role, tmux)
 			report.Timeline = bus.BuildTimeline(session, role, 10)
 			bus.RunDiagnostics(&report)
 			reports = append(reports, report)
@@ -282,7 +283,7 @@ func remoteDiagnoseAll(session string, jsonOutput bool) {
 
 	hasCritical := false
 	for _, role := range roles {
-		report := bus.CollectEvidence(session, role)
+		report := bus.CollectEvidenceWith(session, role, tmux)
 		report.Timeline = bus.BuildTimeline(session, role, 10)
 		bus.RunDiagnostics(&report)
 		fmt.Println(bus.FormatDiagnosticSummary(&report))
@@ -469,8 +470,9 @@ func executeAllInboxes(session string) string {
 
 func executeDiagnoseAll(session string) string {
 	var b strings.Builder
+	tmux := bus.CollectTmuxServer(session)
 	for _, role := range bus.DiagnosableRoles() {
-		report := bus.CollectEvidence(session, role)
+		report := bus.CollectEvidenceWith(session, role, tmux)
 		report.Timeline = bus.BuildTimeline(session, role, 10)
 		bus.RunDiagnostics(&report)
 
