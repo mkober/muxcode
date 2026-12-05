@@ -312,7 +312,10 @@ func completeSpawnStart(session string, entry SpawnEntry) (SpawnEntry, error) {
 // against the cap — marked StopPending, and RefreshSpawnStatus retries the
 // stop (settleStartingSpawn), so no live worker escapes the registry or the
 // tree it runs in. No completion notice is owed: the caller has the error.
+// A cause that is tmux exhaustion is reported and comes back naming the
+// ceiling (NoteTmuxFailure, MUX-254), in the row and the caller's error.
 func abortSpawnStart(session string, entry SpawnEntry, cause error) error {
+	cause = NoteTmuxFailure(session, cause)
 	gone := true
 	if err := spawnKillWindowFn(session, entry.Window); err != nil && spawnWindowExistsFn(session, entry.Window) {
 		gone = false
@@ -398,14 +401,14 @@ func launchSpawnWindow(session string, entry SpawnEntry) error {
 		return fmt.Errorf("finding muxcode binary: %v", err)
 	}
 
-	if err := exec.Command("tmux", "new-window", "-t", session, "-n", spawnRole).Run(); err != nil {
-		return fmt.Errorf("creating tmux window: %v", err)
+	if err := runTmux(nil, nil, "new-window", "-t", session, "-n", spawnRole); err != nil {
+		return fmt.Errorf("creating tmux window: %w", err)
 	}
 	TmuxSetWindowOption(session+":"+spawnRole, "@display-name", "Worker")
 	TmuxSetWindowOption(session+":"+spawnRole, "@display-name-upper", "WORKER")
 
-	if err := exec.Command("tmux", "split-window", "-h", "-t", session+":"+spawnRole).Run(); err != nil {
-		return fmt.Errorf("splitting window: %v", err)
+	if err := runTmux(nil, nil, "split-window", "-h", "-t", session+":"+spawnRole); err != nil {
+		return fmt.Errorf("splitting window: %w", err)
 	}
 
 	// Stamp pane identity while creation-order indices still hold (MUX-117).
@@ -545,11 +548,11 @@ func CheckSpawnWindow(session, window string) bool {
 // the session's windows could not be listed — absence is proven only by a
 // listing that succeeded.
 func LookupSpawnWindow(session, window string) (bool, error) {
-	out, err := exec.Command("tmux", "list-windows", "-t", session, "-F", "#{window_name}").Output()
-	if err != nil {
+	var out bytes.Buffer
+	if err := runTmux(&out, nil, "list-windows", "-t", session, "-F", "#{window_name}"); err != nil {
 		return false, fmt.Errorf("tmux list-windows -t %s: %w", session, err)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out.String(), "\n") {
 		if strings.TrimSpace(line) == window {
 			return true, nil
 		}

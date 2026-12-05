@@ -621,7 +621,7 @@ func OpenModal(session, name, sizeFlag string) error {
 	}
 
 	args := BuildPopupArgs(cfg, session, sizeFlag)
-	return TmuxRun(args...)
+	return NoteTmuxFailure(session, TmuxRun(args...))
 }
 
 // IsModalOpen checks if a modal is currently displayed by verifying its PID file.

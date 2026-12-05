@@ -490,6 +490,63 @@ Manual tagging remains user-approved and goes through the commit agent. Automati
 replaced the earlier rule that *all* tagging was user-approved (2026-09-04, user-directed). Design and
 history: [MUX-138](requirements/backlog/MUX-138-github-versioning-releases.md).
 
+## tmux server open-file limit
+
+A tmux server can create only so many panes, and muxcode reaches that number sooner than most
+users of tmux: a muxcode session holds about 30 panes
+([MUX-254](requirements/completed/MUX-254-tmux-server-fd-exhaustion-fails-spawns-as-exit-status-1.md)).
+Two ceilings apply, and each fails pane creation with its own text.
+
+| Ceiling | What sets it | What tmux prints at it |
+|---------|--------------|------------------------|
+| The tmux server's open-file limit | The server inherits the soft limit of the process that starts it and keeps it for life. On macOS a terminal app inherits launchd's default, 256 | `create pane failed: fork failed: Too many open files` (`split-window`); `create window failed: fork failed: Too many open files` (`new-window`, `new-session`) |
+| The machine's pty ceiling | macOS `kern.tty.ptmx_max`, default 511; Linux `/proc/sys/kernel/pty/max`. Machine-wide, across every tmux server and terminal | `fork failed: Device not configured` |
+
+At the open-file limit, commands that start nothing — `list-windows`, `list-sessions`,
+`has-session`, `display-message`, `capture-pane`, `send-keys` — keep working, so running
+sessions carry on. Anything that needs a new descriptor fails: new panes, windows, sessions and
+workers, and also `run-shell` ("failed to run command").
+Closing one window frees the server at once. At a very low limit (48 in MUX-254's reproduction)
+the server can wedge instead: alive, and answering no client.
+
+### Reading it
+
+| Where | What it shows |
+|-------|---------------|
+| `muxcode session status` | `tmux server: pid N, F of L open files (P%, warns at 85%)`. Past the threshold, also `tmux warning: near the tmux server's open-file limit — <remedies>`. For each open episode, `tmux exhausted: <ceiling> since HH:MM:SS — <remedies>` (or `tmux warning: …`). When the load cannot be read: `tmux server: load unreadable (<why>)` |
+| `muxcode diagnose <role> --json` | The `tmux_server` field — see [`muxcode diagnose`](agent-bus.md#muxcode-diagnose) |
+| By hand, the limit | `tmux run-shell 'ulimit -n'` — the child inherits the server's limit. It fails once the server is exhausted |
+| By hand, the count | `lsof -p $(tmux display-message -p '#{pid}') \| wc -l` — a close upper figure; it also counts a header and a few non-descriptor rows |
+
+`launchctl limit maxfiles` and a shell's own `ulimit -n` are **not** readings of a running
+server: the first is only the default a new terminal inherits, and a shell inside a pane has its
+own, usually far higher, limit.
+
+### Raising it
+
+| System | Open-file limit | Pty ceiling |
+|--------|-----------------|-------------|
+| macOS | `sudo launchctl limit maxfiles 65536 unlimited`, then open a new terminal | `sudo sysctl -w kern.tty.ptmx_max=999` |
+| Linux | `nofile` in `/etc/security/limits.conf`, or `ulimit -n 65536` in the shell before it starts tmux | `/proc/sys/kernel/pty/max` |
+
+**A running server keeps the limit it started with.** After raising the open-file limit, restart
+the server from a shell that has the new limit: `tmux kill-server`, then relaunch. That closes
+every session on that server. The other remedy needs no restart: close sessions you no longer
+need. The pty ceiling takes effect without restarting anything.
+
+`install.sh` reports the shell's `ulimit -n` in its "Editor and multiplexer" step and warns
+below 1024, with the raise and restart steps.
+
+### The daemon's warning
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MUXCODE_TMUX_FILES_WARN_PCT` | `85` | The share of the server's open-file limit, 1 to 100, at which the daemon opens a warning episode — before any pane fails. A value outside that range falls back to the default |
+
+The check, its lifecycle rows and the alert to edit are described in
+[Architecture → tmux exhaustion](architecture.md#tmux-exhaustion). The pty ceiling has no early
+warning; it is reported when a pane first fails on it.
+
 ## Claude Code Permissions
 
 The `config/settings.json` template includes pre-approved permissions for common CLI commands. These are merged into `~/.claude/settings.json` during `install.sh` so agents can run standard commands without triggering interactive approval prompts.
@@ -538,6 +595,8 @@ Add project-specific permissions in `.claude/settings.local.json` (not committed
 ├── cron.jsonl             # Scheduled task entries
 ├── cron-history.jsonl     # Cron execution history
 ├── subscriptions.jsonl    # Event subscription definitions
+├── tmux-exhaustion.json   # Open tmux exhaustion episodes, one per ceiling (MUX-254)
+├── tmux-exhaustion.lock   # Lock serializing updates to the file above
 ├── webhook.pid            # Webhook server PID file (port:pid)
 └── watcher.keepalive      # Unix timestamp updated each daemon poll loop
 ```

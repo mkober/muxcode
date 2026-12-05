@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -21,22 +23,56 @@ var tmuxQuietRunner = defaultTmuxRunQuiet
 var tmuxOutputRunner = defaultTmuxOutput
 
 func defaultTmuxRun(args ...string) error {
-	cmd := exec.Command("tmux", args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	return runTmux(os.Stdout, os.Stderr, args...)
 }
 
+// defaultTmuxRunQuiet echoes nothing, so an expected failure ("no server
+// running") prints no noise; its text still reaches the error.
 func defaultTmuxRunQuiet(args ...string) error {
-	cmd := exec.Command("tmux", args...)
-	cmd.Stdout = os.Stdout
-	// stderr intentionally not set — discarded to suppress "no server running" noise
-	return cmd.Run()
+	return runTmux(os.Stdout, nil, args...)
 }
 
 func defaultTmuxOutput(args ...string) (string, error) {
-	out, err := exec.Command("tmux", args...).Output()
-	return strings.TrimSpace(string(out)), err
+	var out bytes.Buffer
+	err := runTmux(&out, nil, args...)
+	return strings.TrimSpace(out.String()), err
+}
+
+// TmuxError is a failed tmux command with what tmux printed on stderr — the
+// only place tmux names a cause ("create pane failed: fork failed: Too many
+// open files"); the exit status alone says "exit status 1" (MUX-254).
+// Unwrap yields the underlying *exec.ExitError or start error.
+type TmuxError struct {
+	Args   []string
+	Stderr string
+	Err    error
+}
+
+func (e *TmuxError) Error() string {
+	if e.Stderr == "" {
+		return e.Err.Error()
+	}
+	return e.Err.Error() + ": " + e.Stderr
+}
+
+func (e *TmuxError) Unwrap() error { return e.Err }
+
+// runTmux runs tmux with args, writing its stdout to stdout (nil discards)
+// and copying its stderr to echo when non-nil. A failure returns a
+// *TmuxError carrying the stderr text, so every caller's error names tmux's
+// own reason.
+func runTmux(stdout, echo io.Writer, args ...string) error {
+	var stderr bytes.Buffer
+	cmd := exec.Command("tmux", args...)
+	cmd.Stdout = stdout
+	cmd.Stderr = &stderr
+	if echo != nil {
+		cmd.Stderr = io.MultiWriter(&stderr, echo)
+	}
+	if err := cmd.Run(); err != nil {
+		return &TmuxError{Args: args, Stderr: strings.TrimSpace(stderr.String()), Err: err}
+	}
+	return nil
 }
 
 // TmuxRun executes a tmux command.

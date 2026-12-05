@@ -663,6 +663,27 @@ in-flight task output, added with MUX-253.
 A task whose role is waiting on live work is the one the idle-task rescue declines — see
 [Daemon watchdogs](architecture.md#daemon-watchdogs).
 
+**The tmux server** (MUX-254). Every report carries the tmux server's load and the session's open
+exhaustion episodes, whichever role is diagnosed — the server is shared.
+
+- **`--json`**: the `tmux_server` field.
+
+  | Key | Value |
+  |-----|-------|
+  | `load` | `{pid, open_files, limit}` — the server's pid, its open descriptors and its soft open-file limit. Omitted when the load could not be read |
+  | `unreadable` | Why the load could not be read. Omitted when it could |
+  | `warn_pct` | The warning share, `MUXCODE_TMUX_FILES_WARN_PCT` (85) |
+  | `episodes` | Open episodes, one per ceiling: `{ceiling, level, since, last, detail}`, with `level` `warning` or `exhausted` and the times in Unix seconds. Omitted when there are none |
+
+- **Finding**: failure mode `tmux-exhaustion`, raised when an episode is open or the load is at
+  or past the warning share. It is a warning near the limit and critical once any ceiling is
+  exhausted; the exhausted ceiling leads the summary, the evidence lists each episode and the
+  load, and the remediation lists each involved ceiling's remedies. No finding below the
+  threshold with no episode open.
+
+See [Architecture → tmux exhaustion](architecture.md#tmux-exhaustion) and
+[Configuration → tmux server open-file limit](configuration.md#tmux-server-open-file-limit).
+
 ### `muxcode delivery-ack`
 
 Roll the **receipt-based delivery cutover** ([delivery-acknowledgement](architecture.md#delivery-tracking)) — now the **default** — on or off at runtime, no daemon restart.
@@ -1794,6 +1815,13 @@ Before this, `--since` kept the default limit: `lifecycle show --since 8h` retur
 | daemon | plan-verify-graph-owned | info | A review reply answered a request a graph run dispatched, so the daemon sent plan no `verify-spec` — the run verifies its own review, through `update-spec` or `fix`: `review <id> answers graph run <run> node <node> — the run verifies it; no daemon verify-spec`. The movement marker is left unwritten (MUX-219). Distinct from `plan-verify-suppressed` ("nothing moved since last verify-spec") and `plan-verify-withheld` (the verdict gate) |
 | (sender) | reply-to-repaired | warn | A response's `--reply-to` named no message and was attached to the sender's one open request from the role replied to: `<from> replied to <to> with --reply-to <given>, which names no message; repaired to <id>, its one open request from <to>; its open requests: …`. Edit gets one `reply-to-repaired` event per sender and id (MUX-225) |
 | (sender) | reply-to-unknown | warn | The same, refused: the sender held no open request from that role, or more than one, so nothing was guessed — `…; refused, <n> open request(s) from <to>; its open requests: …`. Open requests are the sender's in-flight unanswered tracked tasks, plus requests it received by receipt, has not answered and that have no task record — a timed-out task keeps its receipt and is not open. The printed reply commands address each request's reply target. Edit gets one `reply-to-unknown` event per sender and id; a retry with the same id logs again and does not notify again |
+| tmux | tmux-exhausted | warn | A pane-creating tmux command failed on a ceiling — the tmux server's open-file limit ("Too many open files") or the machine's pty ceiling ("Device not configured"): `<ceiling>: <the error, with tmux's own text>`. Once per episode and ceiling, or once more when a warning escalates; edit gets one `tmux-exhaustion` event naming both remedies (MUX-254) |
+| tmux | tmux-files-warning | warn | The daemon's 60 s load check found the server at or past `MUXCODE_TMUX_FILES_WARN_PCT` (85) of its open-file limit, before any pane failed: `tmux server's open-file limit: tmux server pid <pid> holds <n> of <limit> open files (<p>%)`. Once per episode, with the same event to edit |
+| daemon | tmux-load-recovered | info | An episode ended: `<ceiling> episode (<level>, since HH:MM:SS) ended: <the load now>` when the load fell below the threshold, or `… ended: no new failure for 600s` for a pty episode or one whose load could not be read |
+| daemon | tmux-load-unreadable | info | The load check could not read the server's descriptor count or limit: `cannot tell how near the tmux server is to its open-file limit: <why> — exhaustion is still caught when a pane fails`. Once per unreadable stretch |
+
+MUX-254's rows are described in [Architecture → tmux exhaustion](architecture.md#tmux-exhaustion);
+its end-to-end test is `scripts/test-tmux-fd-exhaustion.sh`.
 
 **Rotation:** 1000 entries per file (configurable via `MUXCODE_LIFECYCLE_LOG_MAX` env var).
 
@@ -1840,7 +1868,17 @@ muxcode session compact "<summary>"
 muxcode session resume [role]
 ```
 
-- `status` — show session uptime and compact count
+- `status` — show session uptime and compact count, the daemon's build, and the tmux server's
+  load (MUX-254):
+
+  | Line | When |
+  |------|------|
+  | `tmux server: pid N, F of L open files (P%, warns at 85%)` | Always, when the load can be read |
+  | `tmux server: load unreadable (<why>)` | When it cannot |
+  | `tmux warning: near the tmux server's open-file limit — <remedies>` | The load is at or past `MUXCODE_TMUX_FILES_WARN_PCT` |
+  | `tmux exhausted: <ceiling> since HH:MM:SS — <remedies>` or `tmux warning: <ceiling> since …` | One per open episode — see [Architecture → tmux exhaustion](architecture.md#tmux-exhaustion) |
+
+  The limits and how to raise them: [Configuration → tmux server open-file limit](configuration.md#tmux-server-open-file-limit)
 - `compact "<summary>"` — save session summary to memory for restoration on restart
 - `resume [role]` — print the role's saved session summaries (defaults to the calling role). It restores
   **context**, not an agent — to relaunch a dead agent into its conversation, see [`muxcode resume`](#muxcode-resume)

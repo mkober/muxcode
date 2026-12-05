@@ -317,7 +317,9 @@ func modeCreateAgent(session string, agent *ModeAgent) error {
 		if projectDir != "" {
 			fallbackArgs = append(fallbackArgs, "-c", projectDir)
 		}
-		tmuxRun(fallbackArgs...)
+		if ferr := tmuxRunErr(fallbackArgs...); ferr != nil {
+			return fmt.Errorf("creating hold window %s: %w (at index 0: %v)", agent.HoldWindow, NoteTmuxFailure(session, ferr), err)
+		}
 	}
 
 	// Set display name for the status bar (used by #{@display-name} format).
@@ -341,7 +343,10 @@ func modeCreateAgent(session string, agent *ModeAgent) error {
 	if projectDir != "" {
 		splitArgs = append(splitArgs, "-c", projectDir)
 	}
-	tmuxRun(splitArgs...)
+	if err := tmuxRunErr(splitArgs...); err != nil {
+		return rollBackHoldWindow(session, agent.HoldWindow,
+			fmt.Errorf("splitting hold window %s: %w", agent.HoldWindow, NoteTmuxFailure(session, err)))
+	}
 
 	// Stamp pane identity while creation-order indices still hold (MUX-117).
 	if terr := TagWindowPanes(session, agent.HoldWindow); terr != nil && !errors.Is(terr, ErrPaneTagUnsupported) {
@@ -427,6 +432,17 @@ func tmuxWindowExists(session, window string) bool {
 // tmuxRun runs a tmux command, ignoring errors.
 func tmuxRun(args ...string) {
 	_ = TmuxRunQuiet(args...)
+}
+
+// rollBackHoldWindow kills a hold window left with only its console pane, so
+// a retry's modeSwitchTo finds no window and builds it again instead of
+// swapping in a window with no agent (MUX-254 review). A failed kill is
+// reported alongside cause.
+func rollBackHoldWindow(session, window string, cause error) error {
+	if err := tmuxRunErr("kill-window", "-t", session+":"+window); err != nil {
+		return fmt.Errorf("%w (incomplete hold window %s left in place: %v)", cause, window, err)
+	}
+	return cause
 }
 
 // tmuxRunErr runs a tmux command and returns any error. It stays quiet because

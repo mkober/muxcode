@@ -279,7 +279,7 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	firstWin := cfg.Windows[0]
 	newSessionEnv := append(busBaseEnvArgs(session), MemoryDirEnv+"="+memoryDir)
 	if err := TmuxNewSession(session, firstWin, projectDir, clientW, clientH, newSessionEnv...); err != nil {
-		return fmt.Errorf("new session: %w", err)
+		return fmt.Errorf("new session: %w", NoteTmuxFailure(session, err))
 	}
 	TmuxSetEnv(session, "BUS_SESSION", session)
 	TmuxSetEnv(session, BusDirEnv, BusDir(session))
@@ -290,15 +290,14 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	LogLifecycle(session, "info", "launcher", "session-create",
 		fmt.Sprintf("Windows: %s", strings.Join(cfg.Windows, " ")))
 
-	// Create first window content
-	if err := createWindowContent(cfg, session, firstWin, projectDir); err != nil {
-		return fmt.Errorf("first window: %w", err)
+	if err := buildFirstWindow(cfg, session, firstWin, projectDir); err != nil {
+		return err
 	}
 
 	// Create remaining windows
 	for _, win := range cfg.Windows[1:] {
 		if err := TmuxNewWindow(session, win, projectDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to create window %s: %v\n", win, err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to create window %s: %v\n", win, NoteTmuxFailure(session, err))
 			continue
 		}
 		if err := createWindowContent(cfg, session, win, projectDir); err != nil {
@@ -347,6 +346,29 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	return AttachToSession(session)
 }
 
+// buildFirstWindow fills a new session's first window, rolling the session
+// back when it cannot (rollBackSession).
+func buildFirstWindow(cfg *LauncherConfig, session, firstWin, projectDir string) error {
+	if err := createWindowContent(cfg, session, firstWin, projectDir); err != nil {
+		return rollBackSession(session, fmt.Errorf("first window: %w", err))
+	}
+	return nil
+}
+
+// rollBackSession kills a session whose first window could not be built, so
+// a retry starts a fresh session rather than attaching to one with no edit
+// agent (MUX-254 review). The daemon and monitor already started for it exit
+// on their own once the session is gone (daemon-session-gone, session-gone).
+// A failed kill is reported alongside cause.
+func rollBackSession(session string, cause error) error {
+	if err := TmuxKillSession(session); err != nil {
+		LogLifecycle(session, "warn", "launcher", "session-rollback-failed", fmt.Sprintf("%v; kill: %v", cause, err))
+		return fmt.Errorf("%w (session %s left incomplete; kill it before retrying: %v)", cause, session, err)
+	}
+	LogLifecycle(session, "warn", "launcher", "session-rolled-back", cause.Error())
+	return cause
+}
+
 // createWindowContent sets up the content (panes) for a window: pane 0
 // content first (addressed by the bare window target while it is the
 // only pane), then the split, then TagWindowPanes while creation-order
@@ -377,7 +399,9 @@ func createWindowContent(cfg *LauncherConfig, session, win, projectDir string) e
 		sendCommand(target, "muxcode console "+win)
 	}
 
-	TmuxSplitWindow(target, projectDir)
+	if err := TmuxSplitWindow(target, projectDir); err != nil {
+		return fmt.Errorf("splitting %s: %w", win, NoteTmuxFailure(session, err))
+	}
 
 	// Stamp pane identity while creation-order indices still hold (MUX-117).
 	if terr := TagWindowPanes(session, win); terr != nil && !errors.Is(terr, ErrPaneTagUnsupported) {

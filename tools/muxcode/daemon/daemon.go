@@ -57,6 +57,8 @@ type Daemon struct {
 	lastCleanupCheck      int64
 	lastDiskPressureCheck int64
 	diskBackoff           diskPressureBackoff // MUX-160: the ladder held after unclearable cycles
+	lastTmuxLoadCheck     int64
+	tmuxLoadWatch         bus.TmuxLoadWatch // MUX-254
 	lastAutoClearCheck    int64
 	lastPromptAgentStart  int64
 	childMu               sync.Mutex  // guards starting a child against the shutdown handler
@@ -430,6 +432,7 @@ func (d *Daemon) Run() error {
 		d.checkServeHealth()
 		d.checkCleanup()
 		d.checkDiskPressure()
+		d.checkTmuxLoad()
 		d.checkAutoClear()
 		d.checkPromptAgent()
 		d.checkTmuxSocket()
@@ -4720,6 +4723,23 @@ func (d *Daemon) handleDiskPressureResult(result *bus.DiskPressureResult, now, c
 		// the agent for something it can't fix, burning context repeatedly.
 		d.refreshInboxSizes()
 	}
+}
+
+// tmuxLoadCheckSecs paces the tmux server load check: an lsof of the server
+// per pass, and panes accrue over minutes, not seconds.
+const tmuxLoadCheckSecs int64 = 60
+
+// checkTmuxLoad warns edit before the tmux server runs out of open files and
+// ends an exhaustion episode once the load falls back (bus.TmuxLoadWatch,
+// MUX-254). The server is shared by every session on it, so each session's
+// daemon tells its own edit.
+func (d *Daemon) checkTmuxLoad() {
+	now := time.Now().Unix()
+	if now-d.lastTmuxLoadCheck < tmuxLoadCheckSecs {
+		return
+	}
+	d.lastTmuxLoadCheck = now
+	d.tmuxLoadWatch.Check(d.session, now)
 }
 
 // autoClearCheckSecs throttles the auto-clear scan; with a default 60s quiet

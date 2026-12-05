@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,8 +23,31 @@ type DiagnosticReport struct {
 	DaemonState DaemonStateEvidence `json:"daemon_state"`
 	// InFlightTasks is a consumer-visible JSON field (`diagnose --json`).
 	InFlightTasks []InFlightTaskEvidence `json:"in_flight_tasks"`
-	Timeline      []TimelineEvent        `json:"timeline"`
-	Findings      []DiagnosticFinding    `json:"findings"`
+	// TmuxServer is a consumer-visible JSON field (`diagnose --json`, MUX-254).
+	TmuxServer TmuxServerEvidence  `json:"tmux_server"`
+	Timeline   []TimelineEvent     `json:"timeline"`
+	Findings   []DiagnosticFinding `json:"findings"`
+}
+
+// TmuxServerEvidence is the tmux server's open-file load — or why it could
+// not be read — against the warning share, and the session's open exhaustion
+// episodes, one per ceiling (MUX-254).
+type TmuxServerEvidence struct {
+	Load       *TmuxLoad     `json:"load,omitempty"`
+	Unreadable string        `json:"unreadable,omitempty"`
+	WarnPct    int           `json:"warn_pct"`
+	Episodes   []TmuxEpisode `json:"episodes,omitempty"`
+}
+
+// CollectTmuxServer reads the tmux server's load and the session's episodes.
+func CollectTmuxServer(session string) TmuxServerEvidence {
+	ev := TmuxServerEvidence{WarnPct: TmuxFilesWarnPct(), Episodes: ReadTmuxEpisodes(session)}
+	if load, err := readTmuxLoadFn(); err != nil {
+		ev.Unreadable = err.Error()
+	} else {
+		ev.Load = &load
+	}
+	return ev
 }
 
 // InFlightTaskEvidence is one tracked task still in flight to the diagnosed
@@ -317,6 +341,14 @@ func CollectDaemonState(session string) DaemonStateEvidence {
 
 // CollectEvidence orchestrates all evidence collectors for a role.
 func CollectEvidence(session, role string) DiagnosticReport {
+	return CollectEvidenceWith(session, role, CollectTmuxServer(session))
+}
+
+// CollectEvidenceWith is CollectEvidence with the tmux server's evidence
+// supplied: it is server-wide, so a batch over many roles (diagnose --all)
+// collects it once — an lsof per role, and a probe timeout per role on an
+// unresponsive server, otherwise.
+func CollectEvidenceWith(session, role string, tmux TmuxServerEvidence) DiagnosticReport {
 	return DiagnosticReport{
 		Role:          role,
 		Session:       session,
@@ -326,6 +358,7 @@ func CollectEvidence(session, role string) DiagnosticReport {
 		NotifyState:   CollectNotifyState(session, role),
 		DaemonState:   CollectDaemonState(session),
 		InFlightTasks: CollectInFlightTasks(session, role),
+		TmuxServer:    tmux,
 	}
 }
 
@@ -601,7 +634,46 @@ var diagnosticChecks = []DiagnosticCheck{
 	checkActiveWithStaleMessages,
 	checkNoActionableMessages,
 	checkDaemonVersionMismatch,
+	checkTmuxServerLoad,
 	checkUnexplainedEvidence,
+}
+
+// checkTmuxServerLoad reports a tmux server at or near a ceiling (MUX-254):
+// an open exhaustion episode on either ceiling, or a load at or past the
+// warning share. New panes, windows and workers fail there, each as an
+// unexplained error. Any exhausted ceiling makes it critical and leads the
+// summary; each ceiling involved contributes its remedies.
+func checkTmuxServerLoad(report *DiagnosticReport) *DiagnosticFinding {
+	ts := report.TmuxServer
+	near := ts.Load != nil && ts.Load.Pct() >= ts.WarnPct
+	if len(ts.Episodes) == 0 && !near {
+		return nil
+	}
+	f := &DiagnosticFinding{Severity: "warning", FailureMode: "tmux-exhaustion"}
+	var ceilings []string
+	for _, ep := range ts.Episodes {
+		f.Evidence = append(f.Evidence, fmt.Sprintf("Episode: %s %s since %s — %s",
+			ep.Ceiling, ep.Level, time.Unix(ep.Since, 0).Format("15:04:05"), ep.Detail))
+		if ep.Level == TmuxLevelExhausted {
+			f.Severity = "critical"
+			ceilings = append([]string{ep.Ceiling}, ceilings...)
+		} else {
+			ceilings = append(ceilings, ep.Ceiling)
+		}
+	}
+	if near && !slices.Contains(ceilings, TmuxCeilingFiles) {
+		ceilings = append(ceilings, TmuxCeilingFiles)
+	}
+	if ts.Load != nil {
+		f.Evidence = append(f.Evidence, fmt.Sprintf("Load: %s; warns at %d%%", ts.Load, ts.WarnPct))
+	} else {
+		f.Evidence = append(f.Evidence, "Load: unreadable — "+ts.Unreadable)
+	}
+	f.Summary = "tmux is at or near the " + strings.Join(ceilings, " and the ") + " — new panes, windows and workers fail"
+	for _, c := range ceilings {
+		f.Remediation = append(f.Remediation, strings.Split(TmuxCeilingRemedies(c), "; ")...)
+	}
+	return f
 }
 
 // RunDiagnostics executes all diagnostic checks and populates report.Findings.
