@@ -279,7 +279,7 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	firstWin := cfg.Windows[0]
 	newSessionEnv := append(busBaseEnvArgs(session), MemoryDirEnv+"="+memoryDir)
 	if err := TmuxNewSession(session, firstWin, projectDir, clientW, clientH, newSessionEnv...); err != nil {
-		return fmt.Errorf("new session: %w", err)
+		return fmt.Errorf("new session: %w", NoteTmuxFailure(session, err))
 	}
 	TmuxSetEnv(session, "BUS_SESSION", session)
 	TmuxSetEnv(session, BusDirEnv, BusDir(session))
@@ -298,7 +298,7 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	// Create remaining windows
 	for _, win := range cfg.Windows[1:] {
 		if err := TmuxNewWindow(session, win, projectDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to create window %s: %v\n", win, err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to create window %s: %v\n", win, NoteTmuxFailure(session, err))
 			continue
 		}
 		if err := createWindowContent(cfg, session, win, projectDir); err != nil {
@@ -377,7 +377,9 @@ func createWindowContent(cfg *LauncherConfig, session, win, projectDir string) e
 		sendCommand(target, "muxcode console "+win)
 	}
 
-	TmuxSplitWindow(target, projectDir)
+	if err := TmuxSplitWindow(target, projectDir); err != nil {
+		return fmt.Errorf("splitting %s: %w", win, NoteTmuxFailure(session, err))
+	}
 
 	// Stamp pane identity while creation-order indices still hold (MUX-117).
 	if terr := TagWindowPanes(session, win); terr != nil && !errors.Is(terr, ErrPaneTagUnsupported) {

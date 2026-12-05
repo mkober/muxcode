@@ -95,7 +95,7 @@ func CreateControlPane(session, win string) error {
 		"-e", "BUS_SESSION="+session, "-e", BusDirEnv+"="+BusDir(session), "-P", "-F", "#{pane_id}",
 		"-t", target, controlPaneCommand())
 	if err != nil {
-		return err
+		return NoteTmuxFailure(session, err)
 	}
 	id := strings.TrimSpace(out)
 	if id == "" {

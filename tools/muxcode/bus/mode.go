@@ -317,7 +317,9 @@ func modeCreateAgent(session string, agent *ModeAgent) error {
 		if projectDir != "" {
 			fallbackArgs = append(fallbackArgs, "-c", projectDir)
 		}
-		tmuxRun(fallbackArgs...)
+		if ferr := tmuxRunErr(fallbackArgs...); ferr != nil {
+			return fmt.Errorf("creating hold window %s: %w (at index 0: %v)", agent.HoldWindow, NoteTmuxFailure(session, ferr), err)
+		}
 	}
 
 	// Set display name for the status bar (used by #{@display-name} format).
@@ -341,7 +343,9 @@ func modeCreateAgent(session string, agent *ModeAgent) error {
 	if projectDir != "" {
 		splitArgs = append(splitArgs, "-c", projectDir)
 	}
-	tmuxRun(splitArgs...)
+	if err := tmuxRunErr(splitArgs...); err != nil {
+		return fmt.Errorf("splitting hold window %s: %w", agent.HoldWindow, NoteTmuxFailure(session, err))
+	}
 
 	// Stamp pane identity while creation-order indices still hold (MUX-117).
 	if terr := TagWindowPanes(session, agent.HoldWindow); terr != nil && !errors.Is(terr, ErrPaneTagUnsupported) {

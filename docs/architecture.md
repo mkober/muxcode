@@ -553,9 +553,80 @@ Both read only `paneLiveTail()` — the live footer, not the scrollback `capture
 
 The guard sits at `ForceDeliver` **entry**, above the unnotified-inbox branch, so an ordinary pending row is withheld mid-turn too; `RedriveTask` repeats it so `deliver --force`, receipt-gap recovery and remote callers all inherit the rule. A busy pane is a **skip** — nil error with `Skipped` set, logged `deliver-skipped-busy`/`redrive-skipped-busy`/`stall-skipped-busy` — never the idle gate's error, and `--force` overrides the idle-prompt gate but never this one. `PaneHasIdlePrompt` is not sufficient on its own: Claude Code renders the `❯` composer *while a tool call runs*, and on 2026-09-09 the stall watchdog read that as idle and killed the run agent's integration script twice, 61 s apart.
 
+#### tmux exhaustion
+
+A tmux server at its open-file limit, or a machine at its pty ceiling, refuses new panes. Until
+[MUX-254](requirements/completed/MUX-254-tmux-server-fd-exhaustion-fails-spawns-as-exit-status-1.md)
+muxcode reported that as "splitting window: exit status 1" and warned of nothing beforehand. The
+limits themselves, and how to read and raise them, are in
+[Configuration → tmux server open-file limit](configuration.md#tmux-server-open-file-limit).
+
+**The error carries tmux's own words.** Every call through the shared runners goes through
+`runTmux` (`bus/tmux.go`), so a failure is a `*TmuxError` holding tmux's stderr; its text reads
+"<exit status>: <tmux's text>". `ClassifyTmuxExhaustion` (`bus/tmux_exhaust.go`) reads only a
+`TmuxError`'s stderr:
+
+| Text in tmux's stderr | Ceiling |
+|-----------------------|---------|
+| `Too many open files` | The tmux server's open-file limit |
+| `Device not configured` | The machine's pty ceiling |
+| Anything else | None — the error is returned as it is |
+
+The same text from muxcode's own file work is never blamed on tmux, since it is not a
+`TmuxError`.
+
+**Pane-creating calls report it.** `NoteTmuxFailure` wraps an exhaustion error as
+"<ceiling> reached — <tmux's error>" and reports the episode. It is called at spawn start
+(`abortSpawnStart`, so the `spawn-start-failed` row and the graph node's failure name the
+cause), session launch, window creation, the control pane, hold windows, modals and popups. A
+graph node whose worker cannot start fails on that first failure, as before
+(`failClosed`); what changed is that the failure says why.
+
+**One episode per ceiling.** Episodes live in `tmux-exhaustion.json` in the bus directory — a map
+keyed by ceiling, read by `diagnose` and `session status`.
+
+| Rule | How |
+|------|-----|
+| One row and one alert per episode, across processes | Every transition (open, escalate, renew, end) goes through `updateTmuxEpisodes`, which takes a lock on `tmux-exhaustion.lock` and rereads the file under it — the daemon and any CLI whose pane failed share the state |
+| Escalation | A warning that becomes an exhaustion writes one more row and alert. A renewal never demotes an episode |
+| Independence | The ceilings do not touch each other: a descriptor warning never changes a pty episode |
+
+Opening or escalating writes one lifecycle row and sends edit one event (action
+`tmux-exhaustion`) naming both remedies: close sessions, or raise the limit and restart the
+server. Renewals are silent.
+
+**The daemon's load check** (`checkTmuxLoad`, through `bus.TmuxLoadWatch`) runs every 60 s. Each
+probe is bounded by a 3 s timeout, so a wedged server cannot hang the daemon.
+
+| Reads | From |
+|-------|------|
+| Server pid | `tmux display-message -p '#{pid}'` |
+| Descriptor count | `/proc/<pid>/fd`, else `lsof -p <pid> -F f` |
+| Limit | `/proc/<pid>/limits`, else a `tmux run-shell 'ulimit -n'` child; cached per server pid, since a server's limit does not change and `run-shell` fails at exhaustion |
+
+| Reading | What the check does | Lifecycle row |
+|---------|---------------------|---------------|
+| At or past `MUXCODE_TMUX_FILES_WARN_PCT` (85) | Opens or renews an open-file warning | `tmux-files-warning` (source `tmux`), on opening |
+| A pane fails on a ceiling | Opens or escalates that ceiling's episode (from `NoteTmuxFailure`, not the check) | `tmux-exhausted` (source `tmux`) |
+| Below the threshold | Ends the open-file episode, unless a failure renewed it after the reading | `tmux-load-recovered` (source `daemon`) |
+| A pty episode, or any episode while the load is unreadable | Ends after 600 s without a new failure — the reading cannot see these recover | `tmux-load-recovered` |
+| The load cannot be read | Says so once per unreadable stretch; exhaustion is still caught when a pane fails | `tmux-load-unreadable` (source `daemon`) |
+
+The server is shared by every session on it, so each session's daemon tells its own edit. There
+is no early warning for the pty ceiling.
+
+**`muxcode diagnose`** adds a finding with failure mode `tmux-exhaustion` (`checkTmuxServerLoad`):
+a warning near the limit, critical when any ceiling is exhausted. An exhausted ceiling leads the
+summary, and each ceiling involved lists its remedies.
+
+Core code: `bus/tmux.go` (`runTmux`, `TmuxError`), `bus/tmux_exhaust.go`
+(`ClassifyTmuxExhaustion`, `NoteTmuxFailure`, `ReadTmuxLoad`, `ReportTmuxExhaustion`,
+`TmuxLoadWatch`, `FormatTmuxServerStatus`), `daemon/daemon.go` (`checkTmuxLoad`),
+`bus/diagnose.go` (`CollectTmuxServer`, `checkTmuxServerLoad`).
+
 ### Agent diagnostics
 
-`muxcode diagnose <role>` is the operator's root-cause tool for an agent that is not responding. It collects evidence from five sources — agent state, inbox, the notification pipeline, daemon health, and the lifecycle timeline — and pattern-matches against eighteen known failure modes: `no-consumer`, `consumed-unanswered`, stale notified IDs, missed send-keys, idle detection failure, daemon not waking, post-restart wake gap, provider mismatch, reload marker stuck, pending input blocking, active with stale messages, `wake-blocked-by-task`, no actionable messages, daemon dead, agent down, receipt gap, `binary-daemon-version-mismatch`, and unexplained stuck inbox. The report also lists the role's **in-flight tasks** (`in_flight_tasks` in `--json`), each with any answer already found and whether the shared wake gate blocks on it (fields `blocks_wake`, `received`, `stalled`, `redrives` and `watchdog_gave_up`, and since MUX-253 `live_work` — the role's live background work, shown in the text report as "waiting on live background work"). For a provider whose `IsIdle` is a constant rather than a pane reading (Codex, OpenCode — `idleProbeConstant`), `active-with-stale-messages` is not emitted: "not idle" is no evidence about such an agent, and on 2026-09-25 that finding sent the operator to look for a busy agent while the real blocker — an in-flight task the unforced wake refused on — went unnamed ([MUX-192](requirements/completed/MUX-192-stale-in-flight-task-starves-codex-delivery.md)). Those roles get `wake-blocked-by-task` instead, which fires only on the gate's own decision, names the blocking task and the listenerless road, keeps other tasks as context, and recommends `deliver --force` by task. Output is a Dracula-coloured report by default or JSON (`--json`); `--all` renders a summary table for every agent; the exit code is non-zero on a critical finding. Any agent may run it on a peer — edit runs `muxcode diagnose commit` when a delegation times out.
+`muxcode diagnose <role>` is the operator's root-cause tool for an agent that is not responding. It collects evidence from five sources — agent state, inbox, the notification pipeline, daemon health, and the lifecycle timeline — and pattern-matches against nineteen known failure modes: `no-consumer`, `consumed-unanswered`, stale notified IDs, missed send-keys, idle detection failure, daemon not waking, post-restart wake gap, provider mismatch, reload marker stuck, pending input blocking, active with stale messages, `wake-blocked-by-task`, no actionable messages, daemon dead, agent down, receipt gap, `binary-daemon-version-mismatch`, `tmux-exhaustion` (a tmux server at or near a ceiling, [MUX-254](#tmux-exhaustion)), and unexplained stuck inbox. The report also lists the role's **in-flight tasks** (`in_flight_tasks` in `--json`), each with any answer already found and whether the shared wake gate blocks on it (fields `blocks_wake`, `received`, `stalled`, `redrives` and `watchdog_gave_up`, and since MUX-253 `live_work` — the role's live background work, shown in the text report as "waiting on live background work"). For a provider whose `IsIdle` is a constant rather than a pane reading (Codex, OpenCode — `idleProbeConstant`), `active-with-stale-messages` is not emitted: "not idle" is no evidence about such an agent, and on 2026-09-25 that finding sent the operator to look for a busy agent while the real blocker — an in-flight task the unforced wake refused on — went unnamed ([MUX-192](requirements/completed/MUX-192-stale-in-flight-task-starves-codex-delivery.md)). Those roles get `wake-blocked-by-task` instead, which fires only on the gate's own decision, names the blocking task and the listenerless road, keeps other tasks as context, and recommends `deliver --force` by task. Output is a Dracula-coloured report by default or JSON (`--json`); `--all` renders a summary table for every agent; the exit code is non-zero on a critical finding. Any agent may run it on a peer — edit runs `muxcode diagnose commit` when a delegation times out.
 
 Three design rules keep the verdict honest, each learned from a wrong one:
 

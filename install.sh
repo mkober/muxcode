@@ -978,6 +978,24 @@ else
   ok "Created ~/.tmux.conf sourcing the muxcode config"
 fi
 
+# The tmux server inherits the open-file limit of the shell that starts it and
+# keeps it for life; at the limit every new pane fails "Too many open files"
+# (MUX-254). Each muxcode session holds about 30 panes.
+TMUX_FILES_MIN=1024
+tmux_files=$(ulimit -n 2>/dev/null || echo unknown)
+if [ "$tmux_files" = unlimited ] || { [ "$tmux_files" != unknown ] && [ "$tmux_files" -ge "$TMUX_FILES_MIN" ]; }; then
+  ok "Open-file limit $tmux_files — enough for several sessions on one tmux server"
+else
+  warn "Open-file limit $tmux_files — a tmux server started here runs out after a few sessions"
+  if [ "$(uname -s)" = Darwin ]; then
+    note "raise it: sudo launchctl limit maxfiles 65536 unlimited, then open a new terminal"
+  else
+    note "raise it: set nofile in /etc/security/limits.conf (or ulimit -n 65536 in your shell profile)"
+  fi
+  note "a running tmux server keeps the limit it started with — restart it after raising: tmux kill-server"
+  note "check a running server: muxcode session status (tmux server: N of M open files)"
+fi
+
 # --- Neovim (NVIM_APPNAME=muxcode; personal ~/.config/nvim is never touched) ---
 NVIM_CONFIGDIR="$HOME/.config/muxcode/nvim"
 install_nvim_config() {

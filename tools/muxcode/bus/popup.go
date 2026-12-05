@@ -102,5 +102,5 @@ func OpenPopup(session, name, sizeFlag string, args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown popup: %s (known: %s)", name, strings.Join(PopupNames(), ", "))
 	}
-	return TmuxRun(BuildPopupCommand(cfg, session, sizeFlag, args)...)
+	return NoteTmuxFailure(session, TmuxRun(BuildPopupCommand(cfg, session, sizeFlag, args)...))
 }
