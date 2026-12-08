@@ -78,15 +78,47 @@ func TestProviderInterface_Local(t *testing.T) {
 
 // --- ResolveProvider ---
 
-func TestResolveProvider_DefaultOpenCode(t *testing.T) {
+func pinCodexOnPath(t *testing.T, installed bool) {
+	t.Helper()
+	prev := codexOnPath
+	codexOnPath = func() bool { return installed }
+	t.Cleanup(func() { codexOnPath = prev })
+}
+
+func TestResolveProvider_DefaultCodex(t *testing.T) {
 	SetBusDirBase(t.TempDir()) // isolate from live session override files
 	defer ResetBusDirBase()
+	pinCodexOnPath(t, true)
 	t.Setenv("MUXCODE_AGENT_CLI", "")
 	t.Setenv("MUXCODE_BUILD_CLI", "")
 
 	p := ResolveProvider("build")
-	if p.Name() != "opencode" {
-		t.Errorf("default provider for build = %q, want opencode", p.Name())
+	if p.Name() != "codex" {
+		t.Errorf("default provider for build = %q, want codex", p.Name())
+	}
+}
+
+func TestRoleDefaultCLI(t *testing.T) {
+	codexRoles := []string{"build", "test", "review", "analyze", "analyst", "watch", "research"}
+	claudeRoles := []string{"edit", "auto", "plan", "docs", "commit", "git", "deploy", "run", "runner", "serve", "api", "pr-read", "webhook"}
+
+	pinCodexOnPath(t, true)
+	for _, role := range codexRoles {
+		if got := roleDefaultCLI(role); got != "codex" {
+			t.Errorf("roleDefaultCLI(%q) with codex installed = %q, want codex", role, got)
+		}
+	}
+	for _, role := range claudeRoles {
+		if got := roleDefaultCLI(role); got != "claude" {
+			t.Errorf("roleDefaultCLI(%q) with codex installed = %q, want claude", role, got)
+		}
+	}
+
+	pinCodexOnPath(t, false)
+	for _, role := range append(codexRoles, claudeRoles...) {
+		if got := roleDefaultCLI(role); got != "claude" {
+			t.Errorf("roleDefaultCLI(%q) without codex = %q, want claude", role, got)
+		}
 	}
 }
 
@@ -168,10 +200,10 @@ func TestResolveProviderCLI_Defaults(t *testing.T) {
 	t.Setenv("MUXCODE_AGENT_CLI", "")
 	t.Setenv("MUXCODE_BUILD_CLI", "")
 	t.Setenv("MUXCODE_EDIT_CLI", "")
+	pinCodexOnPath(t, true)
 
-	// Command-execution roles default to opencode
-	if got := ResolveProviderCLI("build"); got != "opencode" {
-		t.Errorf("ResolveProviderCLI(build) = %q, want opencode", got)
+	if got := ResolveProviderCLI("build"); got != "codex" {
+		t.Errorf("ResolveProviderCLI(build) = %q, want codex", got)
 	}
 	// Orchestration roles default to claude
 	if got := ResolveProviderCLI("edit"); got != "claude" {
@@ -549,7 +581,7 @@ func TestResolveProvider_HookGating(t *testing.T) {
 		role     string
 		wantHook bool
 	}{
-		{"default opencode no hooks", "MUXCODE_BUILD_CLI", "", "build", false},
+		{"default without codex is claude with hooks", "MUXCODE_BUILD_CLI", "", "build", true},
 		{"opencode no hooks", "MUXCODE_BUILD_CLI", "opencode", "build", false},
 		{"codex no hooks", "MUXCODE_BUILD_CLI", "codex", "build", false},
 		{"local no hooks", "MUXCODE_BUILD_CLI", "local", "build", false},
@@ -685,15 +717,15 @@ func TestIsAgentIdle_Local_AlwaysFalse(t *testing.T) {
 func TestAgentStatus_ProviderField(t *testing.T) {
 	SetBusDirBase(t.TempDir()) // isolate from live session override files
 	defer ResetBusDirBase()
-	// Default: command-execution roles show opencode
+	pinCodexOnPath(t, true)
 	t.Setenv("MUXCODE_AGENT_CLI", "")
 	t.Setenv("MUXCODE_BUILD_CLI", "")
 	t.Setenv("MUXCODE_TEST_CLI", "")
 	session := t.TempDir()
 
 	status := GetAgentStatus(session, "build")
-	if status.Provider != "opencode" {
-		t.Errorf("build provider = %q, want opencode", status.Provider)
+	if status.Provider != "codex" {
+		t.Errorf("build provider = %q, want codex", status.Provider)
 	}
 }
 

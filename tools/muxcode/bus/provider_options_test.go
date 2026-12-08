@@ -46,7 +46,7 @@ func TestAvailableProviders_Defaults(t *testing.T) {
 	}{
 		{"claude", "claude-sonnet-5-5"},
 		{"opencode", "opencode-go/minimax-m3"},
-		{"codex", "gpt-5.5"},
+		{"codex", "gpt-6.2-sol"},
 	}
 	for _, tt := range tests {
 		p := ProviderByCLI(providers, tt.cli)

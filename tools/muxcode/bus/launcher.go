@@ -225,6 +225,10 @@ func LaunchSession(cfg *LauncherConfig, projectDir, session string) error {
 	// Before any agent launches, so a new CLAUDE.md is in its context.
 	InitSessionProject(session, projectDir)
 
+	if !EnsureCodexSignIn(sessionRoles(cfg.Windows), os.Stdin, os.Stdout, stdinIsTerminal()) {
+		LogLifecycle(session, "warn", "launcher", "codex-not-signed-in", strings.Join(codexRolesOf(sessionRoles(cfg.Windows)), " "))
+	}
+
 	// Initialize mode cycle state for edit window (edit ↔ auto)
 	if err := WriteModeCycleState(session, DefaultModeCycleState()); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: write edit mode cycle: %v\n", err)

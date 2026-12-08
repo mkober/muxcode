@@ -26,12 +26,16 @@
 #                  sent SIGTERM under the lock still releases it
 #   make install — merges into $HOME/.claude/settings.json by default, passes
 #                  --upgrade, and only warns when it cannot write
+#   broken link  — a dangling settings file or directory is skipped naming the
+#                  link; make install under a dangling ~/.claude warns and
+#                  still completes; a live ~/.claude symlink (the control) is
+#                  merged and installed through
 # Coverage floor: the exact pass count.
 set -uo pipefail
 
 PASS=0
 FAIL=0
-EXPECTED_PASS=21
+EXPECTED_PASS=25
 
 for tool in jq python3 go make; do
   command -v "$tool" >/dev/null 2>&1 || { echo "SKIP: $tool is required"; exit 2; }
@@ -351,6 +355,53 @@ if [ "$rc" -eq 0 ] && grep -q "warning: muxcode hooks not merged" "$H/install.lo
   ok "an unwritable ~/.claude only warns: make install still exits 0"
 else
   fail "read-only ~/.claude: rc=$rc $(tail -5 "$H/install.log")"
+fi
+
+echo "=== 9. broken ~/.claude symlink ==="
+BD="$WORK/dangling-dir"
+ln -s "$WORK/gone-dir" "$BD"
+out=$(merge --upgrade "$TEMPLATE" "$BD/settings.json"); rc=$?
+if [ "$rc" -eq 0 ] && [[ "$out" == *"broken symlink (-> $WORK/gone-dir)"* ]] \
+    && [ ! -e "$WORK/gone-dir" ] && [ "$(readlink "$BD")" = "$WORK/gone-dir" ]; then
+  ok "a dangling settings directory is skipped naming the link and its target, nothing created"
+else
+  fail "dangling directory: rc=$rc out=$out"
+fi
+
+mkdir -p "$WORK/dangling-file"
+BF="$WORK/dangling-file/settings.json"
+ln -s "$WORK/gone.json" "$BF"
+out=$(merge --upgrade "$TEMPLATE" "$BF"); rc=$?
+if [ "$rc" -eq 0 ] && [[ "$out" == *"broken symlink (-> $WORK/gone.json)"* ]] \
+    && [ ! -e "$WORK/gone.json" ] && [ "$(readlink "$BF")" = "$WORK/gone.json" ]; then
+  ok "a dangling settings file is skipped naming the link and its target, nothing created"
+else
+  fail "dangling file: rc=$rc out=$out"
+fi
+
+H="$WORK/home-dangling"
+mkdir -p "$H"
+ln -s "$H/gone-claude" "$H/.claude"
+make_install "$H"; rc=$?
+if [ "$rc" -eq 0 ] && grep -q "^Claude settings: ~/.claude is a broken symlink" "$H/install.log" \
+    && grep -q "^warning: .*/.claude is a broken symlink .*Claude commands not installed" "$H/install.log" \
+    && [ "$(readlink "$H/.claude")" = "$H/gone-claude" ] && [ ! -e "$H/gone-claude" ] \
+    && [ -f "$H/.config/muxcode/nvim/init.lua" ]; then
+  ok "make install under a dangling ~/.claude warns twice, leaves the link, and still installs the nvim config"
+else
+  fail "make install, dangling ~/.claude: rc=$rc $(tail -5 "$H/install.log")"
+fi
+
+H="$WORK/home-livelink"
+mkdir -p "$H/real-claude"
+ln -s "$H/real-claude" "$H/.claude"
+write_fixture "$H/real-claude/settings.json"
+make_install "$H"; rc=$?
+if [ "$rc" -eq 0 ] && ! grep -q "broken symlink" "$H/install.log" \
+    && has_failure_hook "$H/real-claude/settings.json" && [ -d "$H/real-claude/commands" ]; then
+  ok "control: a live ~/.claude symlink is merged and installed through, with no broken-symlink line"
+else
+  fail "make install, live ~/.claude symlink: rc=$rc $(tail -5 "$H/install.log")"
 fi
 
 echo

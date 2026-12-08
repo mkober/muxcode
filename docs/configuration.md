@@ -30,7 +30,7 @@ MUXCODE_SHELL_INIT="source ~/.venv/bin/activate"
 | `MUXCODE_SCAN_DEPTH` | `3` | Max depth for project discovery via `find` |
 | `MUXCODE_EDITOR` | `nvim` | Editor command for the edit window |
 | `MUXCODE_NVIM_APPNAME` | `muxcode/nvim` | Neovim `NVIM_APPNAME` — isolates muxcode's nvim config from your personal `~/.config/nvim/` |
-| `MUXCODE_AGENT_CLI` | `claude` | Default AI CLI provider (`claude`, `opencode`, `codex`, or `local`) |
+| `MUXCODE_AGENT_CLI` | (unset → per-role default) | Session-wide AI CLI provider (`claude`, `opencode`, `codex`, or `local`). Unset, each role takes its built-in default — Codex for build, test, watch, review, analyze, research, Claude for the rest. **Setting it overrides those defaults for every role**. See [Multi-CLI providers](#multi-cli-providers) |
 | `MUXCODE_{ROLE}_CLI` | (unset) | Per-role AI CLI override (e.g. `MUXCODE_BUILD_CLI=opencode`). See [Multi-CLI providers](#multi-cli-providers) |
 | `MUXCODE_SHELL_INIT` | (empty) | Command to run in each new tmux pane (e.g. activate a virtualenv) |
 | `MUXCODE_AUTO_UPGRADE_DAEMONS_DISABLE` | (unset) | Set to `1` to skip the attach-time daemon freshness check. By default `muxcode <dir>` attaching to an **already-running** session rolls that session's daemon onto the installed binary first — the equivalent of `muxcode upgrade-daemons --session <name>`, so it is version-aware (a daemon already on this build is left alone) and never touches another session. Read by the launcher after the project's `.muxcode/config` is loaded, so it can be set per project. See [Attach-time daemon freshness check](architecture.md#attach-time-daemon-freshness-check) |
@@ -171,7 +171,7 @@ Each agent window independently resolves its AI CLI provider. A single session c
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MUXCODE_AGENT_CLI` | `claude` | Session-wide default provider (`claude`, `opencode`, `codex`, or `local`) |
+| `MUXCODE_AGENT_CLI` | (unset) | Session-wide provider (`claude`, `opencode`, `codex`, or `local`). Set, it wins over every role's built-in default — `MUXCODE_AGENT_CLI=claude` moves the six Codex-default roles to Claude |
 | `MUXCODE_{ROLE}_CLI` | (unset) | Per-role override (e.g. `MUXCODE_BUILD_CLI=opencode`, `MUXCODE_COMMIT_CLI=local`, `MUXCODE_ANALYZE_CLI=codex`) |
 
 Resolution order (first non-empty wins):
@@ -180,6 +180,41 @@ Resolution order (first non-empty wins):
 3. `MUXCODE_AGENT_CLI` — session-wide default
 4. Config file (`~/.config/muxcode/config`) — persistent, set by `muxcode config set`
 5. `roleDefaultCLI()` — built-in fallback
+
+Built-in defaults (`roleDefaultCLI`, `bus/provider.go`, 2026-12-08):
+
+| Roles | Default CLI |
+|-------|-------------|
+| `build`, `test`, `watch`, `review`, `analyze`, `research` | `codex` — falls back to `claude` when no `codex` binary is on PATH |
+| every other role (`edit`, `auto`, `plan`, `docs`, `commit`, `deploy`, `run`, `serve`, `api`, `pr-read`, `webhook`) | `claude` |
+
+OpenCode and `local` are opt-in only; OpenCode is no longer any role's default (the prompt role's backend, [Prompt-agent backend](#prompt-agent-backend), is a separate setting and unchanged). `commit`, `deploy`, `run` and `serve` stay on Claude because a default must hold in both Codex sandbox modes, and under `MUXCODE_CODEX_SANDBOX=workspace-write` Codex refuses `.git` writes, the ssh-agent and Docker sockets and `~/.aws`.
+
+### Codex model selection
+
+Built-in defaults by role (`RoleCodexModelDefault()`, `bus/launch.go`):
+
+| Roles | Default model |
+|-------|---------------|
+| `review` | `gpt-6.2-astra` |
+| `build`, `test`, `watch` | `gpt-6.1-terra` |
+| every other role on Codex | `gpt-6.2-sol` |
+
+Resolution (`resolveCodexModel`, first non-empty wins): `MUXCODE_{ROLE}_MODEL` (shared across providers) → `MUXCODE_{ROLE}_CODEX_MODEL` → `MUXCODE_CODEX_MODEL` (global) → built-in default.
+
+The provider selector's Codex list comes from the `[codex]` section of `config/models.conf` — `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, default `gpt-6.2-sol` — and the same list is compiled in as the fallback when no `models.conf` is found. **`gpt-5.5`, the previous default, is refused for ChatGPT sign-in since its 2026-10-14 retirement**; a refused model still launches a healthy-looking pane and fails on the agent's first request, so replace it in any `*_CODEX_MODEL` you set.
+
+### Codex sign-in at launch
+
+A fresh launch (`LaunchSession`) calls `EnsureCodexSignIn` (`bus/codex_signin.go`) once, before any agent starts, when any session role resolves to Codex — the configured windows, plus `research` when the `plan` window is present (`sessionRoles`). It runs `codex login status` (exit 0 signed in, 1 not).
+
+| Situation | Behaviour |
+|-----------|-----------|
+| No role on Codex, or already signed in | Nothing printed |
+| Signed out, a terminal on stdin | Prints `Codex is not signed in — used by: <roles>` and asks `Sign in now? [Y/n]`; yes or Enter runs `codex login` on your terminal, then re-checks |
+| Declined, sign-in failed, or no terminal | Warning naming the roles and both remedies — `codex login`, or `MUXCODE_<ROLE>_CLI=claude` — and a `codex-not-signed-in` lifecycle row (`warn`, source `launcher`) listing them |
+
+The check never changes a role's provider, so a declined sign-in leaves those roles on Codex until you sign in or override them. `muxcode reload` and the provider selector modal do not check.
 
 ### Codex hooks
 
@@ -228,7 +263,7 @@ muxcode config get build
 #   === build ===
 #   CLI:     opencode                       (runtime override)
 #   Model:   opencode-go/deepseek-v4-pro    (env: MUXCODE_BUILD_MODEL)
-#   Default: claude / claude-sonnet-5-5
+#   Default: codex / gpt-6.1-terra
 
 # List all roles
 muxcode config list
@@ -276,12 +311,13 @@ Example — mixed session via config file:
 
 ```bash
 # ~/.config/muxcode/config
-MUXCODE_AGENT_CLI=claude              # default: Claude Code
+# MUXCODE_AGENT_CLI left unset — each role keeps its built-in default
 MUXCODE_EDIT_CLI=opencode             # edit uses OpenCode + DeepSeek V4 Pro
-MUXCODE_BUILD_CLI=opencode            # build uses OpenCode
-MUXCODE_TEST_CLI=opencode             # test uses OpenCode
-MUXCODE_ANALYZE_CLI=codex             # analyze uses Codex CLI (no network; writes only in the repo and muxcode's state dirs)
-MUXCODE_COMMIT_CLI=claude             # commit writes .git/ and pushes — Codex protects .git, use Claude Code
+MUXCODE_BUILD_CLI=opencode            # build uses OpenCode instead of its Codex default
+MUXCODE_TEST_CLI=opencode             # test uses OpenCode instead of its Codex default
+MUXCODE_REVIEW_CODEX_MODEL=gpt-6.2-sol  # review stays on Codex, one tier down from gpt-6.2-astra
+MUXCODE_API_CLI=codex                 # api moves onto Codex
+# commit already defaults to Claude — it writes .git/ and pushes, which Codex refuses under workspace-write
 ```
 
 ### OpenCode edit agent

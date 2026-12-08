@@ -48,6 +48,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	gateAuthorityConfigPaths = func() []string { return nil }
+	codexOnPath = func() bool { return false }
 	dir, err := os.MkdirTemp("", "muxcode-lifecycle-test-")
 	if err != nil {
 		panic(err)

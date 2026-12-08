@@ -119,12 +119,19 @@ end
 
 -- ── Bootstrap lazy.nvim ───────────────────────────────────────────────────────
 
+-- Cloned into a per-process staging dir and renamed into place: a session's
+-- editors start together, and one must never see another's half-finished clone.
+local uv = vim.uv or vim.loop
 local lazypath = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
-if not (vim.uv or vim.loop).fs_stat(lazypath) then
+if not uv.fs_stat(lazypath) then
+  local staging = lazypath .. '.clone-' .. uv.os_getpid()
   vim.fn.system({
     'git', 'clone', '--filter=blob:none', '--branch=stable',
-    'https://github.com/folke/lazy.nvim.git', lazypath,
+    'https://github.com/folke/lazy.nvim.git', staging,
   })
+  if vim.v.shell_error ~= 0 or not uv.fs_rename(staging, lazypath) then
+    vim.fn.delete(staging, 'rf')
+  end
 end
 vim.opt.rtp:prepend(lazypath)
 

@@ -293,10 +293,10 @@ func TestResolveProviderCLI_DefaultWithNoOverride(t *testing.T) {
 	t.Setenv("MUXCODE_AGENT_CLI", "")
 	t.Setenv("MUXCODE_BUILD_CLI", "")
 
-	// build defaults to opencode
+	pinCodexOnPath(t, true)
 	cli := ResolveProviderCLI("build")
-	if cli != "opencode" {
-		t.Errorf("ResolveProviderCLI = %q, want opencode (default)", cli)
+	if cli != "codex" {
+		t.Errorf("ResolveProviderCLI = %q, want codex (default)", cli)
 	}
 
 	// edit defaults to claude

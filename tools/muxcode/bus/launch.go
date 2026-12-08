@@ -213,10 +213,21 @@ func RoleCodexModelEnvVar(role string) string {
 	}
 }
 
-// RoleCodexModelDefault returns the default Codex model for a role.
-// All roles default to gpt-5.5.
+// RoleCodexModelDefault returns the default Codex model for a role:
+// review → gpt-6.2-astra (the top tier, where a missed defect costs most),
+// build/test/watch → gpt-6.1-terra (fast command execution), everything else →
+// gpt-6.2-sol. All three were verified against a ChatGPT-signed-in codex 0.174
+// on 2026-12-08; gpt-5.5, the previous default, is refused there since its
+// 2026-10-14 retirement, and a refused model fails on the agent's first request.
 func RoleCodexModelDefault(role string) string {
-	return "gpt-5.5"
+	switch role {
+	case "review":
+		return "gpt-6.2-astra"
+	case "build", "test", "watch":
+		return "gpt-6.1-terra"
+	default:
+		return "gpt-6.2-sol"
+	}
 }
 
 // RoleClaudeModelDefault returns the default Claude model for a role.

@@ -97,28 +97,37 @@ Additional roles that share a host agent's window or are available as opt-in:
 
 ### Default model assignments
 
-Out of the box, MuxCode uses Claude Code for orchestration roles and OpenCode for command-execution roles:
+Out of the box, MuxCode uses Codex CLI for the build, test, watch, review, analyze and research roles and Claude Code for every other role (`roleDefaultCLI`, `tools/muxcode/bus/provider.go`):
 
-| Role                                             | Default CLI | Default model                   |
-| ------------------------------------------------ | ----------- | ------------------------------- |
-| edit                                             | Claude Code | `claude-fable-5-2`             |
-| plan                                             | Claude Code | `claude-opus-5-5`             |
-| review, analyze                                  | OpenCode    | `opencode-go/qwen3.7-plus`     |
-| build, test, serve, deploy, run, watch, commit   | OpenCode    | `opencode-go/minimax-m3`       |
-| api                                              | Claude Code | `claude-sonnet-5-5`            |
+| Role                                                   | Default CLI | Default model                   |
+| ------------------------------------------------------ | ----------- | ------------------------------- |
+| review                                                 | Codex CLI   | `gpt-6.2-astra`                 |
+| build, test, watch                                     | Codex CLI   | `gpt-6.1-terra`                 |
+| analyze, research                                      | Codex CLI   | `gpt-6.2-sol`                   |
+| edit, auto                                             | Claude Code | `claude-fable-5-2`              |
+| plan (hosts docs)                                      | Claude Code | `claude-opus-5-5`               |
+| commit, deploy, run, serve, api                        | Claude Code | `claude-sonnet-5-5`             |
+| pr-read, webhook                                       | Claude Code | Claude Code's own default       |
 
-OpenCode Go models are available through [OpenCode Go](https://opencode.ai/go). Override the model per role with `MUXCODE_{ROLE}_MODEL` for OpenCode roles (e.g. `MUXCODE_BUILD_MODEL=opencode-go/minimax-m3`) or `MUXCODE_{ROLE}_CLAUDE_MODEL` for Claude Code roles. Override the CLI provider per role with `MUXCODE_{ROLE}_CLI`.
+- **No `codex` on PATH** — the six Codex-default roles fall back to Claude Code (review and analyze on `claude-opus-5-5`, build, test and watch on `claude-sonnet-5-5`, research on Claude Code's own default), so a machine without Codex launches working agents rather than dead panes.
+- **commit, deploy, run and serve stay on Claude** — a default has to hold in both Codex sandbox modes, and under `MUXCODE_CODEX_SANDBOX=workspace-write` Codex refuses `.git` writes, the ssh-agent and Docker sockets and `~/.aws`.
+- **OpenCode and the local harness are opt-in only** — set `MUXCODE_{ROLE}_CLI=opencode` or `local`. OpenCode is no longer any role's default (the prompt role's own `MUXCODE_PROMPT_BACKEND` is a separate setting and unchanged).
+- **`gpt-5.5`, the previous Codex default, is refused for ChatGPT sign-in since its 2026-10-14 retirement** — a refused model fails on the agent's first request, so replace it in any `MUXCODE_{ROLE}_CODEX_MODEL` you set.
+
+Override the model per role with `MUXCODE_{ROLE}_CODEX_MODEL` (Codex), `MUXCODE_{ROLE}_CLAUDE_MODEL` (Claude Code) or `MUXCODE_{ROLE}_MODEL` (OpenCode/local; OpenCode Go models are available through [OpenCode Go](https://opencode.ai/go)). Override the CLI provider per role with `MUXCODE_{ROLE}_CLI`.
+
+**Codex sign-in at launch.** When any role in a new session resolves to Codex, the launcher runs `codex login status` before any agent starts. If Codex is not signed in and you are at a terminal, it asks `Sign in now? [Y/n]` and runs `codex login`. A declined or failed sign-in, or a launch with no terminal, prints a warning naming the affected roles and both remedies — `codex login`, or `MUXCODE_<ROLE>_CLI=claude` — and logs a `codex-not-signed-in` lifecycle row. The roles' provider is never changed for you. Reloads and the provider selector do not check.
 
 ### Recommended multi-provider configuration
 
-The defaults above already provide a cost-effective split — Claude Code for orchestration (edit, plan) and OpenCode with role-specific models for everything else. To further customize, add Codex CLI for reasoning-heavy roles:
+The defaults above already split the work — Codex for the chain-driven and reasoning roles, Claude Code for orchestration, git and execution against credentials. To further customize, move high-volume command roles to OpenCode or trim cost on Claude roles:
 
 ```bash
 # ~/.config/muxcode/config or .muxcode/config
 
-# Reasoning-heavy roles — Codex CLI with gpt-5.5
-MUXCODE_REVIEW_CLI=codex
-MUXCODE_ANALYZE_CLI=codex
+# Opt-in — high-volume command roles on OpenCode
+MUXCODE_BUILD_CLI=opencode
+MUXCODE_BUILD_MODEL=opencode-go/minimax-m3
 
 # Cost optimization — use Haiku for API role
 MUXCODE_API_CLAUDE_MODEL=claude-haiku-5-5
@@ -129,15 +138,16 @@ This gives you:
 | Role     | Provider    | Model              | Why                                                      |
 | -------- | ----------- | ------------------ | -------------------------------------------------------- |
 | edit     | Claude Code | Fable 5.2          | Full hook support, orchestration, code editing            |
-| commit   | OpenCode    | MiniMax M3         | Git operations — prompt-instructed chains                |
-| build    | OpenCode    | MiniMax M3         | Runs `./build.sh` — structured commands, no hooks needed |
-| test     | OpenCode    | MiniMax M3         | Runs `./test.sh` — structured commands, no hooks needed  |
-| serve    | OpenCode    | MiniMax M3         | Dev server lifecycle — start, monitor, restart            |
-| deploy   | OpenCode    | MiniMax M3         | Runs CDK/terraform — command execution role              |
-| run      | OpenCode    | MiniMax M3         | Ad-hoc commands — capable free model                     |
-| watch    | OpenCode    | MiniMax M3         | Log tailing — lightweight, read-only                     |
-| review   | Codex CLI   | gpt-5.5      | Deep code reasoning, thorough diff analysis              |
-| analyze  | Codex CLI   | gpt-5.5      | Codebase-wide analysis, pattern detection                |
+| commit   | Claude Code | Sonnet 5.5         | Git operations — `.git` writes, hook-driven chain hygiene |
+| build    | OpenCode    | MiniMax M3         | Runs `./build.sh` — opted in above                        |
+| test     | Codex CLI   | gpt-6.1-terra      | Runs `./test.sh` — fast command execution                 |
+| serve    | Claude Code | Sonnet 5.5         | Dev server lifecycle — start, monitor, restart            |
+| deploy   | Claude Code | Sonnet 5.5         | Runs CDK/terraform — needs `~/.aws` and sockets           |
+| run      | Claude Code | Sonnet 5.5         | Ad-hoc commands                                           |
+| watch    | Codex CLI   | gpt-6.1-terra      | Log tailing — lightweight, read-only                      |
+| review   | Codex CLI   | gpt-6.2-astra      | Deep code reasoning, thorough diff analysis               |
+| analyze  | Codex CLI   | gpt-6.2-sol        | Codebase-wide analysis, pattern detection                 |
+| api      | Claude Code | Haiku 5.5          | Cost-optimized above                                      |
 
 **Provider tradeoffs:**
 
@@ -145,19 +155,19 @@ This gives you:
 | ---------- | ----- | ---------------- | -------------- | ------- | ---------------------------------- |
 | Claude Code | Yes   | Deterministic    | Yes            | No      | Edit, commit — need hooks + control |
 | OpenCode   | No    | Prompt-instructed | Limited        | No      | Build, test, deploy — command execution |
-| Codex CLI  | No    | Prompt-instructed | Heuristic      | Yes     | Review, analyze — read-only reasoning  |
+| Codex CLI  | Yes (hook road, default) | Deterministic | Heuristic | Opt-in | Build, test, watch, review, analyze, research — the default |
 | Local LLM  | No    | Prompt-instructed | No             | No      | Cost-sensitive structured commands  |
 
-**Codex CLI sandbox restriction:** Codex CLI sandboxes all filesystem writes and blocks outbound network access. This makes it unsuitable for roles that write to `.git` (commit) or push to remotes. Use Claude Code or OpenCode for git operations. Codex is best for read-only roles like review and analyze.
+**Codex CLI sandbox:** Codex roles launch with no sandbox by default (`-s danger-full-access`). `MUXCODE_CODEX_SANDBOX=workspace-write` restores it, and under it Codex refuses `.git` writes, the ssh-agent and Docker sockets and `~/.aws` — which is why commit, deploy, run and serve default to Claude Code in both modes. See [Configuration](docs/configuration.md).
 
 Any role can use any provider. Set `MUXCODE_{ROLE}_CLI` to `claude`, `opencode`, `codex`, or `local`:
 
 - `MUXCODE_{ROLE}_CLI=claude` — Claude Code (full hook support, deterministic chains)
 - `MUXCODE_{ROLE}_CLI=opencode` — OpenCode TUI (multi-provider LLM access, autonomous context management)
-- `MUXCODE_{ROLE}_CLI=codex` — Codex CLI (OpenAI models, sandboxed — read-only roles only)
+- `MUXCODE_{ROLE}_CLI=codex` — Codex CLI (OpenAI models; default for build, test, watch, review, analyze, research)
 - `MUXCODE_{ROLE}_CLI=local` — Local LLM via Ollama (free, structured commands)
 
-Per-role model selection is also supported via `MUXCODE_{ROLE}_CLAUDE_MODEL` (Claude Code), `MUXCODE_{ROLE}_CODEX_MODEL` (Codex CLI, default `gpt-5.5`), or `MUXCODE_{ROLE}_MODEL` (OpenCode/local, falls back to `MUXCODE_OLLAMA_MODEL`, default `qwen3:4b`). If Ollama is unreachable at launch, affected agents fall back to Claude Code automatically.
+Per-role model selection is also supported via `MUXCODE_{ROLE}_CLAUDE_MODEL` (Claude Code), `MUXCODE_{ROLE}_CODEX_MODEL` (Codex CLI, default `gpt-6.2-astra` for review, `gpt-6.1-terra` for build/test/watch, `gpt-6.2-sol` otherwise), or `MUXCODE_{ROLE}_MODEL` (OpenCode/local, falls back to `MUXCODE_OLLAMA_MODEL`, default `qwen3:4b`). If Ollama is unreachable at launch, affected agents fall back to Claude Code automatically.
 
 Each agent has constrained tool permissions — the build agent can run builds but can't edit files, the commit agent can run git but can't deploy infrastructure. This separation prevents agents from stepping on each other. Tool profiles are automatically translated to each provider's permission format (Claude Code's `--allowedTools`, OpenCode's `permission` blocks, or the harness's `IsToolAllowed()`).
 
@@ -167,7 +177,7 @@ You can customize or replace any agent by dropping a markdown file in `.claude/a
 
 When assigning models, balance two axes — **capability** (reasoning/code quality) and **throughput/cost** (request quota) — against what each role actually does. The decision principle: **use Claude where hooks and reasoning compound (edit, deploy, high-stakes review); offload high-volume, low-reasoning roles to OpenCode's cheap, high-quota models.** Match the model's quota to how often the role fires — chain-driven roles (build, test, watch) burn requests fast, so they belong on the highest-quota models, not the flagships.
 
-Claude vs OpenCode, role by role:
+The [shipped defaults](#default-model-assignments) already apply this with Codex and Claude: the chain-driven roles run on Codex's fast tier (`gpt-6.1-terra`), review on its top tier (`gpt-6.2-astra`), and the roles that need git, credentials or orchestration on Claude. The table below is for trading those defaults for OpenCode's cheaper quota, role by role:
 
 | Role          | Recommended            | Why                                                                                   |
 | ------------- | ---------------------- | ------------------------------------------------------------------------------------- |
@@ -183,7 +193,7 @@ Claude vs OpenCode, role by role:
 
 **Rough quality ranking:** `opus` ≳ `sonnet` ≈ `deepseek-v4-pro` > `minimax-m3` ≈ `qwen3.x-plus` > `haiku` ≈ `mimo-v2.5`. Claude's top end edges out OpenCode's, but DeepSeek V4 Pro is competitive at the workhorse tier.
 
-**The real tradeoff is hooks vs. cost, not raw capability.** Claude Code gives native deterministic chains (build→test→review by exit code) and hook-enforced guards; OpenCode gives cheaper high-volume throughput via prompt-instructed chains, at the price of graceful-degradation fragility (mitigated by the daemon's stuck-provider auto-reload watchdog). For never-exiting processes (serve's `pnpm dev`, watch's `tail -f`), the dominant reliability factor is the agent staying deliverable (run them as background `muxcode proc`), which is independent of model choice — so pick those roles purely on cost.
+**The real tradeoff is hooks vs. cost, not raw capability.** Claude Code and Codex CLI (on its default hook road) give native deterministic chains (build→test→review by exit code) and hook-enforced guards; OpenCode gives cheaper high-volume throughput via prompt-instructed chains, at the price of graceful-degradation fragility (mitigated by the daemon's stuck-provider auto-reload watchdog). For never-exiting processes (serve's `pnpm dev`, watch's `tail -f`), the dominant reliability factor is the agent staying deliverable (run them as background `muxcode proc`), which is independent of model choice — so pick those roles purely on cost.
 
 ## Key features
 
@@ -191,9 +201,9 @@ Claude vs OpenCode, role by role:
 - **Provider interface** — Abstraction layer (`bus/provider.go`) encapsulating all CLI-specific behavior: launch, idle detection, notifications, lifecycle management, and agent configuration
 - **Claude Code provider** — Full integration: hook-driven chains, idle prompt detection, startup acceptance, `/compact` injection, `--allowedTools` permissions
 - **OpenCode provider** — TUI mode integration: bare `opencode` binary launch, box-drawing frame detection, display-message notifications, auto-compact, permission block generation. Multi-provider LLM access (Anthropic, OpenAI, Google, Groq, Bedrock)
-- **Codex CLI provider** — Automatic approval mode: `codex -a never --no-alt-screen` launch, `.codex/AGENTS.md` generation, send-keys wake-up with message payload injection, heuristic task completion detection
+- **Codex CLI provider** — Automatic approval mode: `codex -a never --no-alt-screen` launch, `.codex/AGENTS.md` generation. On the hook road (the default for codex ≥ 0.153) chains, guards and history fire from `.codex/hooks.json` and messages are delivered through hooks, never typed into the pane; with `MUXCODE_CODEX_HOOKS=0` it falls back to send-keys wake-up with payload injection and heuristic task completion detection. A launch that needs Codex while it is signed out offers `codex login`
 - **Per-agent provider assignment** — Each tmux window independently resolves its CLI via `MUXCODE_{ROLE}_CLI`. A single session can mix Claude Code, OpenCode, Codex CLI, and local LLM agents
-- **Graceful degradation** — Non-hook providers (OpenCode, Codex CLI, local LLM) degrade gracefully: chains disabled (system prompt instructs bus messaging instead), idle detection skipped, tool profiles translated to provider-native permission format
+- **Graceful degradation** — Non-hook providers (OpenCode, Codex CLI with hooks off, local LLM) degrade gracefully: chains disabled (system prompt instructs bus messaging instead), idle detection skipped, tool profiles translated to provider-native permission format
 - **Hot reload** — Switch any agent's CLI provider or model at runtime without restarting the session. `muxcode reload <role> --cli opencode --model opencode-go/mimo-v2.5-pro` gracefully stops the agent, writes session-scoped runtime overrides, and relaunches. Provider selector modal (`Prefix + R`) provides a visual TUI for browsing installed providers and models. Persistent config via `muxcode config set/get/list` with full resolution chain: runtime override → per-role env → global env → config file → default
 - **Interactive installer** — `install.sh` detects and offers to install Claude Code, OpenCode, and Codex CLI, with default provider selection when multiple are available
 
@@ -448,7 +458,7 @@ Switch providers or models at runtime without restarting your session:
 
 ```bash
 # Reload a single agent with a different provider/model
-muxcode reload review --cli codex --model gpt-5.5
+muxcode reload review --cli codex --model gpt-6.2-astra
 
 # Reload with compaction (saves context before restart)
 muxcode reload build --cli opencode --compact
@@ -490,7 +500,7 @@ Any agent role can run via [OpenCode](https://opencode.ai/) instead of Claude Co
    MUXCODE_EDIT_CLI=claude        # except edit — keep Claude Code for hooks
    ```
 
-3. Launch MuxCode normally — configured roles launch the OpenCode TUI, others use Claude Code.
+3. Launch MuxCode normally — configured roles launch the OpenCode TUI, others use their default provider (Codex or Claude Code).
 
 ### How it works
 
@@ -511,7 +521,7 @@ Since OpenCode has no hook system, chain-driven features (build→test→review,
 
 ## Codex CLI agents
 
-Any agent role can run via [Codex CLI](https://github.com/openai/codex) instead of Claude Code. Codex CLI is OpenAI's open-source coding agent that runs in your terminal with access to OpenAI models (GPT-4.1, o3, o4-mini, etc.).
+[Codex CLI](https://github.com/openai/codex) is OpenAI's open-source coding agent that runs in your terminal. It is the default for build, test, watch, review, analyze and research, and any other role can run on it. The models MuxCode offers for it are `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra` and `gpt-6-luna` (`config/models.conf`).
 
 ### Setup
 
@@ -521,10 +531,12 @@ Any agent role can run via [Codex CLI](https://github.com/openai/codex) instead 
    npm install -g @openai/codex
    ```
 
-2. Set per-role overrides in `.muxcode/config`:
+2. Sign in: `codex login`. A launch that needs Codex while it is signed out offers this itself (`Sign in now? [Y/n]`) — see [Default model assignments](#default-model-assignments).
+
+   build, test, watch, review, analyze and research already default to Codex when `codex` is on PATH. To move another role onto it, set a per-role override in `.muxcode/config`:
 
    ```bash
-   MUXCODE_ANALYZE_CLI=codex     # analyze agent uses Codex CLI
+   MUXCODE_API_CLI=codex         # api agent uses Codex CLI
    ```
 
    Or set the session-wide default:
@@ -534,24 +546,27 @@ Any agent role can run via [Codex CLI](https://github.com/openai/codex) instead 
    MUXCODE_EDIT_CLI=claude       # except edit — keep Claude Code for hooks
    ```
 
-3. Launch MuxCode normally — configured roles launch `codex -a never --no-alt-screen`, others use their default provider.
+3. Launch MuxCode normally — Codex roles launch `codex -a never --no-alt-screen`, others use their default provider.
 
 ### How it works
 
-Codex CLI agents run with automatic approval (`-a never`) without the alternate screen buffer (`--no-alt-screen`) so tmux pane capture works for idle detection and task completion. MuxCode generates a shared agent definition at `.codex/AGENTS.md` with tool permissions and bus instructions. Wake-up notifications inject message content directly via send-keys.
+Codex CLI agents run with automatic approval (`-a never`) without the alternate screen buffer (`--no-alt-screen`) so tmux pane capture works for idle detection and task completion. MuxCode generates a shared agent definition at `.codex/AGENTS.md` with tool permissions and bus instructions.
 
-Since Codex CLI has no hook system, the same three-layer graceful degradation used by OpenCode applies: role-specific prompt instructions, agent body adaptation, and send policy bypass.
+**Hook road (default).** With codex ≥ 0.153 and `[features] hooks` not turned off, MuxCode writes `<repo>/.codex/hooks.json` before launch. Build→test→review chains then fire deterministically from exit codes, the guards run before each command, and messages are delivered through the hooks — a payload is never typed into the pane.
+
+**Scrape road (`MUXCODE_CODEX_HOOKS=0`, or per role `MUXCODE_<ROLE>_CODEX_HOOKS=0`).** No hooks run, so the same three-layer graceful degradation used by OpenCode applies — role-specific prompt instructions, agent body adaptation, and send policy bypass — and wake-up notifications inject message content via send-keys. See [Hooks](docs/hooks.md#codex-hooks).
 
 ### Limitations
 
 | Feature | Behavior with Codex CLI |
 |---------|------------------------|
-| Sandbox | All filesystem writes sandboxed, outbound network blocked — **do not use for commit, deploy, or any role that writes to `.git` or pushes to remotes** |
-| Build/test/review chains | Role-specific prompt instructions + send policy bypass (best-effort) instead of hook-driven (deterministic) |
-| Edit guard | Disabled — relies on Codex's native sandbox |
-| Workflow state transitions | Skipped for non-hook agents |
+| Sandbox | None by default (`-s danger-full-access`). Under `MUXCODE_CODEX_SANDBOX=workspace-write` Codex refuses `.git` writes, the ssh-agent and Docker sockets and `~/.aws` — **so commit, deploy, run and serve stay on Claude Code** |
+| Build/test/review chains | Hook-driven and deterministic on the hook road; role-specific prompt instructions + send policy bypass (best-effort) on the scrape road |
+| Guards | Run from the PreToolUse hook on the hook road; none on the scrape road |
+| Workflow state transitions | Skipped on the scrape road |
 | Idle detection | Heuristic — detects `>` prompt or "Summarize" text |
-| Wake-up | Message content injected via send-keys with payload |
+| Wake-up | Delivered through hooks on the hook road; message content injected via send-keys on the scrape road |
+| Sign-in | Required (`codex login`). Only a fresh launch checks and offers it; a reload onto Codex does not |
 | Compact | No-op from muxcode |
 | Agent config | Shared `.codex/AGENTS.md` file (not per-role) |
 

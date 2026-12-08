@@ -97,8 +97,14 @@ install: build
 	@install -d $(CONFIGDIR)/codex-shim
 	@install -m 755 config/codex-shim/swift config/codex-shim/xcodebuild $(CONFIGDIR)/codex-shim/
 	@install -m 644 config/codex-shim/lib.sh config/codex-shim/bash_env $(CONFIGDIR)/codex-shim/
-	@install -d $(HOME)/.claude/commands
-	@cp -n config/commands/*.md $(HOME)/.claude/commands/ 2>/dev/null || true
+	@# A dangling ~/.claude symlink (e.g. a dotfiles link whose target was
+	@# removed) makes BSD install -d fail with a bare "stat: No such file".
+	@if [ -L "$(HOME)/.claude" ] && [ ! -e "$(HOME)/.claude" ]; then \
+		echo "warning: $(HOME)/.claude is a broken symlink (-> $$(readlink "$(HOME)/.claude")) — Claude commands not installed; remove or fix the link and re-run" >&2; \
+	else \
+		install -d $(HOME)/.claude/commands && \
+		{ cp -n config/commands/*.md $(HOME)/.claude/commands/ 2>/dev/null || true; }; \
+	fi
 	@cp -n muxcode.conf.example $(CONFIGDIR)/config 2>/dev/null || true
 	@install -d $(NVIM_CONFIGDIR)/plugin
 	@install -m 644 config/nvim/init.lua $(NVIM_CONFIGDIR)/init.lua

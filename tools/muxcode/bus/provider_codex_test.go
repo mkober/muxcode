@@ -950,11 +950,13 @@ func TestRoleCodexModelDefault(t *testing.T) {
 		role string
 		want string
 	}{
-		{"review", "gpt-5.5"},
-		{"analyze", "gpt-5.5"},
-		{"build", "gpt-5.5"},
-		{"test", "gpt-5.5"},
-		{"commit", "gpt-5.5"},
+		{"review", "gpt-6.2-astra"},
+		{"analyze", "gpt-6.2-sol"},
+		{"research", "gpt-6.2-sol"},
+		{"commit", "gpt-6.2-sol"},
+		{"build", "gpt-6.1-terra"},
+		{"test", "gpt-6.1-terra"},
+		{"watch", "gpt-6.1-terra"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.role, func(t *testing.T) {
@@ -971,8 +973,8 @@ func TestResolveCodexModel_Default(t *testing.T) {
 	t.Setenv("MUXCODE_CODEX_MODEL", "")
 
 	model := resolveCodexModel("review")
-	if model != "gpt-5.5" {
-		t.Errorf("model = %q, want gpt-5.5", model)
+	if model != "gpt-6.2-astra" {
+		t.Errorf("model = %q, want gpt-6.2-astra", model)
 	}
 }
 
