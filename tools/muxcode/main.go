@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mkober/muxcode/tools/muxcode/bus"
 	"github.com/mkober/muxcode/tools/muxcode/cmd"
 )
 
@@ -236,7 +237,12 @@ Commands:
   pr-override   Let one PR on <branch> open with its spec still in drafts/ (user only, single-use)
 `
 
+// main raises the open-file limit before anything else, so every process
+// muxcode starts — a tmux server above all — inherits it (MUX-254). A failure
+// is ignored: children keep the shell's limit, which the tmux-exhaustion
+// warnings already report.
 func main() {
+	_, _ = bus.RaiseOpenFileLimit()
 	args := os.Args[1:]
 	switch routeFor(filepath.Base(os.Args[0]), args) {
 	case routeVersion:
