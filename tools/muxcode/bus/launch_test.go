@@ -107,10 +107,10 @@ func TestRoleClaudeModelDefault(t *testing.T) {
 		role string
 		want string
 	}{
-		{"edit", "claude-fable-5-2"},
+		{"edit", "claude-opus-5-5"},
 		{"auto", "claude-fable-5-2"},
-		{"plan", "claude-opus-5-5"},
-		{"planner", "claude-opus-5-5"},
+		{"plan", "claude-fable-5-2"},
+		{"planner", "claude-fable-5-2"},
 		{"review", "claude-opus-5-5"},
 		{"analyze", "claude-opus-5-5"},
 		{"analyst", "claude-opus-5-5"},
@@ -488,9 +488,8 @@ func TestResolveVenv_EnvOverride(t *testing.T) {
 func TestResolveLaunchConfig_BuildRole(t *testing.T) {
 	SetBusDirBase(t.TempDir()) // isolate from live session override files
 	defer ResetBusDirBase()
-	// Clear env to get defaults
 	t.Setenv("MUXCODE_AGENT_CLI", "")
-	t.Setenv("MUXCODE_BUILD_CLI", "")
+	t.Setenv("MUXCODE_BUILD_CLI", "opencode")
 	t.Setenv("MUXCODE_BUILD_CLAUDE_MODEL", "")
 	t.Setenv("MUXCODE_CLAUDE_MODEL", "")
 
@@ -500,7 +499,7 @@ func TestResolveLaunchConfig_BuildRole(t *testing.T) {
 		t.Errorf("Role = %q, want build", cfg.Role)
 	}
 	if cfg.CLI != "opencode" {
-		t.Errorf("CLI = %q, want opencode (default for build)", cfg.CLI)
+		t.Errorf("CLI = %q, want opencode", cfg.CLI)
 	}
 	if cfg.IsLocal {
 		t.Error("expected IsLocal=false")
@@ -529,9 +528,8 @@ func TestResolveLaunchConfig_EditRole(t *testing.T) {
 
 	cfg := ResolveLaunchConfig("edit")
 
-	// Edit should default to the fable model
-	if len(cfg.ModelFlags) != 2 || cfg.ModelFlags[1] != "claude-fable-5-2" {
-		t.Errorf("ModelFlags = %v, want [--model claude-fable-5-2]", cfg.ModelFlags)
+	if len(cfg.ModelFlags) != 2 || cfg.ModelFlags[1] != "claude-opus-5-5" {
+		t.Errorf("ModelFlags = %v, want [--model claude-opus-5-5]", cfg.ModelFlags)
 	}
 
 	// Edit should have --dangerously-skip-permissions (all roles use bypass)

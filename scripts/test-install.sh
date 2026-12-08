@@ -387,6 +387,79 @@ check "$(allow_sets "" 11.6.0)" "none" "allow-scripts: npm < 12 → no write"
 
 rm -rf "$CL_DIR"
 
+# --- 9. Claude hooks on a fresh install survive a broken ~/.claude link -------
+# Sources the real Claude-hooks block under set -euo pipefail. Regression: with
+# no settings file the block ran mkdir -p and cp itself, and a dangling
+# ~/.claude (a dotfiles link whose target was removed) failed either one with a
+# bare "No such file", ending the install before the config and Verify steps.
+
+hk_from=$(grep -n '^# --- Claude Code hooks ---' "$INSTALL" | cut -d: -f1)
+hk_to=$(( $(grep -n '^# --- OpenCode auth ---' "$INSTALL" | cut -d: -f1) - 1 ))
+
+HK_DIR="$(mktemp -d)"
+sed -n "${hk_from},${hk_to}p" "$INSTALL" > "$HK_DIR/body.sh"
+
+# hooks_home <name> — a HOME holding only the installed muxcode settings.
+hooks_home() {
+  mkdir -p "$HK_DIR/$1/.config/muxcode"
+  cp "$REPO_DIR/config/settings.json" "$HK_DIR/$1/.config/muxcode/settings.json"
+  echo "$HK_DIR/$1"
+}
+
+# hooks_case <home> — runs the block; "reached-end" proves it did not abort.
+hooks_case() {
+  HOME="$1" REPO_DIR="$REPO_DIR" HK_BODY="$HK_DIR/body.sh" "$PROV_BASH" -c '
+    set -euo pipefail
+    use_claude=true
+    ok() { echo "ok: $*"; }; warn() { echo "warn: $*"; }; note() { echo "note: $*"; }
+    . "$HK_BODY"
+    echo "reached-end"
+  ' 2>&1
+}
+
+h=$(hooks_home dangling-dir)
+ln -s "$HK_DIR/gone-dir" "$h/.claude"
+out=$(hooks_case "$h")
+if [[ "$out" == *"warn: $h/.claude is a broken symlink (-> $HK_DIR/gone-dir)"* ]] \
+    && [[ "$out" == *reached-end ]] && [ -L "$h/.claude" ] && [ ! -e "$HK_DIR/gone-dir" ]; then
+  ok "claude hooks: dangling ~/.claude warns naming link and target, install continues, nothing created"
+else
+  bad "claude hooks, dangling ~/.claude: $out"
+fi
+
+h=$(hooks_home dangling-file)
+mkdir -p "$h/.claude"
+ln -s "$HK_DIR/gone-dir/settings.json" "$h/.claude/settings.json"
+out=$(hooks_case "$h")
+if [[ "$out" == *"warn: $h/.claude/settings.json is a broken symlink (-> $HK_DIR/gone-dir/settings.json)"* ]] \
+    && [[ "$out" == *reached-end ]] && [ -L "$h/.claude/settings.json" ] && [ ! -e "$HK_DIR/gone-dir" ]; then
+  ok "claude hooks: dangling settings.json warns naming link and target, install continues, nothing created"
+else
+  bad "claude hooks, dangling settings.json: $out"
+fi
+
+h=$(hooks_home fresh)
+out=$(hooks_case "$h")
+if [[ "$out" != *"broken symlink"* ]] && [[ "$out" == *reached-end ]] \
+    && cmp -s "$REPO_DIR/config/settings.json" "$h/.claude/settings.json"; then
+  ok "claude hooks: no ~/.claude → settings.json created, no broken-link warning (negative control)"
+else
+  bad "claude hooks, fresh home: $out"
+fi
+
+h=$(hooks_home live-link)
+mkdir -p "$HK_DIR/real-claude"
+ln -s "$HK_DIR/real-claude" "$h/.claude"
+out=$(hooks_case "$h")
+if [[ "$out" != *"broken symlink"* ]] && [[ "$out" == *reached-end ]] \
+    && cmp -s "$REPO_DIR/config/settings.json" "$HK_DIR/real-claude/settings.json"; then
+  ok "claude hooks: a live ~/.claude symlink is installed through (negative control)"
+else
+  bad "claude hooks, live ~/.claude symlink: $out"
+fi
+
+rm -rf "$HK_DIR"
+
 # --- Summary ----------------------------------------------------------------
 echo ""
 echo "=== $pass passed, $fail failed ==="

@@ -49,15 +49,26 @@ fi
 template=$1
 target=$2
 
-case "$target" in
-  "${HOME:-/nonexistent}"/*) display="~${target#"$HOME"}" ;;
-  *) display=$target ;;
-esac
+# Print a path with a leading $HOME shortened to ~.
+tilde() {
+  case "$1" in
+    "${HOME:-/nonexistent}"/*) echo "~${1#"$HOME"}" ;;
+    *) echo "$1" ;;
+  esac
+}
+display=$(tilde "$target")
 note() { echo "Claude settings: $*"; }
 die()  { echo "Claude settings: $* — $display left unchanged" >&2; exit 1; }
 
 [ -f "$template" ] || die "template $template not found"
 if [ ! -f "$target" ]; then
+  # A dangling link at the file or its directory reads as "missing" — say so.
+  for p in "$target" "$(dirname "$target")"; do
+    if [ -L "$p" ] && [ ! -e "$p" ]; then
+      note "$(tilde "$p") is a broken symlink (-> $(readlink "$p")) — skipped; fix the link and re-run ./install.sh"
+      exit 0
+    fi
+  done
   note "no $display — skipped (this merge never creates one)"
   exit 0
 fi

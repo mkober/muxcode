@@ -1032,8 +1032,20 @@ if $use_claude; then
   CLAUDE_SETTINGS="$HOME/.claude/settings.json"
   MUXCODE_SETTINGS="$HOME/.config/muxcode/settings.json"
 
+  # A dangling link fails mkdir and cp with a bare "No such file", which under set -e ends the install.
+  broken_link=""
+  for p in "$HOME/.claude" "$CLAUDE_SETTINGS"; do
+    if [ -L "$p" ] && [ ! -e "$p" ]; then
+      broken_link="$p"
+      break
+    fi
+  done
+
   if [ ! -f "$MUXCODE_SETTINGS" ]; then
     warn "Muxcode settings not found at $MUXCODE_SETTINGS"
+  elif [ -n "$broken_link" ]; then
+    warn "$broken_link is a broken symlink (-> $(readlink "$broken_link")) — muxcode hooks not installed"
+    note "remove or fix the link and re-run ./install.sh"
   elif [ ! -f "$CLAUDE_SETTINGS" ]; then
     mkdir -p "$HOME/.claude"
     cp "$MUXCODE_SETTINGS" "$CLAUDE_SETTINGS"

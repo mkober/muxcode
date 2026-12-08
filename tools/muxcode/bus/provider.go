@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 )
 
@@ -210,7 +211,7 @@ type Provider interface {
 // environment variable configuration. Resolution order:
 //  1. MUXCODE_{ROLE}_CLI per-role env var
 //  2. MUXCODE_AGENT_CLI session-wide default
-//  3. "claude" (built-in default)
+//  3. roleDefaultCLI (built-in default)
 func ResolveProvider(role string) Provider {
 	cli := ResolveProviderCLI(role)
 	switch cli {
@@ -228,8 +229,7 @@ func ResolveProvider(role string) Provider {
 // ResolveProviderCLI returns the CLI identifier for a role without
 // constructing a full Provider. Used for logging and configuration.
 // Resolution: runtime override → per-role env → global env → role default.
-// Command-execution roles (build, test, deploy, run, watch, commit)
-// default to "opencode" (MiniMax M3 via OpenCode Zen).
+// The role default is roleDefaultCLI's: Codex or Claude, never OpenCode.
 //
 // This function reads runtime overrides without mutating process env vars
 // (no os.Setenv). Callers that need env-side-effects for downstream model
@@ -272,16 +272,30 @@ func IsClaudeTUI(p Provider) bool {
 	return p != nil && p.Name() == "claude"
 }
 
-// roleDefaultCLI returns the built-in default CLI for a role.
-// Command-execution roles default to OpenCode (MiniMax M3).
-// All other roles default to Claude Code (hook support, orchestration).
+// codexOnPath reports whether a codex binary is installed. A variable so tests
+// pin it: the default provider must not follow the machine the suite runs on.
+var codexOnPath = func() bool {
+	_, err := exec.LookPath("codex")
+	return err == nil
+}
+
+// roleDefaultCLI returns the built-in default CLI for a role: Codex for
+// build, test, review, analyze, watch and research, Claude Code for every
+// other role. OpenCode and the local harness are opt-in only.
+//
+// commit, deploy, run and serve stay on Claude because under
+// MUXCODE_CODEX_SANDBOX=workspace-write Codex refuses .git writes, the
+// ssh-agent and Docker sockets and ~/.aws — a default must hold in both
+// sandbox modes. A Codex role falls back to Claude when no codex binary is on
+// PATH, so a machine without Codex launches a working agent, not a dead pane.
 func roleDefaultCLI(role string) string {
 	switch role {
-	case "build", "test", "deploy", "run", "runner", "watch", "commit", "git", "research", "serve":
-		return "opencode"
-	default:
-		return "claude"
+	case "build", "test", "review", "analyze", "analyst", "watch", "research":
+		if codexOnPath() {
+			return "codex"
+		}
 	}
+	return "claude"
 }
 
 // chainInstructionForRole returns an additional SendWakeUp prompt suffix
