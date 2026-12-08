@@ -86,8 +86,8 @@ Set per-role: `MUXCODE_{ROLE}_CLI=opencode` in `.muxcode/config`. Set session-wi
 | analyze | Codex | `gpt-6.2-sol` | `claude-opus-5-5` |
 | build, test, watch | Codex | `gpt-6.1-terra` | `claude-sonnet-5-5` |
 | research | Codex | `gpt-6.2-sol` | Claude Code's own default |
-| edit, auto | Claude | `claude-fable-5-2` | — |
-| plan (hosts docs) | Claude | `claude-opus-5-5` | — |
+| plan (hosts docs), auto | Claude | `claude-fable-5-2` | — |
+| edit | Claude | `claude-opus-5-5` | — |
 | commit, deploy, run, serve, api | Claude | `claude-sonnet-5-5` | — |
 | pr-read, webhook | Claude | Claude Code's own default | — |
 
@@ -180,7 +180,7 @@ Key differences from the Claude Code edit agent:
 | Workflow state transitions | PostToolUse hooks | Daemon-side `checkNonHookEdits()` via `git diff --stat` polling |
 | Compact | `/compact` slash command | OpenCode auto-compaction + `muxcode session compact` |
 | Startup context | Self-addressed inbox message | Memory context appended to SharedPrompt |
-| Model | `claude-fable-5-2` | `opencode-go/deepseek-v4-pro` (configurable via `MUXCODE_EDIT_MODEL`) |
+| Model | `claude-opus-5-5` | `opencode-go/deepseek-v4-pro` (configurable via `MUXCODE_EDIT_MODEL`) |
 
 All delegation rules, bus messaging, and agent coordination remain identical — only the enforcement mechanism changes.
 

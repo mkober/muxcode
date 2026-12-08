@@ -104,8 +104,8 @@ Out of the box, MuxCode uses Codex CLI for the build, test, watch, review, analy
 | review                                                 | Codex CLI   | `gpt-6.2-astra`                 |
 | build, test, watch                                     | Codex CLI   | `gpt-6.1-terra`                 |
 | analyze, research                                      | Codex CLI   | `gpt-6.2-sol`                   |
-| edit, auto                                             | Claude Code | `claude-fable-5-2`              |
-| plan (hosts docs)                                      | Claude Code | `claude-opus-5-5`               |
+| plan (hosts docs), auto                                | Claude Code | `claude-fable-5-2`              |
+| edit                                                   | Claude Code | `claude-opus-5-5`               |
 | commit, deploy, run, serve, api                        | Claude Code | `claude-sonnet-5-5`             |
 | pr-read, webhook                                       | Claude Code | Claude Code's own default       |
 
@@ -120,14 +120,10 @@ Override the model per role with `MUXCODE_{ROLE}_CODEX_MODEL` (Codex), `MUXCODE_
 
 ### Recommended multi-provider configuration
 
-The defaults above already split the work — Codex for the chain-driven and reasoning roles, Claude Code for orchestration, git and execution against credentials. To further customize, move high-volume command roles to OpenCode or trim cost on Claude roles:
+The defaults above already split the work — Codex for the chain-driven and reasoning roles, Claude Code for orchestration, git and execution against credentials. To further customize, trim cost on a Claude role:
 
 ```bash
 # ~/.config/muxcode/config or .muxcode/config
-
-# Opt-in — high-volume command roles on OpenCode
-MUXCODE_BUILD_CLI=opencode
-MUXCODE_BUILD_MODEL=opencode-go/minimax-m3
 
 # Cost optimization — use Haiku for API role
 MUXCODE_API_CLAUDE_MODEL=claude-haiku-5-5
@@ -137,9 +133,10 @@ This gives you:
 
 | Role     | Provider    | Model              | Why                                                      |
 | -------- | ----------- | ------------------ | -------------------------------------------------------- |
-| edit     | Claude Code | Fable 5.2          | Full hook support, orchestration, code editing            |
+| plan     | Claude Code | Fable 5.2          | Specs, requirements and docs — the flagship model         |
+| edit     | Claude Code | Opus 5.5           | Full hook support, orchestration, code editing            |
 | commit   | Claude Code | Sonnet 5.5         | Git operations — `.git` writes, hook-driven chain hygiene |
-| build    | OpenCode    | MiniMax M3         | Runs `./build.sh` — opted in above                        |
+| build    | Codex CLI   | gpt-6.1-terra      | Runs `./build.sh` — fast command execution                |
 | test     | Codex CLI   | gpt-6.1-terra      | Runs `./test.sh` — fast command execution                 |
 | serve    | Claude Code | Sonnet 5.5         | Dev server lifecycle — start, monitor, restart            |
 | deploy   | Claude Code | Sonnet 5.5         | Runs CDK/terraform — needs `~/.aws` and sockets           |
@@ -181,7 +178,7 @@ The [shipped defaults](#default-model-assignments) already apply this with Codex
 
 | Role          | Recommended            | Why                                                                                   |
 | ------------- | ---------------------- | ------------------------------------------------------------------------------------- |
-| edit          | Claude `sonnet`/`opus` | Tool-use + delegation reasoning, and the edit-agent guard is hook-enforced            |
+| edit          | Claude `opus` (default) or `sonnet` | Tool-use + delegation reasoning, and the edit-agent guard is hook-enforced |
 | review        | Claude `opus` or OpenCode `deepseek-v4-pro` | Correctness matters most; DeepSeek V4 Pro closes most of the gap at lower cost |
 | plan / docs   | Claude `sonnet` or OpenCode `deepseek-v4-pro` | Spec writing benefits from structure; low frequency tolerates lower quota |
 | research      | OpenCode `deepseek-v4-pro` or `kimi-k2.6` | Web/doc digestion — no hook need; long-context helps                          |

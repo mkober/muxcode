@@ -231,12 +231,12 @@ func RoleCodexModelDefault(role string) string {
 }
 
 // RoleClaudeModelDefault returns the default Claude model for a role.
-// edit/auto → fable (flagship), plan/review/analyze → opus, everything else → sonnet.
+// plan/auto → fable (flagship), edit/review/analyze → opus, everything else → sonnet.
 func RoleClaudeModelDefault(role string) string {
 	switch role {
-	case "edit", "auto":
+	case "plan", "planner", "auto":
 		return "claude-fable-5-2"
-	case "plan", "planner", "review", "analyze", "analyst":
+	case "edit", "review", "analyze", "analyst":
 		return "claude-opus-5-5"
 	case "build", "test", "api", "deploy", "run", "runner", "watch", "commit", "git", "serve":
 		return "claude-sonnet-5-5"
