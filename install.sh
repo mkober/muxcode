@@ -458,11 +458,10 @@ fi
 # working install. The old gating gave OpenCode a prompt only when Claude was
 # absent and Codex one only when both were absent, so the common machine — one
 # with Claude and OpenCode already present — printed "codex not found" and
-# never asked. Claude and OpenCode default to yes — roleDefaultCLI in
-# bus/provider.go sends build, test, deploy, run, watch, commit, research and
-# serve to OpenCode, so declining it by default left those agents failing to
-# launch ("cannot find opencode"). Codex defaults to no, so an unattended run
-# installs nothing no default role uses.
+# never asked. roleDefaultCLI in bus/provider.go sends build, test, watch,
+# review, analyze and research to Codex (Claude when codex is absent) and every
+# other role to Claude, so Claude and Codex default to yes. OpenCode defaults
+# to no: no default role uses it, and an unattended run installs nothing unused.
 #
 # Gemini is deliberately absent from this catalogue: ResolveProvider in
 # bus/provider.go has no Gemini backend and falls through to Claude, so an
@@ -480,8 +479,8 @@ provider_label() {
 provider_desc() {
   case "$1" in
     claude)   printf 'recommended — full hook support' ;;
-    opencode) printf 'default for build/test/deploy/run/watch/commit' ;;
-    codex)    printf 'exec mode — OpenAI models' ;;
+    opencode) printf 'optional — no role uses it by default' ;;
+    codex)    printf 'default for build/test/watch/review/analyze/research' ;;
   esac
 }
 
@@ -690,7 +689,7 @@ if command -v opencode >/dev/null 2>&1; then
   use_opencode=true
 else
   row "$C_DIM" "·" "opencode" "not found"
-  if ask "Install OpenCode? ($(provider_desc opencode))" Y; then
+  if ask "Install OpenCode? ($(provider_desc opencode))" N; then
     install_provider opencode || true
   fi
 fi
@@ -701,7 +700,7 @@ if command -v codex >/dev/null 2>&1; then
   use_codex=true
 else
   row "$C_DIM" "·" "codex" "not found"
-  if ask "Install Codex CLI? ($(provider_desc codex))" N; then
+  if ask "Install Codex CLI? ($(provider_desc codex))" Y; then
     install_provider codex || true
   fi
 fi
@@ -1100,14 +1099,14 @@ else
 # See: docs/configuration.md
 
 # Default AI CLI provider — overrides built-in role defaults.
-# Built-in defaults: edit/review/analyze/api → claude,
-#   build/test/deploy/run/watch/commit → opencode (MiniMax M3).
+# Built-in defaults: build/test/watch/review/analyze/research → codex
+#   (claude when codex is not installed), every other role → claude.
 # Uncomment to force all roles to a single provider:
 # MUXCODE_AGENT_CLI=$default_cli
 
 # Per-role overrides (uncomment to customize):
-# MUXCODE_REVIEW_CLI=codex
-# MUXCODE_BUILD_MODEL=anthropic/claude-sonnet-5-5
+# MUXCODE_REVIEW_CLI=claude
+# MUXCODE_BUILD_MODEL=gpt-6.2-sol
 EOF
   ok "Created config at ~/.config/muxcode/config"
 fi
