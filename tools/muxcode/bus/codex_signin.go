@@ -42,6 +42,9 @@ func codexRolesOf(roles []string) []string {
 // It never changes a role's provider: a declined or failed sign-in, and a
 // caller with nobody at the terminal (interactive false, where nothing is
 // read from in), get a warning on out naming the roles and both remedies.
+// An answer that ends without a newline is a closed stdin, not Enter, and
+// declines: /dev/null passes the terminal check, and an unattended launch
+// must never start an interactive login.
 func EnsureCodexSignIn(roles []string, in io.Reader, out io.Writer, interactive bool) bool {
 	affected := codexRolesOf(roles)
 	if len(affected) == 0 || codexSignedIn() {
@@ -51,7 +54,10 @@ func EnsureCodexSignIn(roles []string, in io.Reader, out io.Writer, interactive 
 	if interactive {
 		fmt.Fprintf(out, "  %sCodex is not signed in%s — used by: %s\n", ColorYellow, ColorReset, names)
 		fmt.Fprint(out, "  Sign in now? [Y/n] ")
-		answer, _ := bufio.NewReader(in).ReadString('\n')
+		answer, err := bufio.NewReader(in).ReadString('\n')
+		if err != nil {
+			answer = "n"
+		}
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "", "y", "yes":
 			if err := codexLogin(); err != nil {

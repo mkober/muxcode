@@ -1082,7 +1082,7 @@ func TestRunAgentLaunch_ExecArgs(t *testing.T) {
 	// Clear env to get defaults
 	t.Setenv("AGENT_ROLE", "")
 	t.Setenv("MUXCODE_AGENT_CLI", "")
-	t.Setenv("MUXCODE_BUILD_CLI", "")
+	t.Setenv("MUXCODE_BUILD_CLI", "opencode")
 	t.Setenv("MUXCODE_BUILD_CLAUDE_MODEL", "")
 	t.Setenv("MUXCODE_CLAUDE_MODEL", "")
 	t.Setenv("BUS_SESSION", "test-run-agent-launch")
@@ -1166,7 +1166,7 @@ func TestRunAgentLaunch_VenvActivation(t *testing.T) {
 	defer os.Chdir(origDir)
 
 	t.Setenv("MUXCODE_AGENT_CLI", "")
-	t.Setenv("MUXCODE_BUILD_CLI", "")
+	t.Setenv("MUXCODE_BUILD_CLI", "opencode")
 	t.Setenv("BUS_SESSION", "test-venv-launch")
 
 	Init("test-venv-launch", tmpDir)
@@ -1198,7 +1198,7 @@ func TestRunAgentLaunch_SetsAgentRole(t *testing.T) {
 
 	t.Setenv("AGENT_ROLE", "")
 	t.Setenv("MUXCODE_AGENT_CLI", "")
-	t.Setenv("MUXCODE_COMMIT_CLI", "")
+	t.Setenv("MUXCODE_COMMIT_CLI", "opencode")
 	t.Setenv("BUS_SESSION", "test-role-env")
 
 	Init("test-role-env", dir)
@@ -1223,7 +1223,7 @@ func TestRunAgentLaunch_LegacyRoleNormalization(t *testing.T) {
 	dir := useTempBusDir(t)
 
 	t.Setenv("AGENT_ROLE", "")
-	t.Setenv("MUXCODE_AGENT_CLI", "")
+	t.Setenv("MUXCODE_AGENT_CLI", "opencode")
 	t.Setenv("MUXCODE_RUN_CLI", "")
 	t.Setenv("BUS_SESSION", "test-legacy-role")
 

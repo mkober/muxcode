@@ -51,6 +51,7 @@ func TestEnsureCodexSignIn(t *testing.T) {
 		{name: "no codex role asks nothing", roles: []string{"edit"}, interactive: true, wantOK: true},
 		{name: "enter signs in", fixture: signInFixture{loginWorks: true}, roles: signInRoles, answer: "\n", interactive: true, wantOK: true, wantLogins: 1, wantPrompt: true},
 		{name: "yes signs in", fixture: signInFixture{loginWorks: true}, roles: signInRoles, answer: "y\n", interactive: true, wantOK: true, wantLogins: 1, wantPrompt: true},
+		{name: "closed stdin declines", fixture: signInFixture{loginWorks: true}, roles: signInRoles, answer: "", interactive: true, wantPrompt: true, wantWarning: true},
 		{name: "declined warns", roles: signInRoles, answer: "n\n", interactive: true, wantPrompt: true, wantWarning: true},
 		{name: "failed login warns", roles: signInRoles, answer: "y\n", interactive: true, wantLogins: 1, wantPrompt: true, wantWarning: true},
 		{name: "no terminal warns without asking", fixture: signInFixture{loginWorks: true}, roles: signInRoles, answer: "y\n", wantWarning: true},

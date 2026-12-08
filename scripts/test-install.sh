@@ -232,10 +232,9 @@ check "$(offers_when claude opencode codex)" "" \
   "nothing offered when all three present"
 
 # installs_unattended — echoes the providers an unattended (-y) run installs on
-# a bare machine, sorted, through the installer's real ask(). OpenCode must be
-# among them: roleDefaultCLI sends build/test/deploy/run/watch/commit to it, and
-# a default of no left those agents failing with "cannot find opencode"
-# (2026-09-28). Codex is the negative control — no default role uses it.
+# a bare machine, sorted, through the installer's real ask(). Codex must be
+# among them: roleDefaultCLI sends build/test/watch/review/analyze/research to
+# it. OpenCode is the negative control — no default role uses it.
 ask_from=$(grep -n '^ask() {' "$INSTALL" | cut -d: -f1)
 ask_to=$(awk -v s="$ask_from" 'NR > s && /^}/ { print NR; exit }' "$INSTALL")
 sed -n "${ask_from},${ask_to}p" "$INSTALL" > "$PROV_DIR/ask.sh"
@@ -256,8 +255,8 @@ installs_unattended() {
   ' | awk '/^INSTALL /{print $2}' | sort | tr '\n' ' ' | sed 's/ *$//'
 }
 
-check "$(installs_unattended)" "claude opencode" \
-  "unattended run installs claude+opencode (default roles need opencode), not codex"
+check "$(installs_unattended)" "claude codex" \
+  "unattended run installs claude+codex (default roles need codex), not opencode"
 
 rm -rf "$PROV_DIR"
 
