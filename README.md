@@ -202,7 +202,7 @@ The [shipped defaults](#default-model-assignments) already apply this with Codex
 - **Per-agent provider assignment** — Each tmux window independently resolves its CLI via `MUXCODE_{ROLE}_CLI`. A single session can mix Claude Code, OpenCode, Codex CLI, and local LLM agents
 - **Graceful degradation** — Non-hook providers (OpenCode, Codex CLI with hooks off, local LLM) degrade gracefully: chains disabled (system prompt instructs bus messaging instead), idle detection skipped, tool profiles translated to provider-native permission format
 - **Hot reload** — Switch any agent's CLI provider or model at runtime without restarting the session. `muxcode reload <role> --cli opencode --model opencode-go/mimo-v2.5-pro` gracefully stops the agent, writes session-scoped runtime overrides, and relaunches. Provider selector modal (`Prefix + R`) provides a visual TUI for browsing installed providers and models. Persistent config via `muxcode config set/get/list` with full resolution chain: runtime override → per-role env → global env → config file → default
-- **Interactive installer** — `install.sh` detects and offers to install Claude Code, OpenCode, and Codex CLI, with default provider selection when multiple are available, and sets up Jira and/or GitHub issues credentials
+- **Interactive installer** — `install.sh` detects and offers to install Claude Code, OpenCode, and Codex CLI, with default provider selection when multiple are available, sets up Jira and/or GitHub issues credentials, and asks where your projects live (`MUXCODE_PROJECTS_DIR`)
 
 ### Agent orchestration
 - **10 specialist agents** — Plan, edit, build, test, serve, review, deploy, run, watch, and commit — each with scoped tool permissions and its own tmux window

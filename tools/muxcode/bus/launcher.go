@@ -842,6 +842,10 @@ func AttachToSession(session string) error {
 
 // ScanProjects finds git project directories under the given base directories.
 // dirs is a comma-separated list of directories to scan. maxDepth limits traversal.
+//
+// Hidden directories below a base (~/.tmux/plugins, ~/.cache, …) are not
+// descended: the repos in them are tool checkouts, not projects, and they
+// flooded the new-session picker. A base that is itself hidden is still scanned.
 func ScanProjects(dirs string, maxDepth int) []string {
 	var projects []string
 	for _, dir := range strings.Split(dirs, ",") {
@@ -865,6 +869,9 @@ func ScanProjects(dirs string, maxDepth int) []string {
 			}
 			if d.IsDir() && d.Name() == ".git" {
 				projects = append(projects, filepath.Dir(path))
+				return filepath.SkipDir
+			}
+			if d.IsDir() && path != dir && strings.HasPrefix(d.Name(), ".") {
 				return filepath.SkipDir
 			}
 			return nil

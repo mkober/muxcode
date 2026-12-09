@@ -26,14 +26,35 @@ MUXCODE_SHELL_INIT="source ~/.venv/bin/activate"
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MUXCODE_PROJECTS_DIR` | `$HOME` | Directories to scan for git projects (comma-separated) |
-| `MUXCODE_SCAN_DEPTH` | `3` | Max depth for project discovery via `find` |
+| `MUXCODE_PROJECTS_DIR` | `$HOME` | Directories the new-session picker scans for git projects (comma-separated; entries are trimmed, a missing one is skipped). Unset, the picker walks all of `$HOME`, which makes it slow to open — `install.sh` asks for it in its [Projects directory step](#projects-directory-setup-in-installsh). Write absolute paths or `$HOME/...`: the launcher expands no `~` |
+| `MUXCODE_SCAN_DEPTH` | `3` | Max depth below each base for project discovery (`ScanProjects`, `bus/launcher.go`). Hidden directories below a base (`~/.tmux/plugins`, `~/.cache`, …) are not descended — the repos in them are tool checkouts, not projects, and they flooded the picker. A base that is itself hidden is still scanned |
 | `MUXCODE_EDITOR` | `nvim` | Editor command for the edit window |
 | `MUXCODE_NVIM_APPNAME` | `muxcode/nvim` | Neovim `NVIM_APPNAME` — isolates muxcode's nvim config from your personal `~/.config/nvim/` |
 | `MUXCODE_AGENT_CLI` | (unset → per-role default) | Session-wide AI CLI provider (`claude`, `opencode`, `codex`, or `local`). Unset, each role takes its built-in default — Codex for build, test, watch, review, analyze, research, Claude for the rest. **Setting it overrides those defaults for every role**. See [Multi-CLI providers](#multi-cli-providers) |
 | `MUXCODE_{ROLE}_CLI` | (unset) | Per-role AI CLI override (e.g. `MUXCODE_BUILD_CLI=opencode`). See [Multi-CLI providers](#multi-cli-providers) |
 | `MUXCODE_SHELL_INIT` | (empty) | Command to run in each new tmux pane (e.g. activate a virtualenv) |
 | `MUXCODE_AUTO_UPGRADE_DAEMONS_DISABLE` | (unset) | Set to `1` to skip the attach-time daemon freshness check. By default `muxcode <dir>` attaching to an **already-running** session rolls that session's daemon onto the installed binary first — the equivalent of `muxcode upgrade-daemons --session <name>`, so it is version-aware (a daemon already on this build is left alone) and never touches another session. Read by the launcher after the project's `.muxcode/config` is loaded, so it can be set per project. See [Attach-time daemon freshness check](architecture.md#attach-time-daemon-freshness-check) |
+
+#### Projects directory setup in `install.sh`
+
+`install.sh` asks where your projects live in its "Projects directory" step (step 10 of 11, after "Issue tracker" and before "Verify"). The step first reports the current state:
+
+| State | What is shown |
+|-------|---------------|
+| `MUXCODE_PROJECTS_DIR` exported in your shell | The value, marked `(exported in your shell)` |
+| Set in `~/.config/muxcode/config` only | The value |
+| Neither | `not set — the new-session picker scans all of ~, slowly` |
+
+Then, interactively:
+
+- Asks `Where do your projects live?` for a comma-separated list. The default is the first of: the exported value, the config file's value, the first of `~/Repos`, `~/repos`, `~/Projects`, `~/projects`, `~/Code`, `~/code`, `~/src`, `~/dev`, `~/workspace` that exists, else `$HOME`.
+- Normalizes the answer: each entry is trimmed, empty entries are dropped, a leading `~` becomes `$HOME`, a relative entry is resolved against `$HOME` the same way (`Repos` is saved as `$HOME/Repos`, not against the directory the installer ran from), and a trailing `/` is dropped. The stored value is always an absolute path — it may not hold a `$`, and the launcher expands no `~`.
+- For any entry that is not a directory it asks `Not a directory: <entries> — save anyway?`, defaulting to no.
+- Writes `MUXCODE_PROJECTS_DIR` to `~/.config/muxcode/config`. Nothing is saved when the answer is empty or holds a quote, backslash, `$` or backtick; an answer equal to the config file's value reports `Projects directory unchanged`.
+- Saving `$HOME` itself adds a note that a narrower directory opens the picker faster.
+- An exported `MUXCODE_PROJECTS_DIR` still overrides the config file; the installer says so after saving.
+
+**Unattended runs** (`-y/--yes`, or stdin not a terminal) only report the state. When nothing is set the step names the remedy: re-run `./install.sh`, or add `MUXCODE_PROJECTS_DIR="$HOME/<dir>"` to `~/.config/muxcode/config`.
 
 ### Window Layout
 
@@ -447,7 +468,7 @@ Two lifecycle rows report it (`muxcode lifecycle show --event disk-pressure`):
 
 #### Issue tracker setup in `install.sh`
 
-`install.sh` sets these up in its "Issue tracker" step (step 9 of 10, before "Verify"), so a missing credential no longer surfaces mid-session as a refused tracker request. The step first reports what is already there (`jira` configured or not; `gh` signed in, not signed in, or not installed), then asks which tracker you use, defaulting to whatever is already set up:
+`install.sh` sets these up in its "Issue tracker" step (step 9 of 11, before "Projects directory" and "Verify"), so a missing credential no longer surfaces mid-session as a refused tracker request. The step first reports what is already there (`jira` configured or not; `gh` signed in, not signed in, or not installed), then asks which tracker you use, defaulting to whatever is already set up:
 
 | Choice | What the installer does |
 |--------|-------------------------|
@@ -481,7 +502,7 @@ Two lifecycle rows report it (`muxcode lifecycle show --event disk-pressure`):
 | `make build` | Builds Go binary to `bin/muxcode` (prints the stamped version) |
 | `make install` | Build + install binary to `~/.local/bin/`, agents, skills, configs to `~/.config/muxcode/` |
 | `make clean` | Remove `bin/` directory |
-| `./install.sh` | First-time setup in 10 steps — checks prereqs, builds, configures tmux and Claude Code hooks, and sets up the issue tracker (Jira credentials and/or `gh` sign-in; see [Issue tracker setup](#issue-tracker-setup-in-installsh)) |
+| `./install.sh` | First-time setup in 11 steps — checks prereqs, builds, configures tmux and Claude Code hooks, sets up the issue tracker (Jira credentials and/or `gh` sign-in; see [Issue tracker setup](#issue-tracker-setup-in-installsh)) and asks where your projects live ([Projects directory setup](#projects-directory-setup-in-installsh)) |
 
 `./build.sh` runs `make install`, then `muxcode upgrade-daemons`. Stamping and the `VERSION` variable are below; releases are in [Releases](#releases).
 

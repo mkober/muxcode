@@ -328,6 +328,28 @@ func TestScanProjects_RespectsMaxDepth(t *testing.T) {
 	}
 }
 
+// The new-session picker listed ~/.tmux/plugins/* checkouts (user report,
+// 2026-12-08). Hidden directories below a base are skipped; a hidden base is
+// still scanned, so the skip cannot be a blanket "any dot in the path".
+func TestScanProjects_SkipsHiddenDirs(t *testing.T) {
+	tmp := t.TempDir()
+	os.MkdirAll(tmp+"/visible/.git", 0755)
+	os.MkdirAll(tmp+"/.tmux/plugins/tpm/.git", 0755)
+	os.MkdirAll(tmp+"/.dotfiles/.git", 0755)
+
+	projects := ScanProjects(tmp, 4)
+	if len(projects) != 1 || projects[0] != tmp+"/visible" {
+		t.Fatalf("expected only %s/visible, got %v", tmp, projects)
+	}
+
+	hiddenBase := tmp + "/.base"
+	os.MkdirAll(hiddenBase+"/proj/.git", 0755)
+	projects = ScanProjects(hiddenBase, 4)
+	if len(projects) != 1 || projects[0] != hiddenBase+"/proj" {
+		t.Fatalf("a hidden base must still be scanned: expected %s/proj, got %v", hiddenBase, projects)
+	}
+}
+
 func TestScanProjects_EmptyDir(t *testing.T) {
 	tmp := t.TempDir()
 	projects := ScanProjects(tmp, 3)
