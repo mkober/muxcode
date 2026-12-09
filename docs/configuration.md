@@ -445,6 +445,35 @@ Two lifecycle rows report it (`muxcode lifecycle show --event disk-pressure`):
 | `JIRA_API_TOKEN` | (unset) | Atlassian API token ([create one here](https://id.atlassian.com/manage-profile/security/api-tokens)) |
 | `CONFLUENCE_BASE_URL` | (unset) | Override Confluence base URL if different from `JIRA_BASE_URL`. Falls back to `JIRA_BASE_URL` if unset. |
 
+#### Issue tracker setup in `install.sh`
+
+`install.sh` sets these up in its "Issue tracker" step (step 9 of 10, before "Verify"), so a missing credential no longer surfaces mid-session as a refused tracker request. The step first reports what is already there (`jira` configured or not; `gh` signed in, not signed in, or not installed), then asks which tracker you use, defaulting to whatever is already set up:
+
+| Choice | What the installer does |
+|--------|-------------------------|
+| `1` Jira | Runs the Jira setup below |
+| `2` GitHub issues | Runs the GitHub setup below |
+| `3` Both | Runs both |
+| `4` Neither | Skips the step |
+
+**Jira setup**
+
+- Prompts for `JIRA_BASE_URL` (a trailing `/` is dropped and `https://` added when no scheme is given), `JIRA_USER_EMAIL` (defaulting to the current value, else `git config --global user.email`) and `JIRA_API_TOKEN` — read silently, never echoed.
+- A blank token reply keeps the stored token **only when the site URL you entered matches the URL from the token's own source**. The source is read as a pair: an exported `JIRA_API_TOKEN` goes with the exported `JIRA_BASE_URL`, otherwise the config file's token goes with the config file's URL. The prompt says `(blank keeps the current one)` only when that holds. Changing sites, or a token whose source has no URL, needs a fresh token — a blank reply then saves nothing. Reusing it elsewhere would send one site's credential to another host during verification and save it against that host.
+- The site URL must be `https://` — anything else saves nothing, because the token would travel in the clear.
+- Verifies the three against `<site>/rest/api/3/myself` and reports the account's display name. The credentials reach `curl` on stdin, never argv.
+- On a failed check (`401`/`403` rejected email or token, `404` not a Jira Cloud site, or no answer) it asks whether to save anyway, defaulting to no.
+- Writes the three keys to `~/.config/muxcode/config` and `chmod 600`s it. Nothing is saved when a value is missing or holds a quote, backslash, `$` or backtick.
+- `JIRA_*` variables exported in your shell still override the config file; the installer says so when any is set.
+- When Jira is already configured it asks before changing it, defaulting to no.
+
+**GitHub setup**
+
+- Offers to install `gh` through the detected package manager when it is missing, then runs `gh auth login`, which asks its own questions.
+- Already signed in: reports it and changes nothing.
+
+**Unattended runs** (`-y/--yes`, or stdin not a terminal) only report status — setup needs a secret or a browser sign-in. When neither tracker is ready the step names the remedy: re-run `./install.sh`, or add `JIRA_*` to `~/.config/muxcode/config` and run `gh auth login`.
+
 ### Build and install
 
 | Command | What it does |
@@ -452,7 +481,7 @@ Two lifecycle rows report it (`muxcode lifecycle show --event disk-pressure`):
 | `make build` | Builds Go binary to `bin/muxcode` (prints the stamped version) |
 | `make install` | Build + install binary to `~/.local/bin/`, agents, skills, configs to `~/.config/muxcode/` |
 | `make clean` | Remove `bin/` directory |
-| `./install.sh` | First-time setup — checks prereqs, builds, configures tmux and Claude Code hooks |
+| `./install.sh` | First-time setup in 10 steps — checks prereqs, builds, configures tmux and Claude Code hooks, and sets up the issue tracker (Jira credentials and/or `gh` sign-in; see [Issue tracker setup](#issue-tracker-setup-in-installsh)) |
 
 `./build.sh` runs `make install`, then `muxcode upgrade-daemons`. Stamping and the `VERSION` variable are below; releases are in [Releases](#releases).
 
@@ -560,6 +589,32 @@ the server can wedge instead: alive, and answering no client.
 server: the first is only the default a new terminal inherits, and a shell inside a pane has its
 own, usually far higher, limit.
 
+### What muxcode raises itself
+
+`muxcode` calls `bus.RaiseOpenFileLimit` (`bus/rlimit.go`) as the first statement of `main()`, so
+a tmux server **muxcode starts** does not inherit the shell's low soft limit.
+
+| Question | Answer |
+|----------|--------|
+| What it sets | Its own soft `RLIMIT_NOFILE`, to the smaller of its current value and 65536 (`OpenFileLimitTarget`). "Current" is the value the Go runtime has already raised to the hard limit, clamped by any kernel cap (macOS `kern.maxfilesperproc`) — in effect min(hard limit, 65536) |
+| Why an explicit call | Go raises its own soft limit at startup but restores the shell's original (256 on macOS) for every child it execs, unless the program calls `Setrlimit` itself. The call is made even when the current value already looks high — it is for the children |
+| Why 65536, not the hard limit | Some hosts carry hard limits past a million, which slow programs that sweep every descriptor up to the limit |
+| Privileges | None — raising a soft limit up to the hard limit needs no `sudo` |
+| On failure | Ignored: children keep the shell's limit, and the warnings under [Reading it](#reading-it) report the result |
+
+It does not reach two cases:
+
+- **A hard limit that is itself too low** — the soft limit cannot pass it; raise it by the steps
+  under [Raising it](#raising-it).
+- **A server muxcode did not start** — one started by a bare `tmux` in a low-limit shell, or
+  already running before this binary was installed, keeps the limit it started with; a session
+  muxcode adds to it shares that limit. `build.sh` and `install.sh` warn about such a server, and
+  stop it only when asked — see [Build and install warn about a low-limit server](#build-and-install-warn-about-a-low-limit-server).
+
+Pinned by `TestRaiseOpenFileLimit_ChildInheritsRaisedLimit`, with
+`TestRaiseOpenFileLimit_WithoutCallChildKeepsShellLimit` as the negative control: both re-exec
+under a 256 soft limit and read what a child inherits.
+
 ### Raising it
 
 | System | Open-file limit | Pty ceiling |
@@ -572,8 +627,97 @@ the server from a shell that has the new limit: `tmux kill-server`, then relaunc
 every session on that server. The other remedy needs no restart: close sessions you no longer
 need. The pty ceiling takes effect without restarting anything.
 
-`install.sh` reports the shell's `ulimit -n` in its "Editor and multiplexer" step and warns
-below 1024, with the raise and restart steps.
+`install.sh` reads the shell's soft and hard limits (`ulimit -Sn`, `ulimit -Hn`) in its "Editor
+and multiplexer" step and compares each with 1024:
+
+| Soft limit | Hard limit | What the installer prints |
+|------------|------------|---------------------------|
+| 1024 or more | any | An `ok` line: enough for several sessions on one tmux server |
+| Below 1024 | 1024 or more | An `ok` line naming both limits and saying muxcode raises it for the tmux server it starts, plus a note that a server started by a plain `tmux` command still gets the low limit |
+| Below 1024 | Below 1024 | A warning with the raise steps above (`sudo launchctl limit maxfiles …` on macOS, `nofile` on Linux), the restart step, and `muxcode session status` as the check |
+
+`unlimited` counts as enough; a limit the shell cannot report counts as too low.
+
+### Build and install warn about a low-limit server
+
+A server already running under a low limit stays low whatever muxcode's own limit is. `build.sh`
+and `install.sh` **warn** about it, and stop it only when you opt in with
+`MUXCODE_RESTART_TMUX=1` — the next `muxcode` launch then starts one with the raised limit. The
+restart is opt-in because it ends every session on the server, including ones attached from other
+terminals. Both scripts source `scripts/lib/tmux-server-limit.sh` and call
+`restart_low_limit_tmux_server`: `build.sh` after `make install` and before `upgrade-daemons`,
+`install.sh` right after the limit check above.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `MUXCODE_RESTART_TMUX` | (unset) | The literal `1` lets `build.sh` and `install.sh` stop a default tmux server whose open-file limit is below 1024. Any other value only warns. Never honoured from inside tmux |
+| `MUXCODE_TMUX_RESTART_TIMEOUT` | `10` | Wall-clock deadline, in whole seconds, shared by every tmux call the check makes — the stop and its wait included. Accepts a positive integer; anything else — empty, `0`, a negative, a fraction, text — means 10, so a mistyped value never aborts a build under `set -euo pipefail` |
+| `MUXCODE_SKIP_TMUX_RESTART` | (unset) | `1` skips the check entirely; for a caller that runs it itself |
+
+The function reads the running default server's soft limit with
+`tmux run-shell "ulimit -Sn > <file>"` and speaks only when it is below 1024
+(`TMUX_SERVER_FILES_MIN`). Two details of that read:
+
+- **The server's pid is read before the limit probe, and the stop goes ahead only if it is
+  unchanged** (`kill_tmux_server <pid>`), so a replacement server that took over the socket in
+  between is never signalled.
+- **The probe file sits in a fresh `mktemp -d` directory under `/tmp`, not `$TMPDIR`** — its path
+  is spliced into the command the server's shell runs, so it must be one the function chose; a
+  path holding anything outside letters, digits and `/._-` is dropped and the check skipped.
+
+Without the opt-in the server is left running and the warning names the sessions a restart would
+end:
+
+```
+Warning: the tmux server's open-file limit is 256 (below 1024) — new panes fail once it runs out
+  Restarting it ends every session on it: muxcode other
+  To restart it, re-run from a terminal outside tmux with MUXCODE_RESTART_TMUX=1, then relaunch with muxcode
+```
+
+With `MUXCODE_RESTART_TMUX=1`, from outside tmux, the same first line is followed by:
+
+```
+Stopped the tmux server (MUXCODE_RESTART_TMUX=1); sessions ended: muxcode other
+  Relaunch with muxcode — the server it starts gets the raised limit
+```
+
+It says and does nothing, in this order:
+
+| Case | Why |
+|------|-----|
+| `MUXCODE_SKIP_TMUX_RESTART=1` | The caller runs the check itself. `install.sh` sets it on its `build.sh` call, whose output a spinner hides, then runs the check so the outcome is shown |
+| `MUXCODE_SKIP_DAEMON_UPGRADE=1` | A sandboxed build. `scripts/test-install.sh` runs `install.sh` under `env -i`, which clears `$TMUX` while the user's real server stays reachable |
+| No `tmux`, no server answers, or its limit is 1024 or more, `unlimited` or unreadable | Nothing to fix |
+| The calling shell's hard limit is also below 1024 | A new server would be just as low — raise the hard limit first ([Raising it](#raising-it)) |
+
+Past those, a low-limit server always gets the warning line, and is stopped only when both of
+these hold:
+
+| Condition | Otherwise |
+|-----------|-----------|
+| `MUXCODE_RESTART_TMUX=1` | The warning above, naming the sessions and the opt-in; the server survives |
+| Run from outside tmux (`$TMUX` unset) | `Not restarting it from inside tmux, even with MUXCODE_RESTART_TMUX=1 — re-run from a terminal outside tmux`. The build agent runs `build.sh` in a session pane; a stop there ends every agent mid-build |
+
+**One deadline covers every tmux call.** macOS has no `timeout(1)`, and a tmux client blocks for
+as long as its server does not answer, so a wedged server could hang a build or install. Each
+call runs in the background and is killed at a shared deadline, `MUXCODE_TMUX_RESTART_TIMEOUT`
+seconds (default 10) from the start of the check — one budget for the whole check, not one per
+call. What a timeout means depends on which side of the signal it falls:
+
+| Deadline passes | Result | What is printed |
+|-----------------|--------|-----------------|
+| Before the signal — reading the pid, the limit or the session names | The check is skipped; the server is never signalled | `Warning: the tmux server did not answer within <N>s — skipped its open-file limit check` |
+| At the pre-signal pid re-check, or the pid changed or the signal failed | Nothing was signalled | `Warning: did not stop the tmux server — it changed or stopped answering before the signal` |
+| After the signal — the server is still answering, or stops answering without exiting | Shutdown unconfirmed; it is not signalled again | `Warning: signalled the tmux server but it was still running after <N>s — shutdown unconfirmed` |
+
+The stop signals the server's pid (`#{pid}`, `SIGTERM`, then polling until that pid is no longer the server's — no server answers, or a
+replacement with another pid does — or the deadline passes), not `tmux kill-server`: `config/tmux.conf` aliases `kill-server` to a
+`confirm-before` prompt, which fails with no attached client. The function always returns 0 and
+is safe under the caller's `set -euo pipefail` — a failure inside it, no server included, is
+handled in place — so it never fails a build or an install. `install.sh` prints whatever it
+reports under a `Running tmux server — open-file limit check` warning.
+
+Covered by [`test-tmux-server-restart`](integration-tests.md#test-tmux-server-restart).
 
 ### The daemon's warning
 

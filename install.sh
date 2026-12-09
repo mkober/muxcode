@@ -82,7 +82,7 @@ row() {
   printf '  %s%s%s %-14s %s%s%s\n' "$1" "$2" "$NC" "$3" "$C_DIM" "$4" "$NC"
 }
 
-TOTAL_STEPS=9
+TOTAL_STEPS=10
 STEP=0
 step() {
   STEP=$((STEP + 1))
@@ -143,6 +143,118 @@ ask_value() {
   fi
   read -rp "$(printf '  %s?%s %s %s[%s]%s ' "$C_KEY" "$NC" "$prompt" "$C_DIM" "$default" "$NC")" reply || reply=""
   printf '%s' "${reply:-$default}"
+}
+
+# ask_secret <prompt> — silent read, so a credential never reaches scrollback;
+# echoes the reply, or nothing when unattended (a scripted install never
+# pauses for a secret).
+ask_secret() {
+  local reply=""
+  $INTERACTIVE || return 0
+  read -rsp "$(printf '  %s?%s %s ' "$C_KEY" "$NC" "$1")" reply || reply=""
+  echo "" >&2
+  printf '%s' "$reply"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Config file (~/.config/muxcode/config)
+# ─────────────────────────────────────────────────────────────────────────────
+
+CONFIG_FILE="$HOME/.config/muxcode/config"
+
+# config_value <KEY> — the key's value in $CONFIG_FILE, quotes stripped, or
+# nothing. Tolerates an `export ` prefix and either quote style; the last
+# assignment wins, as it does for the Go parser.
+config_value() {
+  sed -n -E "s/^(export )?$1=//p" "$CONFIG_FILE" 2>/dev/null | tail -1 | tr -d "\"'" || true
+}
+
+# config_value_ok <VALUE> — whether VALUE can be stored: the file is both
+# shell-sourced and parsed with env expansion, so a quote, backslash, `$`,
+# backtick or newline would corrupt the value or run as code.
+config_value_ok() {
+  case "$1" in
+    *[\"\'\\\$\`]*|*$'\n'*) return 1 ;;
+  esac
+}
+
+# config_target — $CONFIG_FILE with symlinks followed, so a config linked into
+# a dotfiles checkout is rewritten where it lives and the link survives. Fails
+# after 40 hops, as the kernel does, rather than spin on a symlink loop.
+config_target() {
+  local target="$CONFIG_FILE" link hops=0
+  while [ -L "$target" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+    link="$(readlink "$target")" || return 1
+    case "$link" in
+      /*) target="$link" ;;
+      *)  target="$(dirname "$target")/$link" ;;
+    esac
+  done
+  printf '%s' "$target"
+}
+
+# set_config_values <comment> <KEY> <VALUE> [<KEY> <VALUE>]... — sets every
+# pair in one atomic rewrite: an existing assignment is replaced in place (a
+# second line beside it would silently win), the rest are appended under the
+# comment. Returns non-zero when nothing was saved, so callers must test it —
+# inside a condition errexit is off, and an unsaved credential must never be
+# reported as saved.
+#
+# The file holds credentials. The new content is staged with mktemp (O_EXCL,
+# 600) beside the resolved target and renamed over it, so an interruption
+# leaves the old file whole, related keys (a Jira site and its token) are never
+# half-written, and no fixed `.tmp` path an attacker could pre-create is used.
+# An existing target that is not a readable regular file is refused: renaming
+# over a directory would drop the credentials inside it, and an unreadable
+# config would be replaced by one holding only the new keys. The rewrite is one
+# awk pass, whose exit status reports a read or write error that bash's `read`
+# would mistake for EOF and publish as a truncated config. Keys and values
+# reach awk through the environment (CFG_V_<KEY>), since `awk -v` would
+# interpret their backslashes.
+set_config_values() {
+  local comment="$1" target tmp src keys=""
+  shift
+  target="$(config_target)" || return 1
+  if [ -e "$target" ] && { [ ! -f "$target" ] || [ ! -r "$target" ]; }; then
+    return 1
+  fi
+  src="$target"
+  [ -e "$src" ] || src=/dev/null
+  mkdir -p "$(dirname "$target")" || return 1
+  tmp="$(mktemp "$target.XXXXXX")" || return 1
+  if ! (
+    while [ $# -ge 2 ]; do
+      keys="$keys $1"
+      export "CFG_V_$1=$2"
+      shift 2
+    done
+    CFG_KEYS="$keys" CFG_COMMENT="$comment" awk '
+      BEGIN { n = split(ENVIRON["CFG_KEYS"], k, " ") }
+      {
+        for (i = 1; i <= n; i++) {
+          if ($0 ~ "^(export )?" k[i] "=") {
+            $0 = k[i] "=\"" ENVIRON["CFG_V_" k[i]] "\""
+            seen[i] = 1
+            break
+          }
+        }
+        print
+      }
+      END {
+        for (i = 1; i <= n; i++) {
+          if (seen[i]) continue
+          if (!appended && ENVIRON["CFG_COMMENT"] != "") printf "\n# %s\n", ENVIRON["CFG_COMMENT"]
+          appended = 1
+          printf "%s=\"%s\"\n", k[i], ENVIRON["CFG_V_" k[i]]
+        }
+      }' "$src"
+  ) > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -313,6 +425,8 @@ pkg_name_for() {
     *:jq)        echo jq ;;
     *:fzf)       echo fzf ;;
     *:git)       echo git ;;
+    pacman:gh)   echo github-cli ;;
+    *:gh)        echo gh ;;
     brew:ollama) echo ollama ;;
   esac
 }
@@ -814,47 +928,20 @@ else
 fi
 
 # --- OpenCode gateway key (Prompt mode's default backend — MUX-109) ---
-# The check the required-Ollama tier turned into: the default Prompt
-# backend needs a Zen gateway key, not a local model. Prompt for it when
-# missing — interactive only: a scripted install must never pause for a
-# secret, so --yes and non-TTY fall through to the warning. The read is
-# silent (a key echoed into scrollback outlives the install) and the key
-# never rides argv (ps exposes argv to other local users). Blank = skip.
-CONFIG_FILE="$HOME/.config/muxcode/config"
-# Presence check tolerates every assignment shape the shell accepts —
-# optional `export ` prefix, quoted or unquoted, single or double quotes
-# (Copilot review catch, PR #40: the quoted-only match caused a false
-# re-prompt for `export MUXCODE_OPENCODE_API_KEY=sk-...`).
-# `|| true`: on a fresh box the config file does not exist yet, sed exits 1,
-# and under pipefail+errexit that killed the install silently at step 4/9
-# (test-install.sh 13/13 failures, introduced 2affb51). Missing = no key.
-existing_okey="$(sed -n -E 's/^(export )?MUXCODE_OPENCODE_API_KEY=//p' "$CONFIG_FILE" 2>/dev/null | head -1 | tr -d "\"'" || true)"
-if [ -n "${MUXCODE_OPENCODE_API_KEY:-}" ] || [ -n "$existing_okey" ]; then
+# Prompted only when missing and only interactively; blank skips.
+if [ -n "${MUXCODE_OPENCODE_API_KEY:-}" ] || [ -n "$(config_value MUXCODE_OPENCODE_API_KEY)" ]; then
   row "$C_OK" "✓" "opencode-key" "gateway key configured (Prompt mode ready)"
 else
-  okey=""
-  if $INTERACTIVE; then
-    printf "  %s?%s OpenCode Zen API key (blank to skip — or set MUXCODE_PROMPT_BACKEND=ollama to run locally): " "$C_KEY" "$NC"
-    read -rs okey || okey=""
-    echo ""
+  okey="$(ask_secret "OpenCode Zen API key (blank to skip — or set MUXCODE_PROMPT_BACKEND=ollama to run locally):")"
+  if [ -n "$okey" ] && ! config_value_ok "$okey"; then
+    warn "That key holds a quote, backslash, \$ or backtick — not saved"
+    okey=""
   fi
-  if [ -n "$okey" ]; then
-    mkdir -p "$(dirname "$CONFIG_FILE")"
-    touch "$CONFIG_FILE"
-    if grep -Eq '^(export )?MUXCODE_OPENCODE_API_KEY=' "$CONFIG_FILE" 2>/dev/null; then
-      # Replace the existing (empty/commented-out-value) assignment —
-      # appending a second one means the last silently wins. The match
-      # tolerates an `export ` prefix like the presence check above.
-      awk -v k="$okey" '/^(export )?MUXCODE_OPENCODE_API_KEY=/{print "MUXCODE_OPENCODE_API_KEY=\"" k "\""; next} {print}' \
-        "$CONFIG_FILE" > "$CONFIG_FILE.tmp" && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
-    else
-      {
-        echo ""
-        echo "# OpenCode Zen gateway key — the Prompt mode's default backend (MUX-109)"
-        echo "MUXCODE_OPENCODE_API_KEY=\"$okey\""
-      } >> "$CONFIG_FILE"
-    fi
-    chmod 600 "$CONFIG_FILE"
+  if [ -n "$okey" ] && ! set_config_values \
+      "OpenCode Zen gateway key — the Prompt mode's default backend (MUX-109)" \
+      MUXCODE_OPENCODE_API_KEY "$okey"; then
+    row "$C_ERR" "✗" "opencode-key" "could not write ~/.config/muxcode/config — key not saved"
+  elif [ -n "$okey" ]; then
     row "$C_OK" "✓" "opencode-key" "gateway key saved to ~/.config/muxcode/config (chmod 600)"
   else
     row "$C_WARN" "!" "opencode-key" "no MUXCODE_OPENCODE_API_KEY — Prompt mode needs one (or MUXCODE_PROMPT_BACKEND=ollama)"
@@ -941,7 +1028,7 @@ ok "~/.local/bin ready"
 step "Build and install"
 # ─────────────────────────────────────────────────────────────────────────────
 
-if run_spinner "Compiling Go binaries and installing..." "$REPO_DIR/build.sh"; then
+if MUXCODE_SKIP_TMUX_RESTART=1 run_spinner "Compiling Go binaries and installing..." "$REPO_DIR/build.sh"; then
   ok "Binary, agents, skills, and configs installed"
 else
   warn "Build failed — last lines:"
@@ -977,13 +1064,26 @@ else
   ok "Created ~/.tmux.conf sourcing the muxcode config"
 fi
 
-# The tmux server inherits the open-file limit of the shell that starts it and
-# keeps it for life; at the limit every new pane fails "Too many open files"
-# (MUX-254). Each muxcode session holds about 30 panes.
-TMUX_FILES_MIN=1024
-tmux_files=$(ulimit -n 2>/dev/null || echo unknown)
-if [ "$tmux_files" = unlimited ] || { [ "$tmux_files" != unknown ] && [ "$tmux_files" -ge "$TMUX_FILES_MIN" ]; }; then
+# The tmux server inherits the open-file limit of the process that starts it
+# and keeps it for life; at the limit every new pane fails "Too many open files"
+# (MUX-254). Each muxcode session holds about 30 panes. muxcode raises its own
+# soft limit up to the hard limit (at most 65536) before starting tmux, so only
+# a low hard limit, or a server started outside muxcode, needs the user. A
+# running server below the minimum is reported here (build.sh is told to skip
+# the check, so the outcome is printed) and restarted only with
+# MUXCODE_RESTART_TMUX=1, never from inside tmux.
+# shellcheck source=scripts/lib/tmux-server-limit.sh
+. "$REPO_DIR/scripts/lib/tmux-server-limit.sh"
+files_limit_ok() {
+  [ "$1" = unlimited ] || { [ "$1" != unknown ] && [ "$1" -ge "$TMUX_SERVER_FILES_MIN" ]; }
+}
+tmux_files=$(ulimit -Sn 2>/dev/null || echo unknown)
+tmux_files_hard=$(ulimit -Hn 2>/dev/null || echo unknown)
+if files_limit_ok "$tmux_files"; then
   ok "Open-file limit $tmux_files — enough for several sessions on one tmux server"
+elif files_limit_ok "$tmux_files_hard"; then
+  ok "Open-file limit $tmux_files (hard $tmux_files_hard) — muxcode raises it for the tmux server it starts"
+  note "a tmux server started by a plain tmux command still gets $tmux_files"
 else
   warn "Open-file limit $tmux_files — a tmux server started here runs out after a few sessions"
   if [ "$(uname -s)" = Darwin ]; then
@@ -993,6 +1093,13 @@ else
   fi
   note "a running tmux server keeps the limit it started with — restart it after raising: tmux kill-server"
   note "check a running server: muxcode session status (tmux server: N of M open files)"
+fi
+tmux_restart=$(restart_low_limit_tmux_server 2>&1)
+if [ -n "$tmux_restart" ]; then
+  warn "Running tmux server — open-file limit check"
+  while IFS= read -r line; do
+    note "$line"
+  done <<<"$tmux_restart"
 fi
 
 # --- Neovim (NVIM_APPNAME=muxcode; personal ~/.config/nvim is never touched) ---
@@ -1080,7 +1187,6 @@ if $use_codex; then
 fi
 
 # --- Default provider in the muxcode config ---
-CONFIG_FILE="$HOME/.config/muxcode/config"
 if [ -f "$CONFIG_FILE" ]; then
   # Matches the commented form too. The generated config ships the setting
   # commented out ("Uncomment to force all roles to a single provider"), so an
@@ -1109,6 +1215,206 @@ else
 # MUXCODE_BUILD_MODEL=gpt-6.2-sol
 EOF
   ok "Created config at ~/.config/muxcode/config"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+step "Issue tracker"
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The plan agent works Jira and Confluence through `muxcode atlassian`, which
+# needs JIRA_BASE_URL, JIRA_USER_EMAIL and JIRA_API_TOKEN, and GitHub issues
+# through a signed-in `gh`. Missing either surfaced only mid-session, as a
+# refused tracker request, so the installer sets them up here. Unattended runs
+# only report: setup needs a secret or a browser sign-in.
+
+# jira_setting <KEY> — the exported value, which muxcode prefers, else the config's.
+jira_setting() {
+  if [ -n "${!1:-}" ]; then printf '%s' "${!1}"; else config_value "$1"; fi
+}
+
+jira_ready() {
+  [ -n "$(jira_setting JIRA_BASE_URL)" ] && [ -n "$(jira_setting JIRA_USER_EMAIL)" ] \
+    && [ -n "$(jira_setting JIRA_API_TOKEN)" ]
+}
+
+gh_ready() { command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; }
+
+# jira_verify <site-url> <email> <token> — echoes the account's display name,
+# or why the sign-in failed. Success needs a completed transfer, HTTP 200 and a
+# JSON body naming an accountId: an SSO or proxy login page also answers 200.
+# The credentials reach curl on stdin (-K -), never argv, which other local
+# users can read through ps.
+jira_verify() {
+  local body code name
+  body="$(mktemp)" || { echo "could not create a temp file"; return 1; }
+  if ! code=$(printf 'user = "%s:%s"\n' "$2" "$3" \
+      | curl -s --proto '=https' --max-time 15 -o "$body" -w '%{http_code}' -K - \
+          -H 'Accept: application/json' "$1/rest/api/3/myself" 2>/dev/null); then
+    rm -f "$body"
+    echo "no answer from $1"
+    return 1
+  fi
+  if [ "$code" = "200" ] && jq -e '.accountId | strings | length > 0' "$body" >/dev/null 2>&1; then
+    name="$(jq -r '.displayName // "your account"' "$body")"
+    rm -f "$body"
+    echo "$name"
+    return 0
+  fi
+  rm -f "$body"
+  case "$code" in
+    200)     echo "HTTP 200 but no Jira account in the reply — is $1 behind an SSO or proxy page?" ;;
+    401|403) echo "HTTP $code — Jira rejected the email or API token" ;;
+    404)     echo "HTTP 404 — $1 does not look like a Jira Cloud site" ;;
+    *)       echo "HTTP $code from $1" ;;
+  esac
+  return 1
+}
+
+# The current token is offered for reuse only when the entered URL matches the
+# URL from the token's own source — the shell environment or the config file,
+# each read as a pair. Reusing it anywhere else would send one site's
+# credential to another host during verification and save it against that
+# host; a token whose source holds no URL is never reused.
+configure_jira() {
+  local url cur_url tok_url email token cur_token result v
+  cur_url="$(jira_setting JIRA_BASE_URL)"
+  cur_url="${cur_url%/}"
+  url="$(ask_value "Jira site URL (https://<org>.atlassian.net)" "$cur_url")"
+  url="${url%/}"
+  case "$url" in ""|*://*) ;; *) url="https://$url" ;; esac
+  email="$(jira_setting JIRA_USER_EMAIL)"
+  [ -n "$email" ] || email="$(git config --global user.email 2>/dev/null || true)"
+  email="$(ask_value "Atlassian account email" "$email")"
+  if [ -n "${JIRA_API_TOKEN:-}" ]; then
+    tok_url="${JIRA_BASE_URL:-}"
+  else
+    tok_url="$(config_value JIRA_BASE_URL)"
+  fi
+  tok_url="${tok_url%/}"
+  cur_token=""
+  if [ -n "$tok_url" ] && [ "$url" = "$tok_url" ]; then
+    cur_token="$(jira_setting JIRA_API_TOKEN)"
+  fi
+  note "API tokens: https://id.atlassian.com/manage-profile/security/api-tokens"
+  token="$(ask_secret "Jira API token${cur_token:+ (blank keeps the current one)}:")"
+  token="${token:-$cur_token}"
+
+  if [ -z "$url" ] || [ -z "$email" ] || [ -z "$token" ]; then
+    warn "Jira needs a site URL, an email and an API token — nothing saved"
+    return
+  fi
+  case "$url" in
+    https://*) ;;
+    *) warn "The Jira URL must use https:// — the API token would travel in the clear; nothing saved"
+       return ;;
+  esac
+  for v in "$url" "$email" "$token"; do
+    if ! config_value_ok "$v"; then
+      warn "A Jira value holds a quote, backslash, \$ or backtick — nothing saved"
+      return
+    fi
+  done
+
+  if result="$(jira_verify "$url" "$email" "$token")"; then
+    row "$C_OK" "✓" "jira" "signed in as $result"
+  else
+    row "$C_WARN" "!" "jira" "$result"
+    if ! ask "Save these Jira settings anyway?" N; then
+      note "nothing saved"
+      return
+    fi
+  fi
+  if ! set_config_values \
+      "Jira and Confluence (plan agent, muxcode atlassian). CONFLUENCE_BASE_URL defaults to JIRA_BASE_URL." \
+      JIRA_BASE_URL "$url" JIRA_USER_EMAIL "$email" JIRA_API_TOKEN "$token"; then
+    warn "Could not write ~/.config/muxcode/config — Jira settings not saved"
+    return
+  fi
+  ok "Jira settings saved to ~/.config/muxcode/config (chmod 600)"
+  if [ -n "${JIRA_BASE_URL:-}${JIRA_USER_EMAIL:-}${JIRA_API_TOKEN:-}" ]; then
+    note "JIRA_* exported in your shell still override the config file"
+  fi
+}
+
+configure_github() {
+  local pkg
+  if ! command -v gh >/dev/null 2>&1; then
+    pkg="$(pkg_name_for gh)"
+    if $INSTALL_DEPS && [ -n "${PKG_MGR:-}" ] && [ -n "$pkg" ] \
+        && ask "Install the GitHub CLI (gh) via $PKG_MGR?" Y; then
+      $PKG_INSTALL "$pkg" || warn "gh install failed"
+    fi
+    if ! command -v gh >/dev/null 2>&1; then
+      warn "gh not installed — GitHub issues unavailable"
+      note "install from https://cli.github.com, then run: gh auth login"
+      return
+    fi
+  fi
+  if gh_ready; then
+    row "$C_OK" "✓" "gh" "signed in"
+    return
+  fi
+  info "Signing in to GitHub — gh asks its own questions"
+  gh auth login || true
+  if gh_ready; then
+    ok "GitHub CLI signed in"
+  else
+    warn "gh is not signed in — GitHub issues unavailable"
+    note "run: gh auth login"
+  fi
+}
+
+jira_ok=false
+gh_ok=false
+if jira_ready; then
+  jira_ok=true
+  row "$C_OK" "✓" "jira" "configured for $(jira_setting JIRA_BASE_URL)"
+else
+  row "$C_DIM" "·" "jira" "not configured"
+fi
+if gh_ready; then
+  gh_ok=true
+  row "$C_OK" "✓" "gh" "signed in (GitHub issues ready)"
+elif command -v gh >/dev/null 2>&1; then
+  row "$C_DIM" "·" "gh" "not signed in"
+else
+  row "$C_DIM" "·" "gh" "not installed"
+fi
+
+if $jira_ok && $gh_ok; then tracker_idx=3
+elif $jira_ok;         then tracker_idx=1
+elif $gh_ok;           then tracker_idx=2
+else                        tracker_idx=4
+fi
+
+if ! $INTERACTIVE; then
+  if ! $jira_ok && ! $gh_ok; then
+    note "set up later: re-run ./install.sh, or add JIRA_* to ~/.config/muxcode/config and run gh auth login"
+  fi
+else
+  echo ""
+  printf '    %s1%s  %-14s %s(stories, Confluence)%s\n' "$C_KEY" "$NC" "Jira"          "$C_DIM" "$NC"
+  printf '    %s2%s  %-14s %s(via the gh CLI)%s\n'      "$C_KEY" "$NC" "GitHub issues" "$C_DIM" "$NC"
+  printf '    %s3%s  %-14s\n'                           "$C_KEY" "$NC" "Both"
+  printf '    %s4%s  %-14s %s(skip)%s\n'                "$C_KEY" "$NC" "Neither"       "$C_DIM" "$NC"
+  echo ""
+  while true; do
+    tracker="$(ask_value "Which issue tracker do you use?" "$tracker_idx")"
+    case "$tracker" in
+      1|2|3|4) break ;;
+      *) warn "Enter 1, 2, 3, or 4." ;;
+    esac
+  done
+  case "$tracker" in
+    1|3)
+      if ! $jira_ok || ask "Jira is already configured — update it?" N; then
+        configure_jira
+      fi
+      ;;
+  esac
+  case "$tracker" in
+    2|3) configure_github ;;
+  esac
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────

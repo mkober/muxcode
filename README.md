@@ -202,7 +202,7 @@ The [shipped defaults](#default-model-assignments) already apply this with Codex
 - **Per-agent provider assignment** — Each tmux window independently resolves its CLI via `MUXCODE_{ROLE}_CLI`. A single session can mix Claude Code, OpenCode, Codex CLI, and local LLM agents
 - **Graceful degradation** — Non-hook providers (OpenCode, Codex CLI with hooks off, local LLM) degrade gracefully: chains disabled (system prompt instructs bus messaging instead), idle detection skipped, tool profiles translated to provider-native permission format
 - **Hot reload** — Switch any agent's CLI provider or model at runtime without restarting the session. `muxcode reload <role> --cli opencode --model opencode-go/mimo-v2.5-pro` gracefully stops the agent, writes session-scoped runtime overrides, and relaunches. Provider selector modal (`Prefix + R`) provides a visual TUI for browsing installed providers and models. Persistent config via `muxcode config set/get/list` with full resolution chain: runtime override → per-role env → global env → config file → default
-- **Interactive installer** — `install.sh` detects and offers to install Claude Code, OpenCode, and Codex CLI, with default provider selection when multiple are available
+- **Interactive installer** — `install.sh` detects and offers to install Claude Code, OpenCode, and Codex CLI, with default provider selection when multiple are available, and sets up Jira and/or GitHub issues credentials
 
 ### Agent orchestration
 - **10 specialist agents** — Plan, edit, build, test, serve, review, deploy, run, watch, and commit — each with scoped tool permissions and its own tmux window
@@ -673,7 +673,7 @@ Three skills integrate with Atlassian Cloud via the REST API:
 - **`jira-manage-issues`** — Full Jira issue lifecycle: read (with links/subtasks), update descriptions, search via JQL, transition status, link dependencies, read/post comments, create subtasks. Available to the commit and edit roles.
 - **`confluence-update-page`** — Reads and updates Confluence pages using ADF. Pages identified by page ID, Confluence URL, or space key + title. Supports full replacement, append mode, and CQL search. Available to the git and edit roles.
 
-Add to `.muxcode/config` or `~/.config/muxcode/config`:
+`./install.sh` asks whether you use Jira, GitHub issues, or both. For Jira it prompts for these three values (the token silently), checks them against your site, and writes them to `~/.config/muxcode/config` (`chmod 600`); for GitHub issues it installs `gh` if needed and runs `gh auth login`. Re-run it any time, or add them by hand to `.muxcode/config` or `~/.config/muxcode/config`:
 
 ```bash
 JIRA_BASE_URL="https://your-org.atlassian.net"
