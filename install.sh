@@ -82,7 +82,7 @@ row() {
   printf '  %s%s%s %-14s %s%s%s\n' "$1" "$2" "$NC" "$3" "$C_DIM" "$4" "$NC"
 }
 
-TOTAL_STEPS=10
+TOTAL_STEPS=11
 STEP=0
 step() {
   STEP=$((STEP + 1))
@@ -1415,6 +1415,100 @@ else
   case "$tracker" in
     2|3) configure_github ;;
   esac
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+step "Projects directory"
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The new-session picker walks MUXCODE_PROJECTS_DIR for git repos, to
+# MUXCODE_SCAN_DEPTH (3). Unset, it walks all of $HOME, which makes the picker
+# slow to open, so the installer asks where the projects live. Unattended runs
+# only report.
+
+# projects_dir_guess — the first conventional projects directory that exists.
+projects_dir_guess() {
+  local d
+  for d in Repos repos Projects projects Code code src dev workspace; do
+    if [ -d "$HOME/$d" ]; then
+      printf '%s' "$HOME/$d"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# expand_projects_dirs <LIST> — the comma-separated LIST trimmed, with a
+# trailing slash dropped, a leading ~ replaced by $HOME and a relative entry
+# taken from $HOME: the stored value may not hold a `$`, the launcher expands
+# no `~`, and it would resolve a relative entry against wherever it starts.
+expand_projects_dirs() {
+  local entry out="" parts=()
+  IFS=, read -ra parts <<<"$1" || true
+  for entry in "${parts[@]+"${parts[@]}"}"; do
+    entry="$(printf '%s' "$entry" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [ -n "$entry" ] || continue
+    case "$entry" in
+      "~") entry="$HOME" ;;
+      "~/"*) entry="$HOME/${entry#\~/}" ;;
+      /*) ;;
+      *) entry="$HOME/$entry" ;;
+    esac
+    [ "$entry" = / ] || entry="${entry%/}"
+    out="${out:+$out,}$entry"
+  done
+  printf '%s' "$out"
+}
+
+# missing_projects_dirs <LIST> — the entries of LIST that are not directories.
+missing_projects_dirs() {
+  local entry out="" parts=()
+  IFS=, read -ra parts <<<"$1" || true
+  for entry in "${parts[@]+"${parts[@]}"}"; do
+    [ -d "$entry" ] || out="${out:+$out, }$entry"
+  done
+  printf '%s' "$out"
+}
+
+cur_projects="$(config_value MUXCODE_PROJECTS_DIR)"
+if [ -n "${MUXCODE_PROJECTS_DIR:-}" ]; then
+  row "$C_OK" "✓" "projects" "$MUXCODE_PROJECTS_DIR (exported in your shell)"
+elif [ -n "$cur_projects" ]; then
+  row "$C_OK" "✓" "projects" "$cur_projects"
+else
+  row "$C_DIM" "·" "projects" "not set — the new-session picker scans all of ~, slowly"
+fi
+
+if ! $INTERACTIVE; then
+  if [ -z "${MUXCODE_PROJECTS_DIR:-}$cur_projects" ]; then
+    note "set later: re-run ./install.sh, or add MUXCODE_PROJECTS_DIR=\"$HOME/<dir>\" to ~/.config/muxcode/config"
+  fi
+else
+  projects_default="${MUXCODE_PROJECTS_DIR:-${cur_projects:-$(projects_dir_guess)}}"
+  [ -n "$projects_default" ] || projects_default="$HOME"
+  projects_dirs="$(expand_projects_dirs "$(ask_value "Where do your projects live? (comma-separated; the picker scans only these)" "$projects_default")")"
+  projects_missing="$(missing_projects_dirs "$projects_dirs")"
+  if [ -z "$projects_dirs" ]; then
+    note "nothing saved"
+  elif [ "$projects_dirs" = "$cur_projects" ]; then
+    ok "Projects directory unchanged"
+  elif ! config_value_ok "$projects_dirs"; then
+    warn "The path holds a quote, backslash, \$ or backtick — nothing saved"
+  elif [ -n "$projects_missing" ] && ! ask "Not a directory: $projects_missing — save anyway?" N; then
+    note "nothing saved"
+  elif ! set_config_values \
+      "Directories the new-session picker scans for git projects (comma-separated)." \
+      MUXCODE_PROJECTS_DIR "$projects_dirs"; then
+    warn "Could not write ~/.config/muxcode/config — projects directory not saved"
+  else
+    ok "Projects directory saved: $projects_dirs"
+    if [ "$projects_dirs" = "$HOME" ]; then
+      note "scanning all of ~ is what makes the picker slow — a narrower directory opens it faster"
+    fi
+    if [ -n "${MUXCODE_PROJECTS_DIR:-}" ]; then
+      note "MUXCODE_PROJECTS_DIR exported in your shell still overrides the config file"
+    fi
+  fi
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
