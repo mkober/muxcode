@@ -1999,14 +1999,18 @@ func FormatStopBlock(reason string) string {
 	return FormatGuardBlock(reason)
 }
 
-// StopHookPollReason is the instruction fed back to a Claude agent whose
-// background inbox listener has died, telling it to re-launch the self-poll so
-// it keeps receiving delegated work. Kept as a single line: it is echoed into
-// the agent's context, and the poll command must be copy-pasteable.
-const StopHookPollReason = "Your background inbox listener is not running. " +
-	"Re-launch it now so you keep receiving delegated work: run `muxcode inbox --poll --loop` " +
-	"as a background Bash command (run_in_background=true). It blocks until a bus message " +
-	"arrives, then returns it for you to process. Start it before ending your turn."
+// StopHookPollReason is the instruction fed back to a Claude agent that is
+// ending a turn with unread requests and no listener (DecideStopHook blocks
+// only then). It names the read before the relaunch: the listener only waits,
+// so one relaunched over an unread inbox returns at once and the agent would
+// cycle relaunches without reading anything (MUX-255). Kept as a single line:
+// it is echoed into the agent's context, and both commands must be
+// copy-pasteable.
+const StopHookPollReason = "Your background inbox listener is not running and you have unread bus messages. " +
+	"Run `muxcode inbox` now to read them and act on every one. Then re-launch the listener so you keep " +
+	"receiving delegated work: run `muxcode inbox --poll --loop` as a background Bash command " +
+	"(run_in_background=true). It blocks until a bus message arrives, then returns WITHOUT reading it — " +
+	"it only names what is waiting, so run `muxcode inbox` each time it completes. Start it before ending your turn."
 
 // StopHookAction is the decision computed by the Stop-hook self-poll logic.
 type StopHookAction struct {

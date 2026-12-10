@@ -16,8 +16,9 @@
 # Hermetic: private tmux server, scratch daemons, muxcode and
 # scripts/fixtures/claude-stub built from THIS tree, agent definitions in a
 # scratch install dir. The stub stands in for the Codex agent's behaviour, not
-# its provider: its real `muxcode inbox --poll --loop` listener consumes the
-# dispatch with an ack receipt and it never answers — the turn-ended state —
+# its provider: its real `muxcode inbox --poll --loop` listener returns on the
+# dispatch, its own `muxcode inbox` consumes it with an ack receipt (MUX-255),
+# and it never answers — the turn-ended state —
 # unless CLAUDE_STUB_REPLY_FILE holds 1, when it runs a re-drive's reply
 # command; while CLAUDE_STUB_BUSY_FILE holds 1 its pane shows Claude's working
 # spinner. The denial is a real `muxcode hook guard` PreToolUse call as build,
@@ -198,7 +199,7 @@ setup_run() {
   START=$(date +%s)
   wait_for 20 "$L: the run dispatched its build request" dispatched
   ID=$(dispatch_id)
-  wait_for 20 "$L: the stub's listener consumed it with a receipt" receipted
+  wait_for 20 "$L: the stub consumed it with a receipt" receipted
 }
 
 # deny — a real PreToolUse `hook guard` call as build: the evidence guard

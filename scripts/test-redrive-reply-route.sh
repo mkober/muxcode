@@ -12,7 +12,8 @@
 # Hermetic: private tmux server, scratch daemons, muxcode and
 # scripts/fixtures/claude-stub built from THIS tree, agent definitions in a
 # scratch install dir. The stub's real `muxcode inbox --poll --loop` listener
-# consumes the dispatch and the stub never answers it; it logs every typed line
+# returns on the dispatch, the stub's own `muxcode inbox` consumes it (MUX-255),
+# and the stub never answers it; it logs every typed line
 # (CLAUDE_STUB_TYPED_LOG) and, while CLAUDE_STUB_REPLY_FILE holds 1, runs the
 # `To reply:` command a typed line carries, as written.
 #
@@ -160,7 +161,7 @@ RID=$(start_run)
 START=$(date +%s)
 wait_for 20 "A: the run dispatched its 300-character request" dispatched
 ID=$(dispatch_id)
-wait_for 20 "A: the stub's listener consumed it with a receipt" receipted
+wait_for 20 "A: the stub consumed it with a receipt" receipted
 wait_for 120 "A: the stall watchdog re-drove it" redriven
 LINE=$(redrive_line)
 case $LINE in *"$PAYLOAD"*) ok "A: the re-drive carries the whole 300-character payload" ;; *) fail "A: payload missing: ${LINE:0:240}" ;; esac

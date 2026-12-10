@@ -15,22 +15,27 @@
 #      a listener relaunch; on SIGCONT the orphan exits within one poll
 #      interval with a `listener-orphan-exit` row naming its pid, releases the
 #      marker, and leaves the request in the inbox with no receipt.
-#   B. The next listener, with a live parent, consumes that request; its
-#      receipt names that listener's pid and a live parent.
+#   B. The next listener, with a live parent, returns naming that request — id,
+#      not payload — and leaves it in the inbox with no receipt (MUX-255); the
+#      agent's own `muxcode inbox` then reads it, and that read's receipt is by
+#      build with a live parent.
 #   C. Negative control: a listener whose parent lives keeps running across
 #      several ticks; stopped with a request pending it still counts, so the
-#      Stop hook stays silent; resumed it consumes with a receipt naming it.
+#      Stop hook stays silent; resumed it returns naming the request and writes
+#      no receipt.
 #   E. Negative control: the turn-boundary cycle as today — a healthy listener
 #      SIGTERMed (exit 143, no handler) leaves its marker and sidecar stale; with
 #      a request pending the Stop hook demands a relaunch; the replacement
 #      claims the marker and rewrites the sidecar, keeps the hook silent, and
-#      consumes with a receipt naming it, never the terminated listener; no
-#      orphan row, and its clean exit clears both files.
+#      returns naming the request, never the terminated listener, with no
+#      receipt; no orphan row, and its clean exit clears both files.
 #   D. Control: a muxcode built from a copy of this tree with the self-exit
-#      (listenerOrphaned) and the IsPolling exclusion reverted fails A under
-#      the same checks — the hook stays silent and the orphan consumes the
-#      request, its receipt recording acked_parent_alive=false — so a green A
-#      proves the checks can see the defect.
+#      (listenerOrphaned) and the IsPolling exclusion reverted fails A's hook
+#      check — the hook trusts the orphan and stays silent — so a green A
+#      proves that check can see the defect. Since MUX-255 a listener never
+#      consumes, so the reverted orphan returns a notice into /dev/null and the
+#      request stays in the inbox, unreceipted: the 2026-09-08 loss can no
+#      longer happen even with the self-exit gone.
 #
 # The daemon reaper (Phase 3's first item, Phase 4's reap test) is deferred to
 # MUX-184 and not exercised here; no daemon runs.
@@ -50,7 +55,7 @@
 #        MUXCODE_TEST_KEEP=1 bash scripts/test-orphan-listener.sh   # keep WORK
 set -uo pipefail
 
-FLOOR=34
+FLOOR=36
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 GREEN=$'\033[0;32m'; RED=$'\033[0;31m'; NC=$'\033[0m'
@@ -195,15 +200,20 @@ grep -q "inbox listener is not running" <<<"$A_HOOK" \
 [ "$A_KEPT" = yes ] && ok "the request stayed in build's inbox" || bad "the orphan consumed the request"
 grep -q '"acked_at":[1-9]' <<<"$A_RECEIPT" && bad "the orphan wrote a receipt: $A_RECEIPT" || ok "no receipt was written for it"
 
-# --- B. The next listener consumes -----------------------------------------
-echo "--- B. a listener with a live parent consumes the orphan's leftover"
+# --- B. The next listener names it; the agent's read consumes ---------------
+echo "--- B. a listener with a live parent returns on the orphan's leftover; the agent reads it"
 BUS_SESSION="$SA" AGENT_ROLE=build "$MUX" inbox --poll --loop >"$WORK/b.out" 2>&1 &
 BPID=$!; PIDS+=("$BPID")
-wait_until 80 eval '! alive "$BPID"' && ok "listener $BPID returned with a batch" || bad "listener $BPID never returned"
-grep -qF "orphan window build" "$WORK/b.out" && ok "it printed the request to its reader" || bad "output: $(head -3 "$WORK/b.out")"
+wait_until 80 eval '! alive "$BPID"' && ok "listener $BPID returned on the waiting request" || bad "listener $BPID never returned"
+grep -qF "$A_ID" "$WORK/b.out" && ! grep -qF "orphan window build" "$WORK/b.out" \
+  && ok "it named the request ($A_ID) without its payload" || bad "output: $(head -3 "$WORK/b.out")"
+in_inbox "$SA" "$A_ID" && ! grep -q '"acked_at":[1-9]' <<<"$(receipt "$SA" "$A_ID")" \
+  && ok "the request is still in the inbox, unreceipted (MUX-255)" || bad "after the listener: inbox kept=$(in_inbox "$SA" "$A_ID" && echo yes || echo no), receipt $(receipt "$SA" "$A_ID")"
+BUS_SESSION="$SA" AGENT_ROLE=build "$MUX" inbox >"$WORK/b-read.out" 2>&1
+grep -qF "orphan window build" "$WORK/b-read.out" && ok "the agent's \`muxcode inbox\` returned it" || bad "read output: $(head -3 "$WORK/b-read.out")"
 R=$(receipt "$SA" "$A_ID")
-grep -q '"acked_by":"build"' <<<"$R" && grep -q "\"acked_pid\":$BPID[,}]" <<<"$R" && grep -q '"acked_parent_alive":true' <<<"$R" \
-  && ok "the receipt names listener $BPID with a live parent" || bad "receipt: ${R:-<none>}"
+grep -q '"acked_by":"build"' <<<"$R" && ! grep -q "\"acked_pid\":$BPID[,}]" <<<"$R" && grep -q '"acked_parent_alive":true' <<<"$R" \
+  && ok "the receipt is the reader's, by build with a live parent — not listener $BPID's" || bad "receipt: ${R:-<none>}"
 in_inbox "$SA" "$A_ID" && bad "the request is still in the inbox" || ok "the request left the inbox"
 
 # --- C. Negative control: a live listener ----------------------------------
@@ -221,11 +231,10 @@ C_HOOK=$(stop_hook "$MUX" "$SC")
 [ -n "$C_ID" ] && [ -z "$C_HOOK" ] && ok "with a request pending the Stop hook stays silent (IsPolling true)" \
   || bad "Stop hook with a live listener: '${C_HOOK}' (request ${C_ID:-missing})"
 kill -CONT "$CPID" 2>/dev/null
-wait_until 60 eval '! alive "$CPID"' && grep -qF "live window build" "$WORK/c.out" \
-  && ok "resumed, it consumed the request" || bad "the live listener did not consume: $(head -3 "$WORK/c.out")"
+wait_until 60 eval '! alive "$CPID"' && grep -qF "$C_ID" "$WORK/c.out" && in_inbox "$SC" "$C_ID" \
+  && ok "resumed, it returned naming the request and left it in the inbox" || bad "the live listener: $(head -3 "$WORK/c.out")"
 R=$(receipt "$SC" "$C_ID")
-grep -q "\"acked_pid\":$CPID[,}]" <<<"$R" && grep -q '"acked_parent_alive":true' <<<"$R" \
-  && ok "its receipt names $CPID with a live parent" || bad "receipt: ${R:-<none>}"
+grep -q '"acked_at":[1-9]' <<<"$R" && bad "the listener wrote a receipt: $R" || ok "no receipt before the agent's read"
 
 # --- E. Negative control: the turn-boundary SIGTERM/relaunch cycle ---------
 echo "--- E. a turn-end SIGTERM and the Stop hook's relaunch behave as before"
@@ -251,12 +260,12 @@ E_HOOK=$(stop_hook "$MUX" "$SE")
 kill -CONT "$E2" 2>/dev/null
 [ -z "$E_HOOK" ] && ok "the replacement counts: the Stop hook stays silent" || bad "Stop hook with the replacement alive: '$E_HOOK'"
 wait "$E2" 2>/dev/null; E2_RC=$?
-[ "$E2_RC" = 0 ] && grep -qF "relaunch window build" "$WORK/e2.out" && ! grep -qF "relaunch window build" "$WORK/e1.out" \
-  && ok "the replacement consumed the request, exit 0; the terminated listener printed nothing" \
+[ "$E2_RC" = 0 ] && grep -qF "$E_ID" "$WORK/e2.out" && ! grep -qF "$E_ID" "$WORK/e1.out" \
+  && ok "the replacement returned naming the request, exit 0; the terminated listener printed nothing" \
   || bad "replacement exit $E2_RC: $(head -3 "$WORK/e2.out")"
 R=$(receipt "$SE" "$E_ID")
-grep -q "\"acked_pid\":$E2[,}]" <<<"$R" && grep -q '"acked_parent_alive":true' <<<"$R" \
-  && ok "the receipt names the replacement $E2 with a live parent, never $E1" || bad "receipt: ${R:-<none>}"
+in_inbox "$SE" "$E_ID" && ! grep -q '"acked_at":[1-9]' <<<"$R" \
+  && ok "no listener receipted it, $E1 or $E2 — it waits in the inbox for the agent's read" || bad "receipt: ${R:-<none>}"
 [ "$(orphan_rows "$E1")" = 0 ] && [ "$(orphan_rows "$E2")" = 0 ] && ok "neither listener logged listener-orphan-exit" \
   || bad "orphan rows: $E1=$(orphan_rows "$E1"), $E2=$(orphan_rows "$E2")"
 no_marker "$SE" && [ ! -e "$BD_E/polling-build.parent" ] && ok "the replacement's clean exit cleared marker and sidecar" \
@@ -270,10 +279,10 @@ if [ -x "$CTL" ]; then
     || bad "control orphan setup: shell gone=$A_SH_GONE, alive=$A_ALIVE"
   [ -z "$A_HOOK" ] && ok "control: the Stop hook trusts the orphan and stays silent" \
     || bad "control: Stop hook '$A_HOOK' — A's hook check could not see the defect"
-  [ "$A_KEPT" = no ] && grep -q "\"acked_pid\":$OPID[,}]" <<<"$A_RECEIPT" \
-    && ok "control: the orphan consumed the request into /dev/null" || bad "control: request kept=$A_KEPT, receipt ${A_RECEIPT:-<none>}"
-  grep -q '"acked_parent_alive":false' <<<"$A_RECEIPT" \
-    && ok "control: its receipt records the consumer's parent gone" || bad "control: receipt ${A_RECEIPT:-<none>}"
+  [ "$A_ROWS" = 0 ] && [ "$A_EXITED" = yes ] \
+    && ok "control: the orphan returned on the request instead of exiting as an orphan" || bad "control: exited=$A_EXITED, orphan rows $A_ROWS"
+  [ "$A_KEPT" = yes ] && ! grep -q '"acked_at":[1-9]' <<<"$A_RECEIPT" \
+    && ok "control: yet it consumed nothing — the request kept, unreceipted (MUX-255)" || bad "control: request kept=$A_KEPT, receipt ${A_RECEIPT:-<none>}"
 else
   bad "control binary missing — section D skipped"
 fi

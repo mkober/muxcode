@@ -128,12 +128,14 @@ func TestOrphanedListenerExitsWithoutConsuming(t *testing.T) {
 	}
 }
 
-// TestLiveListenerKeepsRunningAndConsumes is the negative control: a listener
-// whose parent is alive neither exits by itself across several ticks nor stops
-// counting for IsPolling, and consumes the role's next message with an ack
-// receipt by its role, exactly as before Phase 2. Since Phase 3 that receipt
-// also names the listener's pid and its live parent.
-func TestLiveListenerKeepsRunningAndConsumes(t *testing.T) {
+// TestLiveListenerReturnsWithoutConsuming is the orphan test's negative
+// control and MUX-255's fix: a listener whose parent is alive neither exits by
+// itself across several ticks nor stops counting for IsPolling; on the role's
+// next message it returns and releases the marker, leaving the message in the
+// inbox with no receipt. The agent's own read then consumes it with an ack
+// receipt by its role, and a second read finds nothing — delivered once. Before
+// MUX-255 the listener consumed and acked it, the only copy in its output.
+func TestLiveListenerReturnsWithoutConsuming(t *testing.T) {
 	dir, session := orphanListenerSession(t)
 	pid, exited := startLiveListener(t, dir, session, "build")
 	waitFor(t, 10*time.Second, "the listener to claim the polling marker", func() bool {
@@ -154,15 +156,53 @@ func TestLiveListenerKeepsRunningAndConsumes(t *testing.T) {
 	if err := bus.Send(session, m); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	waitFor(t, 10*time.Second, "the live listener to consume the message", func() bool {
-		ds, err := bus.ReadDeliveryStatus(session, m.ID)
-		return err == nil && ds.AckedAt > 0
+	waitFor(t, 10*time.Second, "the listener to return on the message", func() bool {
+		select {
+		case <-exited:
+			return true
+		default:
+			return false
+		}
 	})
-	ds, _ := bus.ReadDeliveryStatus(session, m.ID)
-	if ds.AckedBy != "build" || ds.ReceiptKind != bus.ReceiptKindAck {
-		t.Errorf("want an ack receipt by build, got %+v", ds)
+	if bus.IsPolling(session, "build") {
+		t.Error("the returned listener still holds the polling marker")
 	}
-	if ds.AckedPID != pid || ds.AckedParentAlive == nil || !*ds.AckedParentAlive {
-		t.Errorf("the receipt must name listener %d with its parent alive, got pid=%d parentAlive=%v", pid, ds.AckedPID, ds.AckedParentAlive)
+	if msgs, _ := bus.Peek(session, "build"); len(msgs) != 1 || msgs[0].ID != m.ID {
+		t.Fatalf("the message must stay in build's inbox for the agent's read, got %+v", msgs)
+	}
+	if ds, _ := bus.ReadDeliveryStatus(session, m.ID); ds.AckedAt != 0 {
+		t.Fatalf("the listener wrote a receipt for a message no agent read: %+v", ds)
+	}
+
+	if got := readInbox(session, "build", "", false); len(got) != 1 || got[0].ID != m.ID {
+		t.Fatalf("the agent's read must return the message, got %+v", got)
+	}
+	ds, _ := bus.ReadDeliveryStatus(session, m.ID)
+	if ds.AckedBy != "build" || ds.ReceiptKind != bus.ReceiptKindAck || ds.AckedPID != os.Getpid() {
+		t.Errorf("want an ack receipt by build naming the reader %d, got %+v", os.Getpid(), ds)
+	}
+	if again := readInbox(session, "build", "", false); len(again) != 0 {
+		t.Errorf("a second read returned the message again: %+v", again)
+	}
+}
+
+// TestListenerNoticeNamesWithoutPayload pins the notice a returning listener
+// prints: every waiting message's id, sender and action, and the read command
+// — honouring --from — but no payload, so the notice alone cannot be acted on.
+func TestListenerNoticeNamesWithoutPayload(t *testing.T) {
+	a := bus.NewMessage("edit", "commit", "request", "commit", "secret-payload-a", "")
+	b := bus.NewMessage("daemon", "commit", "request", "spawn-task", "secret-payload-b", "")
+	got := listenerNotice([]bus.Message{a, b}, "")
+	for _, want := range []string{"2 bus message(s)", "NOT yet read", a.ID + " from edit: request commit",
+		b.ID + " from daemon: request spawn-task", "Run `muxcode inbox` now"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("notice lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "secret-payload") {
+		t.Errorf("the notice carries a payload:\n%s", got)
+	}
+	if got := listenerNotice([]bus.Message{a}, "edit"); !strings.Contains(got, "Run `muxcode inbox --from edit` now") {
+		t.Errorf("a --from listener must name the filtered read:\n%s", got)
 	}
 }

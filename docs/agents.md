@@ -432,6 +432,26 @@ can consume its own inbox in-process:
 Claude keeps a background `muxcode inbox --poll --loop` listener alive via a `Stop` hook;
 the harness consumes in-process.
 
+**The Claude listener only waits (MUX-255).** It is a wake-up, not a reader:
+
+| Step | Who | What happens |
+|------|-----|--------------|
+| 1 | Listener | Blocks until the inbox holds a message, then prints a notice — each message's id, sender, type and action, never its payload — and exits. Nothing is consumed, no receipt is written |
+| 2 | Agent | Runs `muxcode inbox`: this read consumes the messages and writes the `acked` receipt |
+| 3 | Agent | Acts on each message and replies, one reply per request id |
+| 4 | Agent | Relaunches `muxcode inbox --poll --loop` as a background Bash command |
+
+Two rules follow, and the role prompt (`BuildProtocol`, `bus/prompt.go`) states both: never act on
+the listener's notice alone, and never relaunch the listener before reading — one relaunched over
+an unread inbox returns at once.
+
+So a receipt proves that an agent's own `muxcode inbox` read the message. Until 2026-12-09 the
+listener consumed and receipted, and the receipt proved only that the listener had printed the
+message to an output file: Claude Code's completion notice gives that file's path, not its text,
+and an agent that ran `muxcode inbox` found nothing. Commit lost two requests that way on
+2026-12-08, edit three graph dispatches on 2026-12-09. A request lost like that now shows in
+`muxcode diagnose <role>` as [`rescued-unanswered`](agent-bus.md#muxcode-diagnose).
+
 **OpenCode / Codex** cannot run `muxcode inbox` in-process — their TUI only receives text
 via `tmux send-keys`. Delivery therefore uses **verified injection** (`bus/inject_verify.go`):
 inject the wake-up, confirm the text actually left the composer (re-sending Enter if it

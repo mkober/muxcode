@@ -20,7 +20,8 @@
 #      event consumed. Nothing is permanently blacklisted.
 #   C. Negative control — no window but analyze's own `inbox --poll --loop`
 #      listener: an edit cycle routes, the trigger is written and the listener
-#      consumes the event. A window is not the test.
+#      returns naming the event, left unread for the agent (MUX-255). A window
+#      is not the test.
 #   D. The cap: 50 sends to build land with one inbox-full row and one alert
 #      to edit; the 51st prints NOT SENT and exits 1; all 50 are still queued.
 #
@@ -134,9 +135,9 @@ LPID=$!; PIDS="$PIDS $LPID"
 listening() { [ "$(cat "$BD/polling-analyze.marker" 2>/dev/null)" = "$LPID" ]; }
 wait_for 10 listening
 edit_cycle c
-heard() { grep -q 'Claude edited files' "$WORK/listener-c.out" 2>/dev/null; }
+heard() { grep -q 'NOT yet read' "$WORK/listener-c.out" 2>/dev/null && grep -q ': event ' "$WORK/listener-c.out"; }
 [ "$(rows analyzing)" -ge 1 ] && [ "$(rows route-no-consumer)" = 0 ] && wait_for 10 heard \
-  && ok "C: routed with no window — analyzing transition, no skip row, the listener consumed the event" \
+  && ok "C: routed with no window — analyzing transition, no skip row, the listener returned naming the event" \
   || fail "C: analyzing $(rows analyzing), route-no-consumer $(rows route-no-consumer), heard $(heard && echo yes || echo no)"
 
 # ── D ────────────────────────────────────────────────────────────────

@@ -47,7 +47,7 @@ func Inbox(args []string) {
 	}
 
 	if pollTimeout > 0 {
-		inboxPoll(session, r, *from, *raw, pollTimeout, *loop)
+		inboxPoll(session, r, *from, pollTimeout, *loop)
 		return
 	}
 
@@ -109,25 +109,29 @@ func listenerOrphaned(parent, now int) bool {
 	return now != parent || now == 1
 }
 
-// inboxPoll watches the trigger file for changes and reads inbox when notified.
-// This replaces the send-keys wake-up mechanism — the agent starts this as a
-// background Bash tool and it returns when messages arrive, which Claude Code
-// sees as a tool result. No text injection into the pane, no TOCTOU race.
+// inboxPoll watches the trigger file for changes and returns when the inbox
+// holds a message. This replaces the send-keys wake-up mechanism — the agent
+// starts this as a background Bash tool, and its completion wakes the agent.
+// No text injection into the pane, no TOCTOU race.
+//
+// The listener only waits: it peeks, prints a notice naming what is waiting,
+// and leaves every message in the inbox with no receipt. The agent's own
+// `muxcode inbox` consumes and writes the receipt, so a receipt means an agent
+// read the message (MUX-255). When the listener consumed, its output file was
+// the only copy: Claude Code's completion notice carries that file's path, not
+// its text, and an agent that ran `muxcode inbox` instead found nothing — three
+// graph dispatches to edit were lost that way on 2026-12-09, after commit lost
+// two requests on 2026-12-08 with diagnose reading it healthy.
 //
 // The poll also checks the inbox directly on each tick to catch messages that
 // arrived before the poll started or without a trigger file update (e.g. from
 // hooks or direct Send() calls that predate the trigger mechanism).
 //
-// The polling marker claim is exclusive, and losing it is fatal: every tick
-// consumes destructively (readInbox with peek=false -> bus.Receive) and writes
-// an "acked" receipt. A second loop on the same role would race the first for
-// each message, and whichever won would print it to a pipe no agent runtime is
-// reading — the message gone, the receipt telling the daemon it was delivered,
-// checkPollHealth's receipt-gap backstop quiet. SetPolling takes the marker
-// over from any incumbent (newest-wins, see its doc), so a failed claim means
-// another listener started at the same instant and is now the one consumer.
+// The polling marker claim stays exclusive: SetPolling takes the marker over
+// from any incumbent (newest-wins, see its doc), so a failed claim means
+// another listener started at the same instant and already waits for the role.
 //
-// A listener ends, without consuming, on two conditions checked each tick:
+// A listener ends without returning a notice on two conditions checked each tick:
 //   - its parent is gone (listenerOrphaned) — the Stop hook relaunch cycle
 //     left orphans reparented to launchd that acked messages into stdout
 //     nobody read: a run→edit request answered 3½ minutes late on 2026-09-08,
@@ -135,10 +139,10 @@ func listenerOrphaned(parent, now int) bool {
 //   - its tmux session is gone, checked about every 30 s — listeners outlived
 //     their sessions by 15+ hours, and would consume a recreated session's
 //     messages.
-func inboxPoll(session, role, from string, raw bool, timeout int, loop bool) {
+func inboxPoll(session, role, from string, timeout int, loop bool) {
 	if !bus.SetPolling(session, role) {
 		fmt.Fprintf(os.Stderr,
-			"Another inbox listener claimed %s concurrently — exiting rather than double-consuming\n", role)
+			"Another inbox listener claimed %s concurrently — exiting, that one is waiting\n", role)
 		return
 	}
 	defer bus.ClearPolling(session, role)
@@ -187,12 +191,12 @@ func inboxPoll(session, role, from string, raw bool, timeout int, loop bool) {
 				continue
 			}
 
-			msgs := readInbox(session, role, from, false)
+			msgs := readInbox(session, role, from, true)
 			if len(msgs) == 0 {
 				continue
 			}
 
-			printMessages(msgs, raw)
+			fmt.Print(listenerNotice(msgs, from))
 			return
 		}
 
@@ -203,6 +207,24 @@ func inboxPoll(session, role, from string, raw bool, timeout int, loop bool) {
 		}
 		// --loop: silently restart the poll cycle
 	}
+}
+
+// listenerNotice is what a returning listener prints: the waiting messages'
+// ids, senders and actions — never their payloads, so nothing can be acted on
+// without the read that writes the receipt — and the command that reads them.
+func listenerNotice(msgs []bus.Message, from string) string {
+	read := "muxcode inbox"
+	if from != "" {
+		read += " --from " + from
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d bus message(s) waiting in your inbox, NOT yet read:\n", len(msgs))
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "  - %s from %s: %s %s\n", m.ID, m.From, m.Type, m.Action)
+	}
+	fmt.Fprintf(&b, "Run `%s` now to read and acknowledge them, act on each, then relaunch "+
+		"`muxcode inbox --poll --loop` as a background Bash command.\n", read)
+	return b.String()
 }
 
 // inboxWait polls the inbox until messages arrive or timeout is reached.

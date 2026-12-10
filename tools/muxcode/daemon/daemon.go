@@ -86,6 +86,7 @@ type Daemon struct {
 	idleTaskRetried   map[string]bool   // taskID → request already re-queued once
 	idleTaskDeclined  map[string]string // taskID → why its idle-task-rescue-declined row was written this episode (MUX-240)
 	idleTaskWorkBlind map[string]bool   // taskID → its live-work-unknown row is written (MUX-253)
+	idleRescueRows    map[string]bool   // taskID → its idle-task-rescue row is logged; read lazily once per sweep, nil until then
 
 	lastHeartbeatCheck int64
 	heartbeatInterval  int // seconds; 0 = disabled
@@ -2853,10 +2854,11 @@ func (d *Daemon) pollHealthRoles() []string {
 }
 
 // listenerless reports whether a self-poll-capable agent currently has no
-// listener consuming its inbox.
+// listener waiting on its inbox.
 //
-// Under the cutover a hook agent's inbox is normally drained by its own
-// `muxcode inbox --poll --loop`, and the receipt-gap backstop only needs to
+// Under the cutover a hook agent's inbox is normally read by the agent itself
+// each time its `muxcode inbox --poll --loop` returns, and the receipt-gap
+// backstop only needs to
 // notice the rare case where that has broken. But there is a routine window
 // where no listener exists at all: the runtime reclaims the listener's
 // background task while the session is quiet, and the Stop hook relaunches one
@@ -4091,10 +4093,21 @@ func idleRescueExcluded(role string) bool {
 //  1. First idle detection (after grace period): re-queue the original request
 //     into the agent's inbox and re-notify. This handles the common case where
 //     the agent consumed the message but went idle without processing it (e.g.,
-//     after a compaction or restart where context was lost).
+//     after a compaction or restart where context was lost). The re-queue
+//     (requeueIdleTask) carries the task's own id and is sent past the
+//     duplicate guard: a plain Send is refused by this very in-flight task, so
+//     the retry once re-queued nothing (MUX-255), and a fresh id would leave
+//     the agent's reply unable to close the task. A request still unread is
+//     not queued twice — the wake alone is its retry. A failed re-queue or
+//     wake (retryIdleTask) leaves the retry unspent and writes no row, so the
+//     next check tries again and diagnose never counts a retry that did not
+//     happen. A request a dead reader stranded in `.consuming` is put back
+//     first (bus.TaskRequestQueued).
 //  2. Second idle detection (after another grace period): the agent had a second
 //     chance and still didn't respond. Capture the pane and send the requester
-//     an `event:no-answer` notice from `daemon`, and time the task out.
+//     an `event:no-answer` notice from `daemon`, and time the task out. Once
+//     the notice is sent a failed timeout write is retried on the next check,
+//     never forgotten and never re-noticed (noticeIdleTask).
 //
 // The scrape is never a response. It once went out as a `response` from the
 // agent, correlated to the task, and completed it — so "the agent never
@@ -4102,7 +4115,9 @@ func idleRescueExcluded(role string) bool {
 // non-answer from its text (MUX-182 defect 4b). A notice cannot satisfy a
 // --wait (responseAnswers requires Type response) or mark the request
 // responded, and a timed-out task still completes on a late real reply
-// (checkTrackedTasks).
+// (checkTrackedTasks). The scrape is scrubbed (bus.ScrubForRole) before it is
+// truncated or sent: it is raw terminal text, and the notice lands in the bus
+// log. The idle-task-rescue row is written only once the notice is sent.
 //
 // Graph dispatches are exempt: the executor's own stall path (force-redrive,
 // capped, loud failure) owns them — see bus.GraphOwnsTask for the hold this
@@ -4137,27 +4152,38 @@ var rescuePaneCaptureFn = bus.TmuxCapturePaneLines
 // seam so a Claude background shell can be stood in without a process tree.
 var liveWorkFn = bus.LiveBackgroundWorkDetail
 
+// requeueIdleTask puts t's request back in its role's inbox under t's own id,
+// unless it still waits there unread — then nothing is queued, so the agent's
+// next read never returns two copies of one request.
+func requeueIdleTask(session string, t bus.Task) error {
+	queued, err := bus.TaskRequestQueued(session, t)
+	if err != nil || queued {
+		return err
+	}
+	m := bus.NewMessage(t.From, t.To, "request", t.Action, t.Payload, "")
+	m.ID = t.ID
+	return bus.SendForce(session, m)
+}
+
 func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 	if now-d.lastIdleTaskCheck < 10 {
 		return
 	}
 	d.lastIdleTaskCheck = now
+	d.idleRescueRows = nil
 
 	// Find in-flight tasks
 	tasks, err := bus.ListTasks(d.session, bus.TaskInFlight)
-	if err != nil || len(tasks) == 0 {
-		for k := range d.idleTaskFirstSeen {
-			d.forgetIdleTask(k)
-		}
-		for k := range d.idleTaskRetried {
-			d.forgetIdleTask(k)
-		}
-		for k := range d.idleTaskDeclined {
-			d.forgetIdleTask(k)
-		}
-		for k := range d.idleTaskWorkBlind {
-			d.forgetIdleTask(k)
-		}
+	if err != nil {
+		return // a failed scan proves no task left flight — keep the bookkeeping
+	}
+	pending, err := pendingNoticeIDs(d.session)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  [idle-task-rescue] notice records unreadable, skipping this check: %v\n", err)
+		return
+	}
+	if len(tasks) == 0 {
+		d.pruneIdleTasks(nil, pending)
 		return
 	}
 
@@ -4174,6 +4200,10 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 		if _, _, owned := bus.GraphOwnsTask(d.session, task.ID); owned {
 			d.forgetIdleTask(task.ID)
 			continue // executor-owned — see doc comment
+		}
+		if pending[task.ID] {
+			d.finishIdleRescue(task) // ahead of every gate — see noticeIdleTask
+			continue
 		}
 
 		// Skip tasks that are too fresh (< 10s) — agent may still be working
@@ -4228,6 +4258,10 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 		// or restart where context was lost, or when the agent processed a
 		// startup message and missed the actual work request).
 		if !d.idleTaskRetried[task.ID] {
+			if err := d.retryIdleTask(task); err != nil {
+				fmt.Fprintf(os.Stderr, "  [idle-task-retry] retry failed for %s: %v\n", task.ID, err)
+				continue // the retry stays unspent — see doc comment
+			}
 			d.idleTaskRetried[task.ID] = true
 			// Reset grace period timer for the retry phase
 			d.idleTaskFirstSeen[task.ID] = now
@@ -4235,87 +4269,183 @@ func (d *Daemon) checkIdleTaskCompletionAt(now int64) {
 			fmt.Printf("  %s  Detected idle %s with unresponded task %s (idle %ds) — re-queuing request\n",
 				ts, task.To, task.Action, now-firstSeen)
 			bus.LogLifecycle(d.session, "info", "daemon", "idle-task-retry",
-				fmt.Sprintf("%s idle with unresponded task %s from %s — re-queuing (idle %ds)",
-					task.To, task.Action, task.From, now-firstSeen))
-
-			// Re-inject the original request into the agent's inbox
-			retryMsg := bus.NewMessage(task.From, task.To, "request", task.Action, task.Payload, "")
-			if err := bus.Send(d.session, retryMsg); err != nil {
-				fmt.Fprintf(os.Stderr, "  [idle-task-retry] failed to re-queue for %s: %v\n", task.ID, err)
-			}
-
-			// Clear notified IDs so the next checkIdleAgents cycle delivers the message
-			bus.ClearNotifiedIDs(d.session, task.To)
-			// Wake the agent immediately
-			_ = bus.Notify(d.session, task.To)
+				bus.IdleRescueRowDetail(task, now-firstSeen, false))
 			continue
 		}
 
 		// Phase 2: retry exhausted — a no-answer notice, never a response.
-		target := bus.PaneTarget(d.session, task.To)
-		paneContent, err := rescuePaneCaptureFn(target, 50)
+		if d.noticeIdleTask(task, now-firstSeen, ts) {
+			d.finishIdleRescue(task)
+		}
+	}
+	d.pruneIdleTasks(tasks, pending)
+}
+
+// finishIdleRescue completes task's recorded no-answer notice
+// (deliverIdleNotice), then writes the timeout and forgets the task. Either
+// failure is retried on the next check from the same record.
+func (d *Daemon) finishIdleRescue(task bus.Task) {
+	p, err := readPendingNotice(d.session, task.ID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  [idle-task-rescue] notice record for %s unreadable, retrying next check: %v\n", task.ID, err)
+		return
+	}
+	if !d.deliverIdleNotice(task, p) {
+		return
+	}
+	if err := bus.TimeoutTask(d.session, task.ID); err != nil {
+		fmt.Fprintf(os.Stderr, "  [idle-task-rescue] failed to time out %s, retrying next check: %v\n", task.ID, err)
+		return
+	}
+	d.forgetIdleTask(task.ID)
+}
+
+// noticeIdleTask records task's no-answer notice, reporting whether the
+// record was written; it sends nothing — finishIdleRescue alone delivers, so
+// a first delivery wakes the requester once.
+//
+// The notice is recorded durably, under the ID it is sent with, before it is
+// sent (writePendingNotice), and the check loop reads that record ahead of
+// the idle, live-work and retry gates (finishIdleRescue). A send that fails,
+// or a restart before or after it, therefore resumes from the record: the
+// notice is sent unless the bus already holds that ID, and only then is the
+// timeout written — never a re-queue, a second notice or a timeout with no
+// notice. A record that cannot be written sends nothing this check.
+func (d *Daemon) noticeIdleTask(task bus.Task, idleSecs int64, ts string) bool {
+	paneContent, err := rescuePaneCaptureFn(bus.PaneTarget(d.session, task.To), 50)
+	if err != nil {
+		paneContent = "(pane capture failed)"
+	}
+	if bus.PaneShowsExitBanner(paneContent) {
+		d.declineIdleRescue(task, declinedDeadPane, "its pane shows an agent exit banner — a dead agent is the agent-health road's to report")
+		return false
+	}
+	fmt.Printf("  %s  Detected idle %s with unresponded task %s (idle %ds, retried) — sending no-answer notice\n",
+		ts, task.To, task.Action, idleSecs)
+
+	payload, _ := bus.ScrubForRole(task.To, paneContent)
+	if len(payload) > 2000 {
+		payload = payload[:1997] + "..."
+	}
+	msg := bus.NewMessage("daemon", task.From, "event", "no-answer",
+		fmt.Sprintf("[daemon — NOT A RESPONSE: %s went idle without answering task %s (%s) after one retry; "+
+			"the task is timed-out, not completed. Raw pane follows — terminal state, not %s's conclusion]\n%s",
+			task.To, task.ID, task.Action, task.To, payload),
+		"")
+	p := pendingNotice{IdleSecs: idleSecs, Pane: payload, Notice: msg}
+	if err := writePendingNotice(d.session, task.ID, p); err != nil {
+		fmt.Fprintf(os.Stderr, "  [idle-task-rescue] cannot record the notice for %s, retrying next check: %v\n", task.ID, err)
+		return false
+	}
+	return true
+}
+
+// deliverIdleNotice brings p's notice to delivered and reports whether every
+// step holds; a false return keeps the record, and the next check resumes it.
+// It is safe to repeat from any point:
+//
+//   - the notice is sent only when the bus holds no trace of it
+//     (noticeAccepted), and a Send that errors after its inbox write is
+//     re-checked rather than read as unsent — the stable ID is never enqueued
+//     twice, and an unknown answer sends nothing
+//   - its session-log row is reconciled on a resumed or partly failed send —
+//     a Send that failed at the log append still put it in the inbox; a clean
+//     Send wrote the row itself
+//   - the idle-task-rescue row — diagnose's terminal evidence — is written
+//     unless the lifecycle log already holds one for the task ID, read once per
+//     sweep into idleRescueRows; a write or read that fails fails the step, and
+//     the console entry follows the row once
+//   - the requester is woken; a failed wake fails the step, so the timeout that
+//     clears the record is never written ahead of it
+func (d *Daemon) deliverIdleNotice(task bus.Task, p pendingNotice) bool {
+	accepted, err := noticeAccepted(d.session, p.Notice)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  [idle-task-rescue] cannot tell whether the notice for %s was sent, retrying next check: %v\n", task.ID, err)
+		return false
+	}
+	sentClean := false
+	if !accepted {
+		sendErr := bus.Send(d.session, p.Notice)
+		sentClean = sendErr == nil
+		if sendErr != nil {
+			if accepted, err = noticeAccepted(d.session, p.Notice); err != nil || !accepted {
+				fmt.Fprintf(os.Stderr, "  [idle-task-rescue] failed to send no-answer notice for %s, retrying next check: %v\n", task.ID, sendErr)
+				return false
+			}
+		}
+	}
+	if !sentClean {
+		if err := bus.EnsureMessageLogged(d.session, p.Notice); err != nil {
+			fmt.Fprintf(os.Stderr, "  [idle-task-rescue] notice for %s unlogged, retrying next check: %v\n", task.ID, err)
+			return false
+		}
+	}
+	if d.idleRescueRows == nil {
+		rows, err := bus.IdleRescueRowIDs(d.session)
 		if err != nil {
-			paneContent = "(pane capture failed)"
+			fmt.Fprintf(os.Stderr, "  [idle-task-rescue] cannot read the rescue rows for %s, retrying next check: %v\n", task.ID, err)
+			return false
 		}
-		if bus.PaneShowsExitBanner(paneContent) {
-			d.declineIdleRescue(task, declinedDeadPane, "its pane shows an agent exit banner — a dead agent is the agent-health road's to report")
-			continue
-		}
-		fmt.Printf("  %s  Detected idle %s with unresponded task %s (idle %ds, retried) — sending no-answer notice\n",
-			ts, task.To, task.Action, now-firstSeen)
-		bus.LogLifecycle(d.session, "warn", "daemon", "idle-task-rescue",
-			fmt.Sprintf("%s idle with unresponded task %s from %s (idle %ds, retry exhausted)",
-				task.To, task.Action, task.From, now-firstSeen))
-
-		// Truncate for the message payload
-		payload := paneContent
-		if len(payload) > 2000 {
-			payload = payload[:1997] + "..."
-		}
-
-		msg := bus.NewMessage("daemon", task.From, "event", "no-answer",
-			fmt.Sprintf("[daemon — NOT A RESPONSE: %s went idle without answering task %s (%s) after one retry; "+
-				"the task is timed-out, not completed. Raw pane follows — terminal state, not %s's conclusion]\n%s",
-				task.To, task.ID, task.Action, task.To, payload),
-			"")
-		if err := bus.Send(d.session, msg); err != nil {
-			fmt.Fprintf(os.Stderr, "  [idle-task-rescue] failed to send no-answer notice for %s: %v\n", task.ID, err)
-			continue
-		}
-		bus.TimeoutTask(d.session, task.ID)
-
-		// Log to console history so the left-pane console view updates.
-		logTaskToConsoleHistory(d.session, task.To, task.Action, payload, false)
-
-		d.forgetIdleTask(task.ID)
-
-		// Notify the requester
-		_ = bus.Notify(d.session, task.From)
+		d.idleRescueRows = rows
 	}
+	if !d.idleRescueRows[task.ID] {
+		if err := bus.LogLifecycleChecked(d.session, "warn", "daemon", "idle-task-rescue",
+			bus.IdleRescueRowDetail(task, p.IdleSecs, true)); err != nil {
+			fmt.Fprintf(os.Stderr, "  [idle-task-rescue] cannot write the rescue row for %s, retrying next check: %v\n", task.ID, err)
+			return false
+		}
+		d.idleRescueRows[task.ID] = true
+		logTaskToConsoleHistory(d.session, task.To, task.Action, p.Pane, false)
+	}
+	if err := requesterWakeFn(d.session, task.From); err != nil {
+		fmt.Fprintf(os.Stderr, "  [idle-task-rescue] failed to wake %s for %s, retrying next check: %v\n", task.From, task.ID, err)
+		return false
+	}
+	return true
+}
 
-	// Clean up tracking for tasks that are no longer in-flight
-	taskIDs := make(map[string]bool, len(tasks))
-	for _, t := range tasks {
-		taskIDs[t.ID] = true
+// requesterWakeFn wakes the requester a no-answer notice is for; a seam over
+// the pane boundary, like idleWakeFn.
+var requesterWakeFn = bus.Notify
+
+// retryIdleTask re-queues task's request (requeueIdleTask) and wakes its
+// agent. When the request is still unread the wake is the whole retry, so a
+// failed wake fails the retry and leaves it unspent.
+func (d *Daemon) retryIdleTask(task bus.Task) error {
+	if err := requeueIdleTask(d.session, task); err != nil {
+		return err
 	}
-	for k := range d.idleTaskFirstSeen {
-		if !taskIDs[k] {
-			delete(d.idleTaskFirstSeen, k)
-		}
+	bus.ClearNotifiedIDs(d.session, task.To)
+	return idleWakeFn(d.session, task.To)
+}
+
+// idleWakeFn is the retry's wake; a seam over the pane boundary.
+var idleWakeFn = bus.Notify
+
+// pruneIdleTasks forgets the idle rescue's bookkeeping, durable notice records
+// included, for every task that provably left flight (idleTaskSettled): a
+// listing skips a task file it cannot read, and that is no proof. pending is
+// the sweep's one read of the notice records.
+func (d *Daemon) pruneIdleTasks(inFlight []bus.Task, pending map[string]bool) {
+	live := make(map[string]bool, len(inFlight))
+	for _, t := range inFlight {
+		live[t.ID] = true
 	}
-	for k := range d.idleTaskRetried {
-		if !taskIDs[k] {
-			delete(d.idleTaskRetried, k)
-		}
-	}
-	for k := range d.idleTaskDeclined {
-		if !taskIDs[k] {
-			delete(d.idleTaskDeclined, k)
+	var gone []string
+	for _, m := range []map[string]bool{d.idleTaskRetried, d.idleTaskWorkBlind, pending} {
+		for id := range m {
+			gone = append(gone, id)
 		}
 	}
-	for k := range d.idleTaskWorkBlind {
-		if !taskIDs[k] {
-			delete(d.idleTaskWorkBlind, k)
+	for id := range d.idleTaskFirstSeen {
+		gone = append(gone, id)
+	}
+	for id := range d.idleTaskDeclined {
+		gone = append(gone, id)
+	}
+	for _, id := range gone {
+		if !live[id] && idleTaskSettled(d.session, id) {
+			d.forgetIdleTask(id)
 		}
 	}
 }
@@ -4326,6 +4456,7 @@ func (d *Daemon) forgetIdleTask(id string) {
 	delete(d.idleTaskRetried, id)
 	delete(d.idleTaskDeclined, id)
 	delete(d.idleTaskWorkBlind, id)
+	clearIdleNotice(d.session, id)
 }
 
 // noteLiveWorkUnknown writes one idle-task-rescue-live-work-unknown row per

@@ -18,7 +18,8 @@
 #   B. Negative control — an analyze window whose pane reads the inbox: the
 #      next cycle's event lands and is consumed, receipted by analyze.
 #   C. Negative control — no analyze window but its own `inbox --poll --loop`
-#      listener: a send lands and the listener consumes it.
+#      listener: a send lands, the listener returns naming it, and the agent's
+#      own read consumes it (MUX-255).
 #   D. diagnose analyze, stranded events backdated: no-consumer naming the
 #      launch and stop-routing remediations, no receipt-gap, no deliver.
 #   E. Negative control — diagnose test, a windowed role holding un-receipted
@@ -184,10 +185,14 @@ wait_for 10 listener_alive analyze
 out=$(AGENT_ROLE=edit "$MUX" send analyze analyze "listener please" --no-notify 2>&1); rc=$?
 [ $rc = 0 ] && ok "C: the send to a listening windowless role is delivered" || fail "C: send exit $rc: $out"
 cid=$(jq -r 'select(.to == "analyze" and .payload == "listener please") | .id' "$BUSDIR/log.jsonl" 2>/dev/null | tail -1)
-heard() { grep -q 'listener please' "$WORK/listener.out"; }
-wait_for 10 heard && grep -q "\"acked_pid\":$LPID[,}]" "$BUSDIR/delivery/$cid.status" 2>/dev/null \
-  && ok "C: the listener consumed it, receipt naming pid $LPID" || fail "C: listener output '$(head -2 "$WORK/listener.out")', receipt $(cat "$BUSDIR/delivery/$cid.status" 2>/dev/null)"
-wait_for 10 no_listener analyze; LPID=""
+heard() { [ -n "$cid" ] && grep -qF "$cid" "$WORK/listener.out"; }
+wait_for 10 heard && wait_for 10 no_listener analyze \
+  && read_out=$(AGENT_ROLE=analyze "$MUX" inbox 2>&1) && grep -q 'listener please' <<<"$read_out" \
+  && [ "$(jq -r '.acked_by' "$BUSDIR/delivery/$cid.status" 2>/dev/null)" = analyze ] \
+  && ! grep -q "\"acked_pid\":$LPID[,}]" "$BUSDIR/delivery/$cid.status" \
+  && ok "C: the listener returned naming it, and the agent's read consumed it, receipted by analyze (MUX-255)" \
+  || fail "C: listener output '$(head -2 "$WORK/listener.out")', receipt $(cat "$BUSDIR/delivery/$cid.status" 2>/dev/null)"
+LPID=""
 
 # ── D: diagnose a role with no consumer ─────────────────────────────
 echo "-- D: diagnose analyze — no-consumer, not receipt-gap"

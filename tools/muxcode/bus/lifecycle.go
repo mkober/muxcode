@@ -107,34 +107,53 @@ func LogLifecycleAt(session, level, source, event, detail string, ts int64) {
 	})
 }
 
-func writeLifecycleEntry(entry LifecycleEntry) {
+// LogLifecycleChecked is LogLifecycle for a row a caller must not advance
+// past unwritten: it returns the write's error instead of dropping it.
+func LogLifecycleChecked(session, level, source, event, detail string) error {
+	return writeLifecycleEntry(LifecycleEntry{
+		TS:      time.Now().Unix(),
+		Level:   level,
+		Source:  source,
+		Session: session,
+		Event:   event,
+		Detail:  detail,
+	})
+}
+
+func writeLifecycleEntry(entry LifecycleEntry) error {
 	data, err := json.Marshal(entry)
 	if err != nil {
-		return
+		return err
 	}
 
 	logDir := LifecycleLogDir()
 	if err := os.MkdirAll(logDir, 0755); err != nil {
-		return
+		return err
 	}
 
 	logPath := LifecycleLogPath(entry.Session)
 	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		return
+		return err
 	}
 
 	// Blocking flock — wait for lock rather than skip
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
 
-	_, _ = f.Write(append(data, '\n'))
+	_, werr := f.Write(append(data, '\n'))
 
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	f.Close()
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return werr
+	}
 
 	// Rotate if needed — rotateLifecycleLog has an early return when
 	// the file is under maxEntries, so this is cheap in the common case.
 	rotateLifecycleLog(logPath, lifecycleMaxEntries())
+	return nil
 }
 
 // ReadLifecycleLog reads all entries from a session's lifecycle log.

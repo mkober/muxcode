@@ -443,9 +443,19 @@ func deliverMessage(session string, m Message, line []byte, inboxRole string, au
 // Scans the log in reverse for efficiency since recent messages are at the end.
 // Returns the message and true if found, or an empty message and false if not.
 func FindMessageByID(session, msgID string) (Message, bool) {
+	m, ok, _ := LookupMessageByID(session, msgID)
+	return m, ok
+}
+
+// LookupMessageByID is FindMessageByID with the log's read error returned: a
+// missing log is no row, an unreadable one is an error, never "not logged".
+func LookupMessageByID(session, msgID string) (Message, bool, error) {
 	data, err := os.ReadFile(LogPath(session))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Message{}, false, nil
+	}
 	if err != nil {
-		return Message{}, false
+		return Message{}, false, err
 	}
 	// Scan lines in reverse (most recent first)
 	lines := bytes.Split(data, []byte("\n"))
@@ -463,10 +473,28 @@ func FindMessageByID(session, msgID string) (Message, bool) {
 			continue
 		}
 		if msg.ID == msgID {
-			return msg, true
+			return msg, true, nil
 		}
 	}
-	return Message{}, false
+	return Message{}, false, nil
+}
+
+// EnsureMessageLogged appends m's session-log row unless the log already
+// holds its ID: the reconciliation for a send whose inbox write landed and
+// whose final log append failed (deliverMessage).
+func EnsureMessageLogged(session string, m Message) error {
+	if _, ok, err := LookupMessageByID(session, m.ID); err != nil || ok {
+		return err
+	}
+	stampMessageOrigin(session, &m, false)
+	data, err := EncodeMessage(m)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(LogPath(session)), 0755); err != nil {
+		return err
+	}
+	return appendToFile(LogPath(session), append(data, '\n'))
 }
 
 // Receive reads and consumes all messages from a role's inbox, writing a true
@@ -478,34 +506,24 @@ func FindMessageByID(session, msgID string) (Message, bool) {
 // ReceiptKindAck. A daemon pane injection is NOT an in-process read and must not
 // drain the inbox here: it consumes the bounded batch it actually delivered via
 // ReceiveDeliveredIDs, which records the weaker `delivered` kind.
-func Receive(session, role string) ([]Message, error) {
-	inbox := InboxPath(session, role)
-	consuming := inbox + ".consuming"
-
-	// Atomic rename: move inbox to consuming file
-	if err := os.Rename(inbox, consuming); err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
+//
+// The claim-and-read runs under role's inbox capacity lock, like every partial
+// consume: all of them share the one `.consuming` path, and two unlocked
+// drains — two `muxcode inbox` reads racing — let the second rename the
+// emptied inbox over the first's unread `.consuming`, losing its messages.
+// MUX-255's integration race read one of five requests exactly once before
+// this lock.
+func Receive(session, role string) (msgs []Message, err error) {
+	claimed := false
+	if lockErr := withInboxCapLock(session, role, func() error {
+		msgs, claimed, err = drainInboxLocked(session, role)
+		return nil
+	}); lockErr != nil {
+		return nil, lockErr
 	}
-
-	// Touch new empty inbox
-	if err := touchFile(inbox); err != nil {
-		// Non-fatal: inbox will be recreated on next send
-		_ = err
+	if err != nil || !claimed {
+		return msgs, err
 	}
-
-	// Read and parse consuming file
-	msgs, err := readMessages(consuming)
-	if err != nil {
-		// Never destroy unread messages on a read error: the rename above
-		// made .consuming the only copy. Put it back so a retry can read it.
-		restoreConsuming(inbox, consuming)
-		return nil, err
-	}
-
-	_ = os.Remove(consuming)
 
 	// Receipt each message addressed to role, advancing it to acked; an
 	// auto-CC copy is not receipted (writeConsumeReceipt).
@@ -517,6 +535,50 @@ func Receive(session, role string) ([]Message, error) {
 	clearNotifiedIDs(session, role)
 
 	return msgs, err
+}
+
+// claimInboxLocked takes role's inbox by renaming it to claim, leaving an
+// empty inbox for new arrivals; the caller holds role's inbox capacity lock.
+// claimed is false when there was no inbox to take.
+//
+// Any claim file already beside the inbox is first restored to its head
+// (recoverStrandedConsuming): every consumer holds this lock while its file
+// exists, so one seen here was stranded by a reader that died mid-read, and
+// the rename would overwrite it, losing every row it held. A stranded file
+// that cannot be restored fails the claim rather than be overwritten.
+func claimInboxLocked(session, role, claim string) (claimed bool, err error) {
+	if err := recoverStrandedConsuming(session, role); err != nil {
+		return false, err
+	}
+	inbox := InboxPath(session, role)
+	if err := os.Rename(inbox, claim); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = touchFile(inbox) // a failure is recovered by the next send recreating it
+	return true, nil
+}
+
+// drainInboxLocked is Receive's claim-and-read; the caller holds role's inbox
+// capacity lock. claimed is false when there was no inbox to take. The rename
+// makes `.consuming` the only copy, so a read error puts it back.
+func drainInboxLocked(session, role string) (msgs []Message, claimed bool, err error) {
+	inbox := InboxPath(session, role)
+	consuming := inbox + ".consuming"
+	if claimed, err = claimInboxLocked(session, role, consuming); !claimed || err != nil {
+		return nil, false, err
+	}
+	msgs, err = readMessages(consuming)
+	if err != nil {
+		_ = restoreConsuming(inbox, consuming)
+		return nil, true, err
+	}
+	if err := os.Remove(consuming); err != nil {
+		return nil, true, err // the claim stays; the next one restores it whole
+	}
+	return msgs, true, nil
 }
 
 // ReceiveFrom reads and consumes only messages from a specific sender,
@@ -601,25 +663,17 @@ func receiveMatchingLocked(session, role, kind string, match func(Message) bool)
 	inbox := InboxPath(session, role)
 	consuming := inbox + ".consuming"
 
-	if err := os.Rename(inbox, consuming); err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	if claimed, err := claimInboxLocked(session, role, consuming); !claimed || err != nil {
 		return nil, err
-	}
-
-	if err := touchFile(inbox); err != nil {
-		_ = err
 	}
 
 	all, err := readMessages(consuming)
 	if err != nil {
 		// Restore rather than remove: a read error here would otherwise
 		// destroy both matched and unmatched messages.
-		restoreConsuming(inbox, consuming)
+		_ = restoreConsuming(inbox, consuming)
 		return nil, err
 	}
-	_ = os.Remove(consuming)
 
 	var matched, rest []Message
 	for _, m := range all {
@@ -628,6 +682,9 @@ func receiveMatchingLocked(session, role, kind string, match func(Message) bool)
 		} else {
 			rest = append(rest, m)
 		}
+	}
+	if err := commitPartialClaim(inbox, consuming, rest); err != nil {
+		return nil, err
 	}
 
 	if kind != "" {
@@ -646,24 +703,32 @@ func receiveMatchingLocked(session, role, kind string, match func(Message) bool)
 		addNotifiedIDs(session, role, ids)
 	}
 
-	// Write unmatched messages back to inbox (prepend before any new arrivals)
+	return matched, nil
+}
+
+// commitPartialClaim ends a partial consume: rest, the rows it did not take,
+// go back to the inbox head (prependToInbox), and only then is the claim
+// removed. Until both succeed the claim is the only safe copy, so a failure
+// keeps it and is returned — the caller then receipts nothing, and the next
+// claim restores every row (recoverStrandedConsuming, merging by ID).
+// Unlinking the claim first, with write errors swallowed, lost unrelated
+// requests on any crash or failed write.
+func commitPartialClaim(inbox, consuming string, rest []Message) error {
 	if len(rest) > 0 {
 		var buf []byte
 		for _, m := range rest {
-			data, encErr := EncodeMessage(m)
-			if encErr != nil {
-				continue
+			data, err := EncodeMessage(m)
+			if err != nil {
+				return err
 			}
 			buf = append(buf, data...)
 			buf = append(buf, '\n')
 		}
-		if writeErr := prependToInbox(inbox, buf); writeErr != nil {
-			// Best effort: try appending instead
-			_ = appendToFile(inbox, buf)
+		if err := prependToInbox(inbox, buf); err != nil {
+			return err
 		}
 	}
-
-	return matched, nil
+	return os.Remove(consuming)
 }
 
 // ConsumeByID removes a single message from a role's inbox by message ID,
@@ -699,26 +764,17 @@ func consumeByIDLocked(session, role, msgID string) (bool, error) {
 	inbox := InboxPath(session, role)
 	consuming := inbox + ".consuming-id"
 
-	if err := os.Rename(inbox, consuming); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
+	if claimed, err := claimInboxLocked(session, role, consuming); !claimed || err != nil {
 		return false, err
-	}
-
-	if err := touchFile(inbox); err != nil {
-		// Non-fatal: inbox will be recreated on next send
-		_ = err
 	}
 
 	all, err := readMessages(consuming)
 	if err != nil {
 		// The rename made .consuming-id the only copy — restore rather than
 		// drop the whole inbox on a transient read error.
-		restoreConsuming(inbox, consuming)
+		_ = restoreConsuming(inbox, consuming)
 		return false, err
 	}
-	_ = os.Remove(consuming)
 
 	// Drop EVERY copy of the target ID, not just the first. IDs are unique in
 	// practice, but if a row were ever duplicated, keeping one back would leave
@@ -734,24 +790,9 @@ func consumeByIDLocked(session, role, msgID string) (bool, error) {
 		rest = append(rest, m)
 	}
 
-	// Write everything else back before reporting success, so a failure here
-	// can never silently discard unrelated messages.
-	if len(rest) > 0 {
-		var buf []byte
-		for _, m := range rest {
-			data, encErr := EncodeMessage(m)
-			if encErr != nil {
-				continue
-			}
-			buf = append(buf, data...)
-			buf = append(buf, '\n')
-		}
-		if writeErr := prependToInbox(inbox, buf); writeErr != nil {
-			// Best effort: try appending instead (mirrors ReceiveFromFunc).
-			_ = appendToFile(inbox, buf)
-		}
+	if err := commitPartialClaim(inbox, consuming, rest); err != nil {
+		return false, err
 	}
-
 	if found {
 		writeConsumeReceipt(session, target, role, ReceiptKindAck)
 	}
@@ -1035,29 +1076,62 @@ func readMessages(path string) ([]Message, error) {
 // agent never sees the message again). Any messages that arrived during the
 // read are preserved and ordered after the restored ones.
 //
-// If the write-back fails, .consuming is deliberately left on disk so the
-// messages remain recoverable by hand rather than being destroyed.
-func restoreConsuming(inbox, consuming string) {
+// Any failure is returned and .consuming is kept: it stays the source until
+// the inbox holds its rows. A restore that wrote the inbox but could not
+// remove .consuming is safe to repeat — prependToInbox merges by message ID.
+func restoreConsuming(inbox, consuming string) error {
 	data, err := os.ReadFile(consuming)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		return // nothing to restore
+		return err
 	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		data = append(data, '\n')
-	}
-
 	if err := prependToInbox(inbox, data); err != nil {
-		return // leave .consuming in place for manual recovery
+		return err
 	}
-	_ = os.Remove(consuming)
+	return os.Remove(consuming)
 }
 
 // prependToInbox writes data at the head of the inbox, preserving any messages
 // that arrived after the caller renamed the inbox away. Callers snapshot the
 // inbox via rename, so anything already written back is a new arrival and must
-// stay ordered after the messages being restored.
+// stay ordered after the messages being restored. The caller holds the inbox
+// capacity lock, which every inbox writer takes.
+//
+// Rows merge by message ID (mergeMessageLines), so a row the inbox already
+// holds — a restore retried after its write landed — is not written twice.
+// The merge replaces the inbox atomically: an in-place rewrite cut short
+// destroyed the newer arrivals. A failed read of the inbox is returned with
+// nothing written; read as empty, it would have replaced those arrivals.
 func prependToInbox(inbox string, data []byte) error {
-	newData, _ := os.ReadFile(inbox)
-	combined := append(data, newData...)
-	return os.WriteFile(inbox, combined, 0644)
+	current, err := os.ReadFile(inbox)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return atomicWriteFile(inbox, mergeMessageLines(data, current))
+}
+
+// mergeMessageLines returns head's lines then tail's, dropping a line whose
+// message ID an earlier line carried. Blank lines are dropped; a line that
+// does not decode is kept as it is.
+func mergeMessageLines(head, tail []byte) []byte {
+	seen := map[string]bool{}
+	var out []byte
+	for _, chunk := range [][]byte{head, tail} {
+		for _, line := range bytes.Split(chunk, []byte{'\n'}) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			if m, err := DecodeMessage(line); err == nil && m.ID != "" {
+				if seen[m.ID] {
+					continue
+				}
+				seen[m.ID] = true
+			}
+			out = append(out, line...)
+			out = append(out, '\n')
+		}
+	}
+	return out
 }

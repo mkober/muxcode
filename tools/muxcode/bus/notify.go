@@ -716,8 +716,8 @@ func claimMarker(path string) bool {
 //
 // An unconditional remove lets the first of several listeners to exit
 // un-register every survivor: IsPolling then reports false even though a live
-// listener is still consuming, and the Stop hook launches yet another one —
-// a self-amplifying leak of duplicate inbox consumers.
+// listener is still waiting, and the Stop hook launches yet another one —
+// a self-amplifying leak of duplicate listeners.
 func releaseMarker(path string) {
 	if pid, ok := readMarkerPID(path); ok && pid != os.Getpid() {
 		return
@@ -749,30 +749,23 @@ func terminateMarkerHolder(pid int) {
 // SetPolling claims the --poll marker for the given role on behalf of the
 // calling process, taking it over from any incumbent listener.
 //
-// Exactly one listener per role must consume, because each consume is
-// destructive: two loops would race for the same inbox and the loser's messages
-// would be read into a pipe nobody is listening to. The question is which one
-// gets to be that listener, and the answer is the NEWEST.
+// Exactly one listener per role holds the marker, so IsPolling — read by the
+// Stop hook, Notify and the daemon's receipt-gap threshold — describes the
+// listener the agent runtime is actually reading. Since MUX-255 a listener
+// never consumes: it returns a notice and the agent's own `muxcode inbox`
+// reads. Before that each listener consumed destructively, and an abandoned
+// one — its background task reclaimed by the runtime, its process alive —
+// printed each message into a pipe with no reader while an "acked" receipt
+// kept the receipt-gap backstop quiet. An abandoned listener now costs only a
+// notice nobody reads; the message stays in the inbox, unreceipted, for the
+// backstop to see.
 //
 // This used to be incumbent-wins — a newcomer found a live holder and exited.
-// That is correct only while the incumbent's output is still being read, and
-// there is a common case where it is not. An agent's listener is launched as a
-// background task; when the runtime reclaims that task it stops reading the
-// output, but the `muxcode inbox` process itself survives. The incumbent is then
-// alive (so a liveness check clears it) yet abandoned: it holds the marker,
-// keeps consuming, and prints each message into a pipe with no reader — the
-// message leaves the inbox, an "acked" receipt tells the daemon it was
-// delivered, and checkPollHealth's receipt-gap backstop stays quiet. The agent
-// simply never sees it. That is the "agent never got the message" failure this
-// whole delivery redesign exists to eliminate, reintroduced through the back
-// door.
-//
 // Newest-wins is right because a listener is only useful if something is
 // reading it, and the newest claimant is by construction the one the agent
 // runtime is reading right now — the Stop hook just launched it. Any incumbent
 // is either that same agent's previous listener, which should already have
-// exited, or an abandoned orphan. In both cases the newcomer is the better
-// consumer, so we terminate the incumbent and take over.
+// exited, or an abandoned orphan, so we terminate the incumbent and take over.
 func SetPolling(session, role string) bool {
 	path := PollingMarkerPath(session, role)
 	if pid, ok := readMarkerPID(path); ok && pid != os.Getpid() && CheckProcAlive(pid) {

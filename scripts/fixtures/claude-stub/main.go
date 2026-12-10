@@ -8,7 +8,8 @@
 // It behaves like the parts of Claude Code the daemon observes: prints the
 // idle prompt glyph so provider idle detection reads it as alive, starts
 // `muxcode inbox --poll --loop` when its system prompt tells it to (as a real
-// agent does from the shared prompt), prints Claude's resume banner on a bare
+// agent does from the shared prompt) and reads its inbox each time that
+// returns, prints Claude's resume banner on a bare
 // --resume with no --agent, and exits on /exit (GracefulStop) or Ctrl-C
 // (RestartLocalAgent), taking its listener with it.
 //
@@ -467,10 +468,12 @@ func bannerSessionID() string {
 }
 
 // superviseListener keeps one `muxcode inbox --poll --loop` running, the way
-// a real agent's Stop hook does: the listener returns as soon as it delivers
-// a message (the launcher's startup request, a bus send), the agent handles
-// it, and a fresh listener is launched. Without the relaunch the polling
-// marker is released moments after launch and the pane looks unreachable.
+// a real agent's Stop hook does: the listener returns as soon as a message is
+// waiting (the launcher's startup request, a bus send), the agent reads it with
+// `muxcode inbox` — the listener only waits, so this read is what consumes and
+// receipts it (MUX-255) — and a fresh listener is launched. Without the read a
+// relaunched listener returns at once on the same message; without the
+// relaunch the polling marker is released and the pane looks unreachable.
 func superviseListener(mu *sync.Mutex, listener **exec.Cmd, stopped *bool) {
 	for {
 		mu.Lock()
@@ -499,6 +502,7 @@ func superviseListener(mu *sync.Mutex, listener **exec.Cmd, stopped *bool) {
 		if done {
 			return
 		}
+		_ = exec.Command("muxcode", "inbox").Run()
 		time.Sleep(500 * time.Millisecond)
 	}
 }

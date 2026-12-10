@@ -109,7 +109,12 @@ func taskAnswered(session string, t Task) bool {
 // review); when the request has left the read window, a response must be
 // strictly later than t.SentAt.
 func TaskAnsweredElsewhere(session string, t Task) (string, bool) {
-	msgs := readLogForRole(session, t.To, 200)
+	return taskAnsweredIn(session, t, readLogForRole(session, t.To, 200))
+}
+
+// taskAnsweredIn is TaskAnsweredElsewhere over msgs, t.To's log tail already
+// read — so a caller checking many tasks to one role reads the log once.
+func taskAnsweredIn(session string, t Task, msgs []Message) (string, bool) {
 	start, requestLogged := 0, false
 	for i, m := range msgs {
 		if m.ID == t.ID {

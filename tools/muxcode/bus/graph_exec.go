@@ -2281,8 +2281,8 @@ const graphRedriveMax = 3
 // suspected cause of the three live stalls this design replaces). After
 // graphRedriveMax attempts the node fails loudly as undeliverable.
 //
-// A busy pane is never redriven, receipt or not. A Claude agent whose
-// listener has died acks nothing, so its dispatch stays un-receipted while
+// A busy pane is never redriven, receipt or not. A Claude agent that has not
+// read its inbox acks nothing, so its dispatch stays un-receipted while
 // it works, and on 2026-09-09 the redrive was typed straight into the
 // running commit turn — "Interrupted · What should Claude do instead?" —
 // twice. Only an agent at its prompt can be stalled; a working one is

@@ -86,10 +86,10 @@ func CompleteTask(session, taskID, responseID string) {
 	_ = writeTask(session, t)
 }
 
-// TimeoutTask marks a task as timed-out, best effort. A caller that must
-// know the task left in-flight uses expireTask.
-func TimeoutTask(session, taskID string) {
-	_ = expireTask(session, taskID)
+// TimeoutTask marks an in-flight task timed-out and returns why it could not.
+// A task that does not exist, or has already left in-flight, is not an error.
+func TimeoutTask(session, taskID string) error {
+	return expireTask(session, taskID)
 }
 
 // expireTask marks an in-flight task timed-out and returns why it could
@@ -167,10 +167,10 @@ func expireTaskWith(session, taskID string, mark func(*Task)) error {
 // inflight-task-cleared — naming it and whether its request was consumed.
 //
 // Absence from the inbox is proven, never assumed. The inbox is read under
-// its capacity lock, which the partial consumes hold while they rename the
-// whole inbox away and restore the rows they did not take; and a
-// `.consuming` file — the unlocked full drain mid-read — counts as queued. A
-// lock or read failure proves nothing, so it keeps every receipt-less task.
+// its capacity lock, which every consume holds while it renames the whole
+// inbox away — the full drain too, since MUX-255; and a `.consuming` file a
+// consumer left mid-read counts as queued. A lock or read failure proves
+// nothing, so it keeps every receipt-less task.
 //
 // Left stranded, a consumed task blocks EVERY new send of the same (to, action) via
 // HasInFlightTaskForRole until the 600s TaskExpired grace elapses — the exact
@@ -267,8 +267,62 @@ func clearUnlessQueued(session, role, cause string, t Task, queued map[string]bo
 	return true
 }
 
+// TaskRequestQueued reports whether t's request still waits unread in its
+// role's inbox, read under the inbox capacity lock. A request only leaves the
+// inbox, so a true answer stays true until the agent reads it and a false one
+// stays false until something re-queues it.
+//
+// A `.consuming` file is first put back into the inbox: every consumer holds
+// this lock while its file exists, so one seen here was stranded by a reader
+// that died mid-read. Counted where it lay, it read as queued while neither
+// the listener nor the agent's next read could see it, and that next drain's
+// rename overwrote it. A file that cannot be restored is an error, never
+// "queued".
+func TaskRequestQueued(session string, t Task) (bool, error) {
+	return MessageQueued(session, t.To, t.ID)
+}
+
+// MessageQueued reports whether message msgID waits unread in role's inbox —
+// stranded claims restored first — read under the inbox capacity lock, with
+// TaskRequestQueued's guarantees. An error is "unknown", never "absent".
+func MessageQueued(session, role, msgID string) (bool, error) {
+	host := WindowForRole(role)
+	var queued bool
+	var readErr error
+	if err := withInboxCapLock(session, host, func() error {
+		if readErr = recoverStrandedConsuming(session, host); readErr != nil {
+			return nil
+		}
+		ids, err := queuedIDs(session, host)
+		queued, readErr = ids[msgID], err
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	return queued, readErr
+}
+
+// recoverStrandedConsuming restores any `.consuming` or `.consuming-id` file
+// left beside role's inbox to its head, keeping newer arrivals after it. The
+// caller holds role's inbox capacity lock: every claim (claimInboxLocked) and
+// TaskRequestQueued run it first.
+func recoverStrandedConsuming(session, role string) error {
+	inbox := InboxPath(session, role)
+	for _, stranded := range []string{inbox + ".consuming", inbox + ".consuming-id"} {
+		if _, err := os.Stat(stranded); err != nil {
+			continue
+		}
+		if err := restoreConsuming(inbox, stranded); err != nil {
+			return fmt.Errorf("%s: stranded %s could not be restored: %w", role, filepath.Base(stranded), err)
+		}
+		LogLifecycle(session, "warn", "bus", "inbox-stranded-restored",
+			fmt.Sprintf("%s: restored %s a reader left mid-read", role, filepath.Base(stranded)))
+	}
+	return nil
+}
+
 // queuedIDs returns the ids of the messages queued for role: its inbox, and a
-// `.consuming` file a full drain (Receive) has renamed it to but not yet read.
+// `.consuming` file a consume renamed it to and never finished reading.
 func queuedIDs(session, role string) (map[string]bool, error) {
 	ids := map[string]bool{}
 	inbox := InboxPath(session, role)
