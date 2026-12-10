@@ -422,6 +422,11 @@ func backlogDefectLoopCap(session string, g *Graph) (int, error) {
 }
 
 // ReadGraphRun reads a run's metadata.
+//
+// A run.json whose id is not the run it was read for is refused: every
+// approval, grant and audit check keys on run.ID, so a copy of another run's
+// metadata would otherwise carry that run's approvals — an auto-approval
+// grant among them — into this one.
 func ReadGraphRun(session, runID string) (*GraphRun, error) {
 	data, err := os.ReadFile(graphRunPath(session, runID))
 	if err != nil {
@@ -430,6 +435,9 @@ func ReadGraphRun(session, runID string) (*GraphRun, error) {
 	var run GraphRun
 	if err := json.Unmarshal(data, &run); err != nil {
 		return nil, err
+	}
+	if run.ID != runID {
+		return nil, fmt.Errorf("graph run %s: run.json names run %q", runID, run.ID)
 	}
 	return &run, nil
 }

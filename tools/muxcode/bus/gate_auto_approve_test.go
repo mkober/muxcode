@@ -155,6 +155,46 @@ func TestAutoApprovalJudgedAgainstDispatchSnapshot(t *testing.T) {
 	}
 }
 
+// An auto-approved run's metadata and graph copied into a plain run do not
+// carry its grant or approvals across: ReadGraphRun refuses a run.json naming
+// another run, so the commit backstop refuses the dispatch. Negative control:
+// the same dispatch under the auto-approved run's own id is authorized.
+func TestAutoApprovalNotBorrowedByAnotherRun(t *testing.T) {
+	pinCompiledAuthorities(t)
+	pinActor(t, "")
+	auto := createAutoTestRun(t, actorGateGraph())
+	plain, err := CreateGraphRun(runTestSession, actorGateGraph(), "t", "test intent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	armGate(t, auto.ID)
+	for _, path := range []func(string, string) string{graphRunPath, graphDefPath} {
+		data, err := os.ReadFile(path(runTestSession, auto.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path(runTestSession, plain.ID), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	g, err := ReadGraphRunGraph(runTestSession, auto.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := graphSendMessage(runTestSession, auto, g.node("c"))
+	if deny := CheckCommitAuthorityForMessage(runTestSession, m); deny != "" {
+		t.Fatalf("the auto-approved run's own dispatch was refused: %s", deny)
+	}
+	if _, err := ReadGraphRun(runTestSession, plain.ID); err == nil {
+		t.Error("ReadGraphRun accepted a run.json naming another run")
+	}
+	m.GraphRun = plain.ID
+	if deny := CheckCommitAuthorityForMessage(runTestSession, m); deny == "" {
+		t.Error("a plain run borrowed another run's auto-approval for its commit")
+	}
+}
+
 // A launch whose grant row cannot be recorded fails whole and leaves no run
 // behind, rather than starting a run that silently waits on its gates.
 func TestAutoApproveLaunchFailsWithoutAuditRow(t *testing.T) {
