@@ -163,6 +163,8 @@ func nodeWho(n *bus.Node) string {
 		return n.Type + " " + n.Role
 	case bus.NodeWaitHuman:
 		return "human gate"
+	case bus.NodeGraph:
+		return "starts " + n.Graph
 	default:
 		return n.Type
 	}
@@ -394,9 +396,10 @@ func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, 
 		label := glyph + " " + n.ID
 		// Terse ids say nothing about which agent is active (a bare
 		// "a → b → c" was unreadable live; user catch, 2026-08-27) — send
-		// and worker nodes carry who runs them. Gates keep their glyph.
+		// and worker nodes carry who runs them, graph nodes what they start.
+		// Gates keep their glyph.
 		switch n.Type {
-		case bus.NodeSend, bus.NodeSpawn, bus.NodeMap:
+		case bus.NodeSend, bus.NodeSpawn, bus.NodeMap, bus.NodeGraph:
 			label += " " + nodeWho(n)
 		}
 		labels[n.ID] = label + loopAnnotation(snap.Run, grid.Loops, n.ID)

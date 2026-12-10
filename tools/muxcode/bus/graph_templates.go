@@ -34,8 +34,14 @@ var builtinGraphJSON = map[string]string{
   "name": "50-spec-to-pr",
   "description": "Walk the active spec phase by phase in one run: implement, build/test, review (findings route to fix), update the spec, gated per-phase commit, loop; stuck phases gate-and-ask; then close out the spec (Complete, completed/, backlog.md) — a refused close-out sends a worker after the open items and retries — before a final gate covers push and PR",
   "requires_spec": true,
-  "start": "branch-check",
+  ` + trackerNoticeJSON + `
+  "start": "tracker-resolve",
   "nodes": [
+    ` + trackerConsentNodes() + `,
+    ` + trackerStageNode("tracker-started", "Stage STARTED: move the story to In Progress and comment that work started on it in this run; comment on the epic that the story started, and move the epic to In Progress only if it is in a not-started status; comment on the GitHub issue that work started.") + `,
+    ` + trackerStageNode("tracker-subtasks", trackerSubtasksWork+" Then move the subtask of ${current_phase} to In Progress.") + `,
+    ` + trackerStageNode("tracker-phase-done", "Stage PHASE COMMITTED for ${completed_phase}: move its subtask (the doc's Tracker section names it) to Done; if this phase changed the active requirements doc (muxcode spec get) materially, update the story description to match it, keeping content the doc does not cover; then, if a phase of the doc still has open items, move the subtask of the first such phase to In Progress.") + `,
+    ` + trackerStageNode("tracker-pr-opened", "Stage PR OPENED: move the story to In Review; comment the PR link on the story, on the epic and on the GitHub issue. The PR step reported: ${output:push-pr}") + `,
     {"id": "branch-check", "type": "condition", "conditions": {"spec_branch": true}},
     {"id": "branch-gate", "type": "wait_human", "message": "The current branch is not the active spec's branch (${spec}) — phase commits would land on it. Approve creating and switching to the spec's <id>-<slug> branch, carrying the working tree, or cancel the run"},
     {"id": "create-branch", "type": "send", "role": "commit", "action": "checkout", "message": "Create and switch to the branch for the active spec ${spec}: name it after the spec's filename without .md (its <id>-<slug>), branched from the current HEAD and carrying every uncommitted change (git switch -c <name>); if that branch already exists, switch to it instead. Do not commit or push. Report the branch name"},
@@ -64,6 +70,9 @@ var builtinGraphJSON = map[string]string{
     {"id": "push-pr", "type": "send", "role": "commit", "action": "commit", "message": "Stage and commit the spec close-out (the move to docs/requirements/completed/ and the backlog.md update) together with any uncommitted work the close-out's acceptance worker left, then push the branch and create a PR titled exactly \"${spec_title}\" covering every phase of the spec. If the closed-out spec has a **Tracking:** line naming a GitHub issue, put Closes #<that issue number> on its own line in the PR body so the issue links to the PR and closes on merge"}
   ],
   "edges": [
+    ` + trackerConsentEdges("tracker-started") + `,
+    ` + trackerStageEdges("tracker-started", "tracker-subtasks") + `,
+    ` + trackerStageEdges("tracker-subtasks", "branch-check") + `,
     {"from": "branch-check", "to": "refresh"},
     {"from": "branch-check", "to": "branch-gate", "outcome": "failure"},
     {"from": "branch-gate", "to": "create-branch"},
@@ -86,7 +95,8 @@ var builtinGraphJSON = map[string]string{
     {"from": "phase-check", "to": "phase-gate"},
     {"from": "phase-check", "to": "stuck-gate", "outcome": "failure"},
     {"from": "phase-gate", "to": "commit"},
-    {"from": "commit", "to": "loop-check"},
+    {"from": "commit", "to": "tracker-phase-done"},
+    ` + trackerStageEdges("tracker-phase-done", "loop-check") + `,
     {"from": "commit", "to": "stuck-gate", "outcome": "failure"},
     {"from": "stuck-gate", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh"]},
     {"from": "loop-check", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh"]},
@@ -103,7 +113,8 @@ var builtinGraphJSON = map[string]string{
     {"from": "close-verify", "to": "close-spec"},
     {"from": "close-verify", "to": "close-spec", "outcome": "failure"},
     {"from": "close-verify", "to": "close-spec", "outcome": "unknown"},
-    {"from": "final-gate", "to": "push-pr"}
+    {"from": "final-gate", "to": "push-pr"},
+    {"from": "push-pr", "to": "tracker-pr-opened"}
   ]
 }`,
 
@@ -111,8 +122,12 @@ var builtinGraphJSON = map[string]string{
   "name": "55-defect-backlog-loop",
   "description": "Work the backlog's prioritized defects one after another: activate the highest-ranked open defect spec, implement all its open phases in one pass on main's working tree, then one build/test/review over the whole defect (fix loops; a phase left open loops back), close it out, then one gate per defect ships it unattended — branch, commit, rebase, push, PR, CI and review-comment fixes, merge — and the loop takes the next defect. Completes when none remain; capped at the backlog's defect count. Launch with --auto-approve to have the daemon approve its gates, leaving only the resolve-by-hand gates for a person",
   "auto_approvable": true,
-  "start": "preflight",
+  "tracker_notice": "` + defectIssueRules + `Comment on it that the defect loop has stopped and needs a person — no status change.",
+  "start": "tracker-consent",
   "nodes": [
+    {"id": "tracker-consent", "type": "wait_human", "tracker_consent": true, "tracker_scope": "` + TrackerScopeDefectIssues + `", "message": "Approve keeping each defect's GitHub issue in step for this whole loop — one approval covers every issue comment the loop makes: when a defect starts, when its PR opens, and if the run fails or waits for a person. Each write goes only to the active defect spec's tracking issue, which its PR's Closes line closes on merge. It touches no Jira and releases no commit"},
+    ` + defectIssueStageNode("issue-started", "Comment on it that the defect loop started working this defect in this run.") + `,
+    ` + defectIssueStageNode("issue-pr-opened", "Comment on it with the PR link. The ship step reported: ${output:ship}") + `,
     {"id": "preflight", "type": "send", "role": "commit", "action": "pr-read", "message": "Report, WITHOUT changing anything, the current branch (git branch --show-current) and the working tree status (git status --short). If the current branch is main, your reply MUST contain the literal token ON-MAIN; otherwise it must not. A completed read exits zero either way"},
     {"id": "on-main", "type": "condition", "conditions": {"output_token": "ON-MAIN"}},
     {"id": "main-gate", "type": "wait_human", "message": "This checkout is not on main — the defect loop works each defect on main and creates its branch only at ship time. Approve switching to main with git and pulling origin/main, or cancel the run"},
@@ -146,13 +161,15 @@ var builtinGraphJSON = map[string]string{
     {"id": "merge", "type": "send", "role": "commit", "action": "commit", "message": "Merge this branch's PR with the repo's usual merge method (gh pr merge), delete the PR branch, then switch to main and pull it. Report the merge commit sha"}
   ],
   "edges": [
+    {"from": "tracker-consent", "to": "preflight"},
     {"from": "preflight", "to": "on-main"},
     {"from": "on-main", "to": "select"},
     {"from": "on-main", "to": "main-gate", "outcome": "failure"},
     {"from": "main-gate", "to": "to-main"},
     {"from": "to-main", "to": "select"},
     {"from": "select", "to": "activated"},
-    {"from": "activated", "to": "refresh"},
+    {"from": "activated", "to": "issue-started"},
+    ` + trackerStageEdges("issue-started", "refresh") + `,
     {"from": "activated", "to": "finish", "outcome": "failure"},
     ` + freshnessCheckEdges("", "implement") + `,
     {"from": "implement", "to": "build"},
@@ -172,7 +189,8 @@ var builtinGraphJSON = map[string]string{
     {"from": "close-spec", "to": "criteria", "outcome": "failure", "max_iterations": 2},
     {"from": "criteria", "to": "build"},
     {"from": "ship-gate", "to": "ship"},
-    {"from": "ship", "to": "ci-watch"},
+    {"from": "ship", "to": "issue-pr-opened"},
+    ` + trackerStageEdges("issue-pr-opened", "ci-watch") + `,
     {"from": "ship", "to": "ship-stuck-gate", "outcome": "failure"},
     {"from": "ship-stuck-gate", "to": "ship", "max_iterations": 2},
     {"from": "ci-watch", "to": "ci-green"},
@@ -197,24 +215,49 @@ var builtinGraphJSON = map[string]string{
 
 	"10-story-to-spec": `{
   "name": "10-story-to-spec",
-  "description": "Derive the Jira/GitHub id from the branch, read its requirements, draft a requirements doc and set it active, then human-gated tracker update",
+  "description": "Derive the Jira/GitHub id from the branch, read its requirements, draft a requirements doc and set it active, then one tracker consent covering the story's description update and the issue comment",
+  ` + trackerNoticeJSON + `
   "start": "derive",
   "nodes": [
+    ` + trackerConsentNodes() + `,
     {"id": "derive", "type": "send", "role": "plan", "action": "story-read", "message": "Derive the story key from the current branch name (git branch --show-current; key pattern like MUX-109). If it is a Jira story, read it with muxcode jira read <id> and report the id, title, and requirement text; if this repo tracks GitHub issues, report the issue number — the gated fetch node reads it"},
     {"id": "fetch-gate", "type": "wait_human", "message": "Approve the tracker read (gh) and requirements drafting"},
     {"id": "fetch", "type": "send", "role": "plan", "action": "issue-read", "message": "If the derived id is a GitHub issue, read it (gh issue view <n> --json title,body) and report the requirement text; if it is a Jira story, reply nothing to do — you already read it"},
     {"id": "draft", "type": "send", "role": "plan", "action": "update-docs", "message": "From the story/issue requirements reported upstream, create a requirements doc at docs/requirements/drafts/<ID>-<slug>.md (status field, acceptance criteria as checkboxes, phased plan ending in an integration test phase), then set it as the active spec with: muxcode spec set <path> — report the path"},
-    {"id": "update-gate", "type": "wait_human", "message": "Approve updating the tracker (Jira story / GitHub issue) to reference the new requirements doc"},
-    {"id": "jira-update", "type": "send", "role": "plan", "action": "jira-write", "message": "The user approved the tracker update: if this branch tracks a Jira story, update it to reference the new requirements doc; if it tracks a GitHub issue instead, reply nothing to do — the issue-update node handles it"},
-    {"id": "issue-update", "type": "send", "role": "plan", "action": "issue-write", "message": "The user approved the tracker update: if this branch tracks a GitHub issue, comment on it (gh issue comment <n> --body-file <file>) referencing the new requirements doc; if it tracks a Jira story instead, reply nothing to do"}
+    ` + trackerStageNode("jira-update", "Stage SPEC DRAFTED: if there is a story, update its description to match the new requirements doc the draft step wrote (muxcode spec get), keeping content the doc does not cover, and comment the doc's path on it; with no story, reply nothing to do — the issue-update step handles an issue.") + `,
+    {"id": "issue-update", "type": "send", "role": "plan", "action": "issue-write", "message": "` + trackerStageRules + `Stage SPEC DRAFTED: if there is a GitHub issue, comment on it referencing the new requirements doc the draft step wrote (muxcode spec get); with no issue, reply nothing to do."}
   ],
   "edges": [
     {"from": "derive", "to": "fetch-gate"},
     {"from": "fetch-gate", "to": "fetch"},
     {"from": "fetch", "to": "draft"},
-    {"from": "draft", "to": "update-gate"},
-    {"from": "update-gate", "to": "jira-update"},
-    {"from": "update-gate", "to": "issue-update"}
+    {"from": "draft", "to": "tracker-resolve"},
+    ` + trackerConsentEdges("jira-update") + `,
+    {"from": "tracker-consent", "to": "issue-update"}
+  ]
+}`,
+
+	"15-story-to-pr": `{
+  "name": "15-story-to-pr",
+  "description": "Start a Jira story end to end from its branch name: gated switch to main, rebase onto origin/main and checkout of the story branch; read the story, draft its requirements doc named after the branch and set it active; one tracker consent, then the story's description synced to the doc; then start 50-spec-to-pr on it, which keeps the story in step on the same consent",
+  ` + trackerNoticeJSON + `
+  "start": "prepare-gate",
+  "nodes": [
+    ` + trackerConsentNodes() + `,
+    {"id": "prepare-gate", "type": "wait_human", "message": "Approve preparing story branch ${intent}: switch to main, rebase it onto origin/main, then switch to ${intent} — created from main if it does not exist. Uncommitted changes stop the run without changing anything"},
+    {"id": "prepare", "type": "send", "role": "commit", "action": "checkout", "message": "Prepare the story branch ${intent}, each step as its own command: switch to main (git switch main); fetch origin and rebase main onto origin/main (git pull --rebase origin main); then switch to ${intent} — if no such branch exists locally or on origin, create it from main (git switch -c ${intent}). If uncommitted changes block a switch, or the rebase conflicts, run git rebase --abort when a rebase is in progress, change nothing else, report the blocker and exit non-zero. Do not commit or push. Report the branch and HEAD sha"},
+    {"id": "read-story", "type": "send", "role": "plan", "action": "story-read", "message": "Read the Jira story whose key starts the branch name ${intent} (e.g. PROJ-123 from PROJ-123-some-slug) with muxcode atlassian jira read <key>, and report its key, summary, type, status, description and acceptance criteria in full. Change nothing"},
+    {"id": "draft", "type": "send", "role": "plan", "action": "update-docs", "message": "Write the requirements doc for this story at docs/requirements/drafts/${intent}.md — named exactly after the branch, so 50-spec-to-pr's branch check matches it — following the requirements doc format: Jira context, acceptance criteria and phase steps as checkboxes, a phased plan ending in an integration test phase, Status In Progress. If the file already exists, update it from the story rather than overwrite work recorded in it. Then set it active: muxcode spec set docs/requirements/drafts/${intent}.md. Commit nothing. Report the path and a short summary of its phases. THE STORY: ${output:read-story}"},
+    ` + trackerStageNode("sync-story", "Stage SPEC DRAFTED: update the story's description to reflect the requirements doc the draft step wrote (muxcode spec get) — summary, acceptance criteria, and the doc's path — keeping any content the doc does not cover, and report exactly what changed.") + `,
+    {"id": "start-pr", "type": "graph", "graph": "50-spec-to-pr"}
+  ],
+  "edges": [
+    {"from": "prepare-gate", "to": "prepare"},
+    {"from": "prepare", "to": "read-story"},
+    {"from": "read-story", "to": "draft"},
+    {"from": "draft", "to": "tracker-resolve"},
+    ` + trackerConsentEdges("sync-story") + `,
+    ` + trackerStageEdges("sync-story", "start-pr") + `
   ]
 }`,
 
@@ -240,9 +283,12 @@ var builtinGraphJSON = map[string]string{
 
 	"80-pr-review-fix": `{
   "name": "80-pr-review-fix",
-  "description": "Find the current branch's PR, read its review comments, gated fix of each (build/test/review loop), push the fixes to the PR and reply to every comment",
-  "start": "find-pr",
+  "description": "Find the current branch's PR, read its review comments, gated fix of each (build/test/review loop), push the fixes to the PR and reply to every comment, then note the fixes on the tracker under one tracker consent",
+  ` + trackerNoticeJSON + `
+  "start": "tracker-resolve",
   "nodes": [
+    ` + trackerConsentNodes() + `,
+    ` + trackerStageNode("tracker-review-fixed", "Stage REVIEW FIXES PUSHED: comment on the story and on the GitHub issue that the PR's review comments were addressed, citing the pushed commit. The push step reported: ${output:push-fixes}") + `,
     {"id": "find-pr", "type": "send", "role": "commit", "action": "pr-read", "message": "Report whether an open PR exists for the current branch WITHOUT creating or changing anything. Your reply MUST contain the literal token PR-CONFIRMED followed by its number and URL if one exists, or the literal token NO-PR-FOUND if none does. This node asks a question, so a completed lookup exits zero EITHER WAY; reserve a non-zero exit for a lookup you could not complete at all"},
     {"id": "pr-exists", "type": "condition", "conditions": {"output_token": "PR-CONFIRMED"}},
     ` + prReviewReadNodesJSON + `,
@@ -269,7 +315,9 @@ var builtinGraphJSON = map[string]string{
     {"from": "test", "to": "fix", "outcome": "failure"},
     {"from": "review", "to": "push-fixes"},
     {"from": "review", "to": "fix", "outcome": "failure"},
-    {"from": "push-fixes", "to": "reply"}
+    {"from": "push-fixes", "to": "reply"},
+    ` + trackerConsentEdges("find-pr") + `,
+    {"from": "reply", "to": "tracker-review-fixed"}
   ]
 }`,
 
@@ -366,9 +414,12 @@ var builtinGraphJSON = map[string]string{
 
 	"90-ci-fix": `{
   "name": "90-ci-fix",
-  "description": "Find the current branch's PR, read its failing CI checks, gated fix (build/test/review loop), then push the fixes to the PR",
-  "start": "find-pr",
+  "description": "Find the current branch's PR, read its failing CI checks, gated fix (build/test/review loop), then push the fixes to the PR and note them on the tracker under one tracker consent",
+  ` + trackerNoticeJSON + `
+  "start": "tracker-resolve",
   "nodes": [
+    ` + trackerConsentNodes() + `,
+    ` + trackerStageNode("tracker-ci-fixed", "Stage CI FIXES PUSHED: comment on the story and on the GitHub issue that the PR's failing CI checks were fixed, citing the pushed commit. The push step reported: ${output:push-fixes}") + `,
     {"id": "find-pr", "type": "send", "role": "commit", "action": "pr-read", "message": "Report whether an open PR exists for the current branch WITHOUT creating or changing anything. Your reply MUST contain the literal token PR-CONFIRMED followed by its number and URL if one exists, or the literal token NO-PR-FOUND if none does. This node asks a question, so a completed lookup exits zero EITHER WAY; reserve a non-zero exit for a lookup you could not complete at all"},
     {"id": "pr-exists", "type": "condition", "conditions": {"output_token": "PR-CONFIRMED"}},
     {"id": "read-ci", "type": "send", "role": "commit", "action": "pr-read", "message": "Read the CI checks on this branch's PR WITHOUT changing anything. For each failing check give its name, the failing job and step, and the log excerpt that shows why (gh run view --log-failed). If every check passed your reply MUST contain the literal token CI-GREEN; if any failed it must not. A completed read exits zero either way. If checks are still running, reply CI-PENDING and exit non-zero — the run stops, to be re-run once CI finishes"},
@@ -394,15 +445,19 @@ var builtinGraphJSON = map[string]string{
     {"from": "test", "to": "review"},
     {"from": "test", "to": "fix", "outcome": "failure"},
     {"from": "review", "to": "push-fixes"},
-    {"from": "review", "to": "fix", "outcome": "failure"}
+    {"from": "review", "to": "fix", "outcome": "failure"},
+    ` + trackerConsentEdges("find-pr") + `,
+    {"from": "push-fixes", "to": "tracker-ci-fixed"}
   ]
 }`,
 
 	"110-pr-merge": `{
   "name": "110-pr-merge",
-  "description": "Find the current branch's PR, stop on unresolved review comments, wait for its CI to finish green, then gated merge — the review is re-read after the gate and a new comment stops it — branch delete, main update and tracker story move",
-  "start": "find-pr",
+  "description": "Find the current branch's PR, stop on unresolved review comments, wait for its CI to finish green, then gated merge — the review is re-read after the gate and a new comment stops it — branch delete and main update; under one tracker consent the story moves to Done, the epic is told and the GitHub issue closed",
+  ` + trackerNoticeJSON + `
+  "start": "tracker-resolve",
   "nodes": [
+    ` + trackerConsentNodes() + `,
     {"id": "find-pr", "type": "send", "role": "commit", "action": "pr-read", "message": "Report whether an open PR exists for the current branch WITHOUT creating or changing anything. Your reply MUST contain the literal token PR-CONFIRMED followed by its number and URL if one exists, or the literal token NO-PR-FOUND if none does. This node asks a question, so a completed lookup exits zero EITHER WAY; reserve a non-zero exit for a lookup you could not complete at all"},
     {"id": "pr-exists", "type": "condition", "conditions": {"output_token": "PR-CONFIRMED"}},
     ` + prReviewReadNodesJSON + `,
@@ -410,12 +465,12 @@ var builtinGraphJSON = map[string]string{
     ` + ciWatchNodeJSON + `,
     {"id": "ci-green", "type": "condition", "conditions": {"output_token": "CI-GREEN"}},
     {"id": "spec-closed", "type": "condition", "conditions": {"spec_closed_out": true}},
-    {"id": "spec-gate", "type": "wait_human", "message": "CI is green and the PR had no unresolved review comments when read, BUT ${output:spec-closed}. Close the spec out and run 110-pr-merge again, or cancel the run. Approving merges anyway, with the spec left in drafts/: it releases merging the PR, deleting its branch, updating main, and moving the tracker story (Jira) to Done. The review is read again right before the merge, and a comment that arrived meanwhile stops it"},
-    {"id": "merge-gate", "type": "wait_human", "message": "CI is green and the PR had no unresolved review comments when read — approve merging the PR, deleting its branch, updating main, and moving the tracker story (Jira) to Done. The review is read again right before the merge, and a comment that arrived meanwhile stops it"},
+    {"id": "spec-gate", "type": "wait_human", "message": "CI is green and the PR had no unresolved review comments when read, BUT ${output:spec-closed}. Close the spec out and run 110-pr-merge again, or cancel the run. Approving merges anyway, with the spec left in drafts/: it releases merging the PR, deleting its branch and updating main; the tracker updates after it ride on the run's tracker consent. The review is read again right before the merge, and a comment that arrived meanwhile stops it"},
+    {"id": "merge-gate", "type": "wait_human", "message": "CI is green and the PR had no unresolved review comments when read — approve merging the PR, deleting its branch and updating main; the tracker updates after it ride on the run's tracker consent. The review is read again right before the merge, and a comment that arrived meanwhile stops it"},
     ` + prReviewReadNodes("recheck-comments", "still-clear") + `,
     {"id": "new-comments", "type": "wait_human", "message": "NOT MERGING — review comments arrived while CI ran or the merge waited for approval: ${output:recheck-comments} — address them with muxcode graph run 80-pr-review-fix, then run 110-pr-merge again. Approving this only acknowledges it and ends the run; nothing is merged"},
     {"id": "merge", "type": "send", "role": "commit", "action": "commit", "message": "Merge this branch's PR with the repo's usual merge method (gh pr merge), delete the PR branch, then check out main and pull it. Report the merge commit sha"},
-    {"id": "tracker", "type": "send", "role": "plan", "action": "jira-write", "message": "The user approved the tracker update: if the merged branch tracks a Jira story, transition it to Done and comment the merged PR URL; if it tracks none, reply nothing to do. The merge node reported: ${output:merge}"}
+    ` + trackerStageNode("tracker-merged", "Stage MERGED: move the story to Done and comment the merged PR on it; comment the merge on the epic; close the GitHub issue with a comment naming the merged PR, unless the merge already closed it. The merge step reported: ${output:merge}") + `
   ],
   "edges": [
     {"from": "find-pr", "to": "pr-exists"},
@@ -432,7 +487,8 @@ var builtinGraphJSON = map[string]string{
     {"from": "recheck-comments", "to": "still-clear"},
     {"from": "still-clear", "to": "merge"},
     {"from": "still-clear", "to": "new-comments", "outcome": "failure"},
-    {"from": "merge", "to": "tracker"}
+    ` + trackerConsentEdges("find-pr") + `,
+    {"from": "merge", "to": "tracker-merged"}
   ]
 }`,
 }
@@ -476,6 +532,74 @@ func freshnessCheckNodes(p, subject string) string {
     {"id": "` + p + `sync", "type": "send", "role": "commit", "action": "rebase", "message": "Sync ` + subject + ` with origin/main: run muxcode sync-main as one standalone command in the repository and reply with its output verbatim — on main it fast-forwards to origin/main carrying the uncommitted work, refusing and changing nothing if that work touches a file the upstream changed; on a branch it rebases with --autostash onto origin/main and aborts a conflicting rebase. It ends with the EXIT=<n> this node routes on. Do not resolve conflicts, drop a stash, commit or push"},
     {"id": "` + p + `sync-conflict", "type": "wait_human", "never_auto_approve": true, "message": "The sync onto origin/main did not complete — ${output:` + p + `sync}. Resolve it by hand: fix or set aside the conflicting files, leave no rebase in progress and no unmerged paths, and restore and drop any stash the report names. Then approve to measure freshness again, or cancel the run"}`
 }
+
+// trackerResolveMessage asks plan, read-only, for the tracker items a run keeps
+// in step, in the story=/epic=/issue= form the consent gate's grant and the
+// send-time item check read (tracker_grant.go). UNTRACKED — no story= and no
+// issue= — lets the consent gate pass with no grant, so the run makes no
+// tracker write at all.
+const trackerResolveMessage = "Resolve the tracker items this run keeps in step, changing nothing. The story: the Jira key that starts the current branch name (git branch --show-current), else the Jira key the active requirements spec (muxcode spec get) names in its title or Jira context; read it with muxcode atlassian jira read <key> for its parent epic and its subtasks. The GitHub issue: the active spec's **Tracking:** line, else a GitHub issue the story links. Reply with one line, exactly: TRACKED story=<key or none> epic=<key or none> subtasks=<keys comma-separated, or none> issue=#<number or none> — or, when there is neither a story nor an issue, the single word UNTRACKED"
+
+// trackerStageRules prefixes every tracker stage message: the items, how a
+// status moves, and that a tracker failure never fails the run (MUX-256
+// Decisions 2 and 4). Items are named only through the resolve step's output,
+// never ${intent}, so a spec id there is not read as an item.
+const trackerStageRules = "Keep the tracker in step under the run's tracker consent. Tracker items: ${output:tracker-resolve}. Act only on those items — none to act on = reply nothing to do. Move a status with muxcode atlassian jira transitions <key>, then transition by the id whose name matches the target; no matching transition = comment the intended status on the story instead. Never move an epic to a done or closed status. Comment on a GitHub issue with gh issue comment <n> --body-file <file>. A failed write: report its exact output and carry on — it does not fail this step. Report each write you made. "
+
+// trackerSubtasksWork is the stage that gives each implementation phase of the
+// active requirements doc one Jira subtask (MUX-256 Decision 3): linked by
+// title when the story already has one, never a second, and recorded in the
+// doc so later stages and a re-run read the same mapping.
+const trackerSubtasksWork = "Stage SUBTASKS: give each implementation phase of the active requirements doc (muxcode spec get) one subtask of the story. For each phase, link the story's existing subtask whose title names that phase; only when none does, create one titled after the phase with muxcode atlassian jira create-subtask <story key> <phase title> — never a second subtask for a phase that has one. Record the mapping in the doc under a ## Tracker heading, one line per phase: Phase <n>: <subtask key>. With no story, reply nothing to do."
+
+// trackerConsentNodes returns the run's tracker resolve step and the
+// tracker_consent gate whose approval is the run's tracker grant. An
+// inherited grant (a child run for its parent's story) or an untracked run
+// passes the gate without a person (trackerConsentPassed).
+func trackerConsentNodes() string {
+	return `{"id": "tracker-resolve", "type": "send", "role": "plan", "action": "story-read", "message": "` + trackerResolveMessage + `"},
+    {"id": "tracker-consent", "type": "wait_human", "tracker_consent": true, "message": "Approve keeping this run's tracker in step — one approval covers every tracker update the run makes: the story's status (In Progress when work starts, In Review when its PR opens, Done on merge), its description when the requirements doc changes, a comment at each stage and if the run fails or waits for a person, one subtask per spec phase, progress comments on its epic (never closing it), and the same comments on its GitHub issue. It releases no commit. The items: ${output:tracker-resolve}"}`
+}
+
+// defectIssueRules opens every defect-loop issue stage: the issue is the one
+// the active defect spec's Tracking line names, resolved at dispatch — the
+// defect-issues grant refuses a write naming any other, or none
+// (trackerItemsDenial).
+const defectIssueRules = "Keep the active defect's GitHub issue in step under the run's tracker consent. The issue: issue=${tracking_issue}, the one the active defect spec's **Tracking:** line names. Write only to that issue, with gh issue comment or gh issue close, one statement per call. A failed write: report its exact output and exit zero — a tracker update never stops the loop. "
+
+// defectIssueStageNode is one issue-write stage of the defect loop.
+func defectIssueStageNode(id, work string) string {
+	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "issue-write", "message": "` + defectIssueRules + work + `"}`
+}
+
+// trackerConsentEdges wires the resolve step to the consent gate on every
+// outcome — a resolve that failed leaves the run untracked — and the gate to
+// next.
+func trackerConsentEdges(next string) string {
+	return `{"from": "tracker-resolve", "to": "tracker-consent"},
+    {"from": "tracker-resolve", "to": "tracker-consent", "outcome": "failure"},
+    {"from": "tracker-resolve", "to": "tracker-consent", "outcome": "unknown"},
+    {"from": "tracker-consent", "to": "` + next + `"}`
+}
+
+// trackerStageNode returns one tracker stage: a plan jira-write carrying
+// trackerStageRules and the stage's work. Plan makes the story, epic and issue
+// writes of a stage in that one request.
+func trackerStageNode(id, work string) string {
+	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "jira-write", "message": "` + trackerStageRules + work + `"}`
+}
+
+// trackerStageEdges routes a tracker stage to next on every outcome: a tracker
+// update never stops the run (MUX-256).
+func trackerStageEdges(id, next string) string {
+	return `{"from": "` + id + `", "to": "` + next + `"},
+    {"from": "` + id + `", "to": "` + next + `", "outcome": "failure"},
+    {"from": "` + id + `", "to": "` + next + `", "outcome": "unknown"}`
+}
+
+// trackerNoticeJSON is a story-working template's tracker_notice, sent under
+// the run's grant when the run fails or parks for a person (sendTrackerNotice).
+const trackerNoticeJSON = `"tracker_notice": "Keep the tracker in step under the run's tracker consent: comment on the story and on its GitHub issue that this run has stopped and needs a person — no status change. Tracker items: ${output:tracker-resolve}. A failed write: report its exact output.",`
 
 // freshnessCheckEdges wires freshnessCheckNodes(p, …) to the work it guards.
 func freshnessCheckEdges(p, work string) string {

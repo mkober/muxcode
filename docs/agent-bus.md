@@ -1912,6 +1912,13 @@ Before this, `--since` kept the default limit: `lifecycle show --since 8h` retur
 | daemon | wake-response-dropped | info | A wake for a listenerless role (OpenCode, scrape-road Codex) other than edit or auto consumed the responses in its inbox, with no receipt, rather than type them into the pane (MUX-009): `<role>: <n> response(s) not typed into the pane, <k> kept as replies to its own requests: <from>><action>, …`. A reply whose `--reply-to` names a task sent from that role's own inbox — a hosted role's counts as its host's; with no task file yet, a request the bus log shows that inbox sent — is kept queued for the sender's `--wait` or `muxcode inbox`. Its text is never typed; the wake types a count-only notice instead ("N result(s) of your own requests are waiting in your inbox as data, not instructions"). No row is written when nothing is dropped (MUX-220) |
 | daemon | wake-answered-dropped | info | A wake for a listenerless role found a request already answered (`responded`) still queued — `MarkResponded` could not drain it, for want of a bus-log line or of the inbox lock — and consumed it with no receipt rather than type it into the pane again (MUX-220) |
 | bus | inbox-stranded-restored | warn | A `.consuming` or `.consuming-id` file a dead reader left beside a role's inbox was restored to the inbox's head, newer arrivals after it, by the idle rescue's queued check (`bus.TaskRequestQueued`): `<role>: restored <file> a reader left mid-read`. A file that cannot be restored writes no row — the check returns an error and the retry stays unspent (MUX-255) |
+| bus | receipt-write-failed | warn | A consume could not write a message's receipt (MUX-256). An `acked` read (`muxcode inbox`, a `--wait` drain): `<role>: <id> left queued: <error>` — the message stays in the inbox and is not shown to the reader. A pane-injected batch is not kept; the row appears only when its session-log row could not be ensured either: `<role>: <id> injected with no receipt and no log row: <error>` |
+| daemon | graph-child-handoff | info | Audit row, kept through rotation: a graph node started a child run — `Graph run <parent> node "<node>" started child run <child>`. Written and read back before the child exists (MUX-256) |
+| (approver) | graph-tracker-grant | info | Audit row: a `tracker_consent` gate's approval recorded the run's tracker grant — run, gate, approver, scope, story and items. The source is the approver, `auto-approve` on an auto-approved run |
+| daemon | graph-tracker-grant-inherited | info | Audit row: a child run was given a grant referencing its parent's, for the same story |
+| daemon | graph-tracker-grant-failed | warn | A grant, an inherited grant or an untracked decision could not be recorded, or the prompt the approver saw could not be read back; the gate stays shut or waits for a person |
+| daemon | graph-tracker-notice | info | Audit row: one tracker-notice occurrence — `Graph run <run> <event> at node "<node>" visit <n>: notice <msg-id>, payload sha256 <hex>`. Written before the occurrence record |
+| daemon | graph-tracker-notice-failed | warn | A tracker notice could not be recorded, or was dropped: suppressed for 3600 s, the grant no longer holds, or the run cannot be read |
 | daemon | plan-verify-graph-owned | info | A review reply answered a request a graph run dispatched, so the daemon sent plan no `verify-spec` — the run verifies its own review, through `update-spec` or `fix`: `review <id> answers graph run <run> node <node> — the run verifies it; no daemon verify-spec`. The movement marker is left unwritten (MUX-219). Distinct from `plan-verify-suppressed` ("nothing moved since last verify-spec") and `plan-verify-withheld` (the verdict gate) |
 | (sender) | reply-to-repaired | warn | A response's `--reply-to` named no message and was attached to the sender's one open request from the role replied to: `<from> replied to <to> with --reply-to <given>, which names no message; repaired to <id>, its one open request from <to>; its open requests: …`. Edit gets one `reply-to-repaired` event per sender and id (MUX-225) |
 | (sender) | reply-to-unknown | warn | The same, refused: the sender held no open request from that role, or more than one, so nothing was guessed — `…; refused, <n> open request(s) from <to>; its open requests: …`. Open requests are the sender's in-flight unanswered tracked tasks, plus requests it received by receipt, has not answered and that have no task record — a timed-out task keeps its receipt and is not open. The printed reply commands address each request's reply target. Edit gets one `reply-to-unknown` event per sender and id; a retry with the same id logs again and does not notify again |
@@ -2201,7 +2208,31 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 | A commit-role or tracker-write node with no `wait_human` gate upstream | A mutation nobody approved — see [Architecture](architecture.md#graph-orchestration-control-plane), "Authority gates" |
 | A builtin-named or `requires_spec` template that reaches implementation work without the freshness check | The work would be built on a stale base (MUX-166) |
 | `never_auto_approve` on a node that is not a `wait_human` gate | The field only says which gates the daemon may not release on an auto-approved run; anywhere else it means nothing — see [Gate auto-approval](#gate-auto-approval---auto-approve) |
+| `tracker_consent` on a node that is not a `wait_human` gate; `tracker_scope` without `tracker_consent`, or with a value other than `defect-issues` | Only a gate gives the run's tracker consent, and the scope says what that consent covers — see [Tracker consent](#tracker-consent-and-the-run-level-grant) |
+| A commit node that only a `tracker_consent` gate stands before | "a tracker consent never releases a commit" — a git mutation needs an ordinary gate on every path to it |
+| A `tracker_notice` on a graph with no `tracker_consent` gate | The notice is sent under the run's tracker grant, and no gate would give one |
+| A `graph` node with no `graph` template name, or `graph`/`subgraph` set on a node of another type | Only a graph node starts another graph, and it must say which |
 | **A review node with no failure route** ([MUX-239](requirements/completed/MUX-239-validate-accepts-a-review-node-with-no-failure-route.md)) — a `send` node whose role is `review`, with no outgoing edge whose outcome is `failure` | A review that returns findings is a failed node, and a failed node that fires no edge fails its run with `failed with no live edge`. On 2026-08-31 a run died that way holding two must-fix findings |
+
+**The `graph` node type — one run starting another.** `{"id": "start-pr", "type": "graph", "graph": "50-spec-to-pr"}`
+starts the named template as a linked child run and finishes at once: the node does not wait for
+the child, which gates, fails and is cancelled as a run of its own. Detail in
+[Architecture](architecture.md#graph-orchestration-control-plane), "Graph nodes".
+
+| Field | Meaning |
+|-------|---------|
+| `type` | `graph` |
+| `graph` | The template to start. Resolved, validated and frozen into the parent (`subgraph`) when the **parent** is launched, so a missing or invalid child template fails `graph run` of the parent, and a later template edit does not reach the child |
+| `message` | Optional. Interpolated, it becomes the child's intent. Without one the child takes the active spec's intent when it is a `requires_spec` template, else the parent's intent |
+
+| Behaviour | Detail |
+|-----------|--------|
+| Node output | `Started graph run <id> (<template>) — follow it with: muxcode graph status <id>`; a child that could not start fails the node with the reason |
+| Link | The child's `run.json` holds `parent_run` and `parent_node`; `graph status <child>` shows `Started by: graph run <id>, node <id>` |
+| Hand-off record | Before the child exists the parent writes `runs/<parent>/children/<child>.json` and a `graph-child-handoff` audit row, read back. One per child, never changed. A record or row that cannot be written fails the hand-off. It is what a child's tracker-grant inheritance is proven by |
+| Authority | The child inherits the parent's `created_by`. It never inherits `auto_approve` — a child of an auto-approved run waits at its gates |
+| Cycles | A graph that would start itself, directly or through its children, is refused at launch |
+| Daemon restart | The child's run id is chosen at dispatch and kept as the node's task id. A resumed dispatch adopts the run already at that id when its `run.json` loads, or creates it there if none exists; a `run.json` that exists but cannot be loaded fails the node naming the child, and no second child starts; if the existence check itself fails the node stays running and retries next tick (`graph-child-lookup-failed`). A loop re-entering the node gets a new id and a new child |
 
 The review rule asks for a route, not a repair: a `failure` edge to a fix node, to a `wait_human` gate or to a terminal node all pass. An edge with a custom outcome string is not a failure route. A graph with no review node is unaffected.
 
@@ -2291,6 +2322,7 @@ edge cap 2, `${failure_report}`); past a cap the run fails.
 | `${failure_report}` | The latest failure edge's reply, verbatim (`expandFailureReport`) |
 | `${output:<node>}` | A named upstream node's reply (`expandNodeOutputRefs`) |
 | `${item}` | The current element of a `map` fan-out |
+| `${tracking_issue}` | The active defect spec's tracking issue as `#<n>`, read from its `**Tracking:**` line at dispatch (`activeDefectIssue`), or `none` when the spec names none. The `55-defect-backlog-loop` issue stages and its tracker notice name their one target with it: `issue=${tracking_issue}` (MUX-256) |
 
 **Phase-naming messages** ([MUX-130](requirements/completed/MUX-130-spec-phase-parsing-semantics.md)). Three things apply to any message that names a phase — one holding `${current_phase}`, `${completed_phase}` or `${phase_hold}`:
 
@@ -2520,7 +2552,7 @@ PR, address the PR's review comments or failing CI, merge, deploy — with a def
 loop that works the backlog's defects one after another, a rebase-onto-main step, the integration suite and `30-build-test-review`, the build/test/review
 subgraph the others compose. Every builtin is pinned by `TestBuiltinGraphTemplatesValidate`, so one
 violating the gate rule fails the suite rather than shipping. Since 2026-09-24 every builtin carries
-a workflow-stage prefix in tens — `10-story-to-spec`, `20-defect-to-spec`, `30-build-test-review`,
+a workflow-stage prefix in tens — `10-story-to-spec`, `15-story-to-pr`, `20-defect-to-spec`, `30-build-test-review`,
 `40-sync-main`, `50-spec-to-pr`, `55-defect-backlog-loop`, `60-integration-suite`, `70-pr-local-review`, `80-pr-review-fix`,
 `90-ci-fix`, `100-docs-sync`, `110-pr-merge`, `120-deploy-verify` — and listings sort by stage
 number, then name, unnumbered names last (`graphTemplateLess`, `bus/graph.go`), so they read
@@ -2542,6 +2574,22 @@ the `55-defect-backlog-loop`'s `ci-green` passed on the substring and `merge` wa
 commit agent declining was the only stop. The shared `ci-watch` request (`ciWatchNodeJSON`) now also
 tells watch to reply `CI-RED` on anything but a full pass and never to write the green token at all,
 not even negated. A project or user template that names a sentinel should use `output_token` too.
+
+**`15-story-to-pr <branch>` shape** (2026-12-10). The intent is the story's branch name, e.g.
+`muxcode graph run 15-story-to-pr PROJ-123-some-slug`. `prepare-gate` (`wait_human`) → `prepare`
+(commit, `checkout`: `git switch main`, `git pull --rebase origin main`, then switch to the branch,
+created from `main` when it exists neither locally nor on origin; uncommitted changes or a rebase
+conflict abort the rebase, change nothing else and fail the node; no commit, no push) → `read-story`
+(plan, `story-read`, the action `10-story-to-spec`'s `derive` uses: the story whose key starts the branch name, reported in full) → `draft` (plan,
+`update-docs`: the requirements doc at `docs/requirements/drafts/<branch>.md`, named exactly after
+the branch so `50-spec-to-pr`'s branch check matches it, updated rather than overwritten if it
+exists, then `muxcode spec set`; commits nothing) → `tracker-resolve` (plan, `story-read`) →
+`tracker-consent` (the run's [tracker consent](#tracker-consent-and-the-run-level-grant), in place
+of the earlier `sync-gate` since MUX-256) → `sync-story` (plan, `jira-write`: the story's
+description brought in line with the doc; it reaches `start-pr` on success, failure and unknown) →
+`start-pr` (a `graph` node starting `50-spec-to-pr`). The run completes on that hand-off; the child
+run carries the implementation, its own gates and the PR, and passes its own `tracker-consent` on
+the parent's grant because it works the same story.
 
 **`80-pr-review-fix` shape** (2026-09-24). `find-pr` (commit, `pr-read`: `PR-CONFIRMED` or
 `NO-PR-FOUND`, a completed lookup is `EXIT=0` either way) → `pr-exists` → `read-comments` (every
@@ -2580,9 +2628,12 @@ check (`refresh`, since 2026-11-25), a fix spawn fed
 review read shared with `80-pr-review-fix`, below) **before** `ci-watch` (the watch role on
 `gh pr checks --watch`, `CI-GREEN`), `spec-closed` (`spec_closed_out`; a spec still in `drafts/`
 parks at the `wait_human` gate `spec-gate`, MUX-252), `merge-gate` → `recheck-comments` → `still-clear` → `merge`
-(`gh pr merge`, branch deleted, `main` pulled), then `tracker` (plan `jira-write`: the story to Done
-when the branch tracks one — a gated Atlassian node, so it sits downstream of `merge-gate` as
-validation demands). The read runs first because it takes seconds and a CI watch takes minutes. Any
+(`gh pr merge`, branch deleted, `main` pulled), then `tracker-merged` (plan `jira-write`: the story
+to Done with a comment naming the merged PR, a comment on the epic, and the GitHub issue closed
+unless the merge closed it). Until MUX-256 that node was `tracker`, released by `merge-gate`; it now
+rides on the run's [tracker consent](#tracker-consent-and-the-run-level-grant), taken at the head of
+the run (`tracker-resolve` → `tracker-consent` → `find-pr`), and `merge-gate` and `spec-gate`
+release the merge alone. The read runs first because it takes seconds and a CI watch takes minutes. Any
 unresolved actionable comment routes `no-comments`' failure edge to `open-comments`, a terminal
 `wait_human` hold with no outgoing edge: its text says **NOT MERGING**, lists
 `${output:read-comments}` and points to `80-pr-review-fix`; approving it only acknowledges and ends
@@ -2622,6 +2673,8 @@ loop works through existing defects and must not grow the backlog.
 
 | Stage | Nodes | Notes |
 |-------|-------|-------|
+| Consent | `tracker-consent` (`wait_human`, `tracker_consent`, `tracker_scope: defect-issues`) | The run's start node since MUX-256. One approval covers every issue comment the loop makes; each write goes only to the active defect spec's tracking issue. Touches no Jira and releases no commit. On an `--auto-approve` run the daemon releases it and that launch is the consent — see [Tracker consent](#tracker-consent-and-the-run-level-grant) |
+| Issue stages | `issue-started` (after `activated`, before `refresh`), `issue-pr-opened` (after `ship`, before `ci-watch`) | Plan `issue-write`: a comment on the active defect's tracking issue that work started, and one with the PR link. Each names its target as `issue=${tracking_issue}`. A spec with no `**Tracking:**` line has no issue to write to, so the stage is skipped as untracked and plan is not asked. Both route onward on success, failure and unknown. There is no merged stage: the PR's `Closes #<issue>` line closes the issue on merge |
 | Preflight | `preflight` (commit, `pr-read`) → `on-main` | `ON-MAIN` goes to `select`; otherwise `main-gate` → `to-main` (switch to `main`, pull) → `select` |
 | Select | `select` (plan, `defect-select`) → `activated` | Resumes an `In Progress` defect spec already in `drafts/`; else takes the best-ranked row whose spec is in `backlog/`, not Parked, dependencies done — moves it to `drafts/`, sets `In Progress`, `muxcode spec set`. Replies `DEFECT-ACTIVATED` or `NO-DEFECTS-REMAINING` |
 | Finish | `finish` (plan, `defect-loop-done`) | Reached when nothing was activated: `NO-DEFECTS-REMAINING` confirmed exits zero and the run completes; any other report exits non-zero and the run fails |
@@ -2687,10 +2740,88 @@ consent with it — the next gate parks and asks. Nothing can approve **as** `au
 `muxcode graph approve` from a process naming itself that is refused.
 
 What it does not carve out: every gate without `never_auto_approve` is released, including the
-freshness `sync-gate` and any gate above a tracker-write node. `55-defect-backlog-loop` holds no
-tracker-write node; a template of your own that sets `auto_approvable` should mark each gate a
-person must read. The consent model is in
+freshness `sync-gate` and any gate above a tracker-write node — a `tracker_consent` gate included.
+`55-defect-backlog-loop`'s tracker writes are issue comments under its launch consent, scoped to the
+active defect's tracking issue, so an `--auto-approve` launch is that consent
+([Tracker consent](#tracker-consent-and-the-run-level-grant)); a template of your own that sets
+`auto_approvable` should mark each gate a person must read. The consent model is in
 [Architecture](architecture.md#graph-orchestration-control-plane), "Gate auto-approval".
+
+#### Tracker consent and the run-level grant
+
+A graph that keeps a story's Jira items and GitHub issue in step takes **one consent per run** for
+all of its tracker writes, instead of a gate before each
+([MUX-256](requirements/drafts/MUX-256-graphs-keep-the-tracker-in-step.md)). The consent is a
+`wait_human` gate; approving it records a grant that every later tracker write of the run is checked
+against at the send. The design and its limits are in
+[Architecture](architecture.md#graph-orchestration-control-plane), "The run-level tracker grant".
+
+Three definition fields carry it:
+
+| Field | On | Meaning |
+|-------|----|---------|
+| `tracker_consent` | A `wait_human` node | Its approval is the run's tracker grant. It releases tracker writes only, never a commit. A validation error on any other node type |
+| `tracker_scope` | A `tracker_consent` node | Omitted: the grant covers the items the gate's text names. `"defect-issues"`: it covers `issue-write` only, naming exactly one target — the tracking issue of whichever defect spec is active. No other value validates |
+| `tracker_notice` | The graph | A tracker message sent to plan under the grant when the run fails, and each time one of its gates parks for a person. Needs a consent gate |
+
+```json
+{"name": "my-story-graph", "start": "resolve",
+ "tracker_notice": "Comment on the story that this run stopped and needs a person. Items: ${output:resolve}",
+ "nodes": [
+   {"id": "resolve", "type": "send", "role": "plan", "action": "story-read",
+    "message": "Reply TRACKED story=<key> issue=#<n>, or UNTRACKED"},
+   {"id": "consent", "type": "wait_human", "tracker_consent": true,
+    "message": "Approve keeping the tracker in step — story status and comments. Items: ${output:resolve}"},
+   {"id": "started", "type": "send", "role": "plan", "action": "jira-write",
+    "message": "Comment that work started. Items: ${output:resolve}"}],
+ "edges": [{"from": "resolve", "to": "consent"}, {"from": "consent", "to": "started"}]}
+```
+
+What happens at run time:
+
+| Event | Behaviour |
+|-------|-----------|
+| The consent gate is reached and its interpolated text names a `story=<KEY>` or an `issue=#<n>` | It parks for a person like any gate. On an auto-approved run the daemon releases it unless it is marked `never_auto_approve` |
+| The gate is approved | `tracker-grant.json` is written in the run's directory and a `graph-tracker-grant` row logged, naming the approver, scope, story and items. The items are the target fields of the prompt the person **saw** — the gate's pending marker; if that cannot be read back the approval is discarded and the gate shown again. If the audit row cannot be recorded the gate stays shut. Both write `graph-tracker-grant-failed` |
+| The gate's text names neither — the resolve step replied `UNTRACKED`, or failed | The gate is passed without a person, no grant is written, and the decision is recorded as `tracker-untracked.json` in the run's directory. It applies to a gate with no `tracker_scope`; a `defect-issues` gate always asks. If the record cannot be written the gate waits for a person |
+| A child run reaches its consent gate working its parent's story, with the same scope | Passed on the parent's grant (`graph-tracker-grant-inherited`, a checked write) when the parent's own hand-off record and `graph-child-handoff` row show it started this child; a child for another story parks at its own |
+| A tracker-write node dispatches and the run holds a grant | Judged at the send: delivered when it names at least one target field and every target is in the grant, else `tracker-write-refused` and the node fails. A bare Jira key in prose is refused too when it belongs to a project the grant holds an item of and is not granted; a key of any other project is not counted |
+| A tracker-write node is reached and the run holds `tracker-untracked.json` and no grant | The node finishes as a success, "untracked — the run holds no tracker grant, so no tracker update is made", and nothing is sent |
+| A tracker-write node is reached and the run holds neither record — a tracked run whose grant went missing | Dispatched and refused at the send (`tracker-write-refused`), never skipped |
+| A `defect-issues` stage is reached and the active defect names no tracking issue | Skipped as untracked, like the row above it |
+| The run fails, or a gate parks for a person | With a `tracker_notice` and a holding grant, plan gets the notice once per occurrence — event, node and the node's visit — from node `~tracker-notice`. The occurrence is recorded as `tracker-notice-<event>-<node>-<visit>.pending` in the run's directory with a `graph-tracker-notice` audit row, and settles as `.sent` or `.dropped`. Held back behind another tracker request, it is retried each tick for up to an hour, then dropped (`graph-tracker-notice-failed`); before any resend the daemon checks whether its message id already reached plan |
+
+Name targets in tracker messages as `story=<KEY>`, `epic=<KEY>`, `subtasks=<KEY>,<KEY>` and
+`issue=#<n>`. The grant and the send-time check read exactly those fields: a tracker write that
+names none is refused, and one naming a target the grant lacks is refused. Take them from the
+resolve step's output, not `${intent}`: a spec id there reads as an item.
+
+A node's **visit** is its re-arm count — every transition to ready, by loop re-entry or by retry.
+`muxcode graph retry` keeps the visit of a node it leaves pending and increments one it re-arms
+straight to ready, so a retried gate that parks again sends a new notice and a second look at the
+same park does not. In one case a notice can arrive twice — a limit the user accepted on
+2026-12-10, described in [Architecture](architecture.md#graph-orchestration-control-plane), "The
+tracker notice".
+
+What the builtins do with it. `tracker-resolve` is plan `story-read` (the story from the branch name
+or the active spec, its epic and subtasks, and the issue from the spec's `**Tracking:**` line or the
+story's links); every stage is plan `jira-write` unless noted, and routes onward on success, failure
+and unknown, so a tracker update never stops a run.
+
+| Template | Consent | Tracker stages |
+|----------|---------|----------------|
+| `10-story-to-spec` | `draft` → `tracker-resolve` → `tracker-consent`; `update-gate` is gone | `jira-update` (the story's description brought in line with the doc, the doc's path commented) and `issue-update` (plan `issue-write`: a comment naming the doc), both below the consent |
+| `15-story-to-pr` | `draft` → `tracker-resolve` → `tracker-consent`; `sync-gate` is gone | `sync-story` (description sync), then `start-pr`; the `50-spec-to-pr` child inherits the grant |
+| `50-spec-to-pr` | The run's first two nodes | `tracker-started` (story to In Progress and a comment; epic commented, moved to In Progress only from a not-started status; issue commented) → `tracker-subtasks` (one subtask per phase, linked by title else created with `create-subtask`, the mapping written under a `## Tracker` heading in the doc; the current phase's subtask to In Progress) → `branch-check`. After each phase's `commit`: `tracker-phase-done` (that phase's subtask to Done, the description synced if the phase changed the doc materially, the next open phase's subtask to In Progress) → `loop-check`. After `push-pr`: `tracker-pr-opened` (story to In Review; the PR link on story, epic and issue) |
+| `55-defect-backlog-loop` | `tracker-consent` is the start node, scoped `defect-issues` | `issue-started` and `issue-pr-opened` (plan `issue-write`); see the shape table above |
+| `80-pr-review-fix` | The run's first two nodes, before `find-pr` | `tracker-review-fixed` after `reply`: a comment on the story and the issue citing the pushed commit |
+| `90-ci-fix` | The run's first two nodes, before `find-pr` | `tracker-ci-fixed` after `push-fixes`: the same comment for CI fixes |
+| `110-pr-merge` | The run's first two nodes, before `find-pr` | `tracker-merged` after `merge`: story to Done, epic commented, issue closed unless the merge closed it |
+
+The six story-working templates share one `tracker_notice`: a comment on the story and its issue
+that the run stopped and needs a person, with no status change. The defect loop's notice comments on
+the active defect's issue. No stage moves an epic to a done or closed status.
+`20-defect-to-spec` is unchanged and keeps its gated `issue` node.
 
 **Validation is strict by design.** Undefined node refs, unreachable nodes, and uncapped
 cycles are errors, not warnings — a loop is only legal via a cap on a loop edge: an explicit
@@ -2719,7 +2850,9 @@ gate's approval holds** — attributable, authorized and matched by its `graph-g
 and the message is exactly that node's work. An approved gate is sufficient consent for the tracker
 write behind it; nothing else is. On a run the user launched with `--auto-approve`, the daemon's own
 approval (`auto-approve`) holds here too, for as long as the launch grant does
-([Gate auto-approval](#gate-auto-approval---auto-approve)).
+([Gate auto-approval](#gate-auto-approval---auto-approve)). In a graph that has a `tracker_consent`
+gate the tracker half of this rule changes: a tracker write is released by the run's tracker grant
+alone, and must name only items the grant covers — next section.
 
 | Refused dispatch | Lifecycle row | Detail |
 |------------------|---------------|--------|
@@ -2729,7 +2862,13 @@ approval (`auto-approve`) holds here too, for as long as the launch grant does
 Reasons, the same on both roads: no graph provenance; the run or its frozen graph cannot be read; the node is not
 in the frozen graph; the node is not a send, or dispatches to another role or action, or its payload
 is not what the node defines; no `wait_human` gate released the node on an audited, authorized
-approval. Find them with `muxcode lifecycle show --event tracker-write-refused`. A request from
+approval. A tracker write in a graph with a consent gate adds: the run holds no readable tracker
+grant, the grant names another run or has no matching `graph-tracker-grant` audit row, its approver
+no longer holds the gate authority, the payload names no target field (`story=`, `epic=`,
+`subtasks=`, `issue=`), or it names a target or a granted project's Jira key the grant does not
+cover; for an inherited grant, the parent holds no audited hand-off record of starting the child;
+for a `~tracker-notice`, the message is not one of the run's recorded notices or no
+`graph-tracker-notice` row corroborates its record. Find them with `muxcode lifecycle show --event tracker-write-refused`. A request from
 `edit`, and a graph read (`jira-read`, `confluence-read`, `issue-read`), are never judged by this
 check. That one read-shaped action is what lets
 `80-pr-review-fix` open with two read-only nodes, `find-pr` and `read-comments`, and end without ever

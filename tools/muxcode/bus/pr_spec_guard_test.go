@@ -598,7 +598,7 @@ func TestPRMergeRun_DraftSpecParksAtSpecGate(t *testing.T) {
 			step(t, runTestSession, run.ID)
 		}
 	}
-	step(t, runTestSession, run.ID)
+	stepPastTrackerResolve(t, run.ID, "find-pr")
 	completeSendNodeWithReply(t, runTestSession, run.ID, "find-pr", "commit", "PR-CONFIRMED #99 https://example.test/pull/99 EXIT=0")
 	settle()
 	completeSendNodeWithReply(t, runTestSession, run.ID, "read-comments", "commit", NoActionableCommentsToken+" EXIT=0")

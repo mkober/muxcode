@@ -23,9 +23,10 @@
 #      reaches plan, tracker-write-refused names run and node, no write
 #   3  a jira-write sent by build is delivered, declined by the rule naming
 #      build, and records no write
-#   4  the builtin 10-story-to-spec validates and, with both gates approved,
-#      its jira-update and issue-update nodes reach plan, are executed and the
-#      run completes — the 2026-09-09 run's shape
+#   4  the builtin 10-story-to-spec validates and, with its fetch gate and its
+#      tracker consent (MUX-256) approved, its jira-update and issue-update
+#      nodes reach plan, are executed and the run completes — the 2026-09-09
+#      run's shape
 #   5  control: the same flow as 1 against a copy of the definition with path
 #      3 removed — plan declines, the node fails, the run fails, no write: the
 #      2026-09-09 outcome
@@ -189,6 +190,7 @@ plan_act() {
       else
         reply="DECLINED - not executed. Requester was $from, which no consent path covers ($id). EXIT=1"
       fi ;;
+    story-read) reply="TRACKED story=PROMGT-118 issue=#126 EXIT=0" ;;
     *) reply="plan: $action done for $id. EXIT=0" ;;
   esac
   AGENT_ROLE=plan "$BIN" send "$target" "$action" "$reply" --type response --reply-to "$id" >>"$WORK/plan-replies.log" 2>&1
@@ -267,7 +269,7 @@ AGENT_ROLE=build "$BIN" inbox --peek 2>/dev/null | grep -q "DECLINED.*Requester 
   && ok "3: build is told the write was declined, naming it" || fail "3: no decline naming build in build's inbox"
 
 # --- 4. The builtin 10-story-to-spec ----------------------------------------
-echo "-- 4: 10-story-to-spec, both gates approved"
+echo "-- 4: 10-story-to-spec, fetch gate and tracker consent approved"
 "$BIN" graph validate 10-story-to-spec >/dev/null 2>&1 && ok "4: 10-story-to-spec validates" \
   || fail "4: 10-story-to-spec failed validation"
 before=$(writes)
@@ -278,8 +280,9 @@ if [ -n "$RID4" ]; then
     && ok "4: fetch-gate approved as the user" || fail "4: fetch-gate: $(node_field "$RID4" fetch-gate state)"
   wait_until 20 plan_has 1 && play_plan "$DEF"                              # fetch
   wait_until 20 plan_has 1 && play_plan "$DEF"                              # draft
-  wait_until 20 node_is "$RID4" update-gate waiting && as_user graph approve "$RID4" update-gate \
-    && ok "4: update-gate approved as the user" || fail "4: update-gate: $(node_field "$RID4" update-gate state)"
+  wait_until 20 plan_has 1 && play_plan "$DEF"                              # tracker-resolve
+  wait_until 20 node_is "$RID4" tracker-consent waiting && as_user graph approve "$RID4" tracker-consent \
+    && ok "4: the tracker consent approved as the user" || fail "4: tracker-consent: $(node_field "$RID4" tracker-consent state)"
   wait_until 20 plan_has 2
   inbox=$(AGENT_ROLE=plan "$BIN" inbox --peek 2>/dev/null)
   grep -q "^Origin: graph run $RID4 · node jira-update" <<<"$inbox" && grep -q "Action: jira-write" <<<"$inbox" \

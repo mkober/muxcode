@@ -28,7 +28,7 @@ func TestBuiltinTemplatesListInWorkflowOrder(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool { return graphTemplateLess(names[i], names[j]) })
-	want := []string{"10-story-to-spec", "20-defect-to-spec", "30-build-test-review", "40-sync-main", "50-spec-to-pr", "55-defect-backlog-loop",
+	want := []string{"10-story-to-spec", "15-story-to-pr", "20-defect-to-spec", "30-build-test-review", "40-sync-main", "50-spec-to-pr", "55-defect-backlog-loop",
 		"60-integration-suite", "70-pr-local-review", "80-pr-review-fix", "90-ci-fix", "100-docs-sync", "110-pr-merge", "120-deploy-verify"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("builtins = %v, want %v", names, want)
@@ -88,13 +88,19 @@ func TestDefectToSpecTemplate(t *testing.T) {
 	onlyReachedFrom(t, g, "commit-spec", "issue", OutcomeSuccess)
 }
 
-// 50-spec-to-pr starts by checking the branch: on the spec's branch it goes
-// to the freshness check; off it, a human approves creating the branch before
-// anything is implemented or committed, so phase commits never land on main.
+// 50-spec-to-pr checks the branch before any work: on the spec's branch it
+// goes to the freshness check; off it, a human approves creating the branch
+// before anything is implemented or committed, so phase commits never land on
+// main. Only the tracker steps (MUX-256) run ahead of the check.
 func TestSpecToPRStartsOnSpecBranch(t *testing.T) {
 	g := mustTemplate(t, "50-spec-to-pr")
-	if g.Start != "branch-check" || g.node("branch-check").Conditions["spec_branch"] != true {
-		t.Fatalf("start = %q, want the spec_branch check", g.Start)
+	if g.Start != "tracker-resolve" || g.node("branch-check").Conditions["spec_branch"] != true {
+		t.Fatalf("start = %q, want the tracker resolve ahead of the spec_branch check", g.Start)
+	}
+	for _, e := range g.Edges {
+		if e.To == "branch-check" && e.From != "tracker-subtasks" {
+			t.Errorf("branch-check reached from %s — only the last tracker step may precede it", e.From)
+		}
 	}
 	onlyReachedFrom(t, g, "branch-gate", "branch-check", OutcomeFailure)
 	onlyReachedFrom(t, g, "create-branch", "branch-gate", OutcomeSuccess)
@@ -421,7 +427,7 @@ func TestPRMergeTemplate(t *testing.T) {
 	if r := g.node("recheck-comments"); r == nil || r.Message != g.node("read-comments").Message {
 		t.Error("the pre-merge recheck must be the same review read as read-comments")
 	}
-	onlyReachedFrom(t, g, "tracker", "merge", OutcomeSuccess)
+	onlyReachedFrom(t, g, "tracker-merged", "merge", OutcomeSuccess)
 	if w := g.node("ci-watch"); w == nil || NormalizeBusRole(w.Role) != "watch" {
 		t.Error("waiting on CI is a blocking watch — it belongs to the watch role, never an agent's own pane")
 	}
@@ -539,11 +545,16 @@ func TestDefectBacklogLoopEndsOnlyWhenTheBacklogRunsDry(t *testing.T) {
 				}
 			}
 
+			approveDefectLoopConsent(t, run)
 			settle()
 			completeSendNodeSentinel(t, runTestSession, run.ID, "preflight", "Branch main, tree clean. ON-MAIN\nEXIT=0")
 			settle()
 			completeSendNodeSentinel(t, runTestSession, run.ID, "select", c.selectReply)
 			settle()
+			if c.wantImplement {
+				answerTrackerStage(t, run, "issue-started")
+				settle()
+			}
 			if c.finishReply != "" {
 				completeSendNodeSentinel(t, runTestSession, run.ID, "finish", c.finishReply)
 				settle()
@@ -683,6 +694,30 @@ func TestSpecToPRCloseOutWorkerIsCapped(t *testing.T) {
 	}
 }
 
+// approveDefectLoopConsent parks a fresh defect-loop run at its launch
+// tracker consent and approves it as a person would (MUX-256).
+func approveDefectLoopConsent(t *testing.T, run *GraphRun) {
+	t.Helper()
+	step(t, runTestSession, run.ID)
+	pinActor(t, "")
+	if err := ApproveGraphGate(runTestSession, run.ID, "tracker-consent"); err != nil {
+		t.Fatalf("approving the tracker consent: %v", err)
+	}
+}
+
+// answerTrackerStage completes a running tracker stage node as plan would; a
+// stage already done was skipped — the fixture's defect has no tracking issue.
+func answerTrackerStage(t *testing.T, run *GraphRun, id string) {
+	t.Helper()
+	if nodeState(t, runTestSession, run.ID, id) == GraphNodeDone {
+		return
+	}
+	if nodeState(t, runTestSession, run.ID, id) != GraphNodeRunning {
+		t.Fatalf("tracker stage %s is %q, want running", id, nodeState(t, runTestSession, run.ID, id))
+	}
+	completeSendNodeWithReply(t, runTestSession, run.ID, id, "plan", "Commented on the issue. EXIT=0")
+}
+
 // driveDefectLoopToSpecCheck runs the real 55-defect-backlog-loop through one
 // pass of a defect whose active spec is specBody — preflight, select, a fake
 // implement worker, build, test, review — and answers the spec check with
@@ -718,10 +753,13 @@ func driveDefectLoopToSpecCheck(t *testing.T, specBody, reply string) (*Graph, *
 		}
 	}
 
+	approveDefectLoopConsent(t, run)
 	settle()
 	completeSendNodeSentinel(t, runTestSession, run.ID, "preflight", "Branch main. ON-MAIN\nEXIT=0")
 	settle()
 	completeSendNodeSentinel(t, runTestSession, run.ID, "select", "DEFECT-ACTIVATED MUX-001 x "+spec+"\nEXIT=0")
+	settle()
+	answerTrackerStage(t, run, "issue-started")
 	settle()
 	completeSendNode(t, runTestSession, run.ID, "build", OutcomeSuccess)
 	settle()
@@ -1009,7 +1047,7 @@ func TestReviewFixOutlivesTheSendCap(t *testing.T) {
 				step(t, runTestSession, run.ID)
 			}
 		}
-		step(t, runTestSession, run.ID)
+		stepPastTrackerResolve(t, run.ID, "find-pr")
 		completeSendNodeWithReply(t, runTestSession, run.ID, "find-pr", "commit", "PR-CONFIRMED #78 https://example.test/pull/78 EXIT=0")
 		settle()
 		completeSendNodeWithReply(t, runTestSession, run.ID, "read-comments", "commit",

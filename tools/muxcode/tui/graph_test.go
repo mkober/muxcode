@@ -154,6 +154,28 @@ func assertLayers(t *testing.T, grid *GraphGrid, want [][]string) {
 
 // ── DAG frame ──────────────────────────────────────────────
 
+// A graph node's grid label names the graph it starts — otherwise the
+// hand-off to another run is invisible in the DAG. Negative control: a gate,
+// which keeps its bare glyph and id.
+func TestRenderGraphFrame_GraphNodeNamesItsChild(t *testing.T) {
+	g := &bus.Graph{
+		Name:  "story",
+		Start: "gate",
+		Nodes: []bus.Node{
+			{ID: "gate", Type: bus.NodeWaitHuman},
+			{ID: "start-pr", Type: bus.NodeGraph, Graph: "50-spec-to-pr"},
+		},
+		Edges: []bus.Edge{{From: "gate", To: "start-pr"}},
+	}
+	frame := StripAnsi(RenderGraphFrame(snapshot(g, nil), 120, 40, "", frameClock))
+	if !strings.Contains(frame, "start-pr starts 50-spec-to-pr") {
+		t.Errorf("graph node label does not name its child graph:\n%s", frame)
+	}
+	if strings.Contains(frame, "gate human gate") {
+		t.Errorf("a gate's grid label grew a suffix:\n%s", frame)
+	}
+}
+
 func TestRenderGraphFrame_ContainsEveryNode(t *testing.T) {
 	snap := snapshot(fanOutJoinGraph(), map[string]string{
 		"start": bus.GraphNodeDone, "worker-a": bus.GraphNodeRunning,
