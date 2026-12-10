@@ -164,13 +164,47 @@ func CheckCommitAuthorityForMessage(session string, m Message) string {
 // Anything else is refused, including a dispatch with no provenance and a run
 // that cannot be read. This is the backstop, so it fails closed: absence of
 // evidence that a human approved is not evidence of approval.
+//
+// A tracker_consent gate is passed over: its approval is the run's tracker
+// grant, judged with its item binding by the tracker road
+// (trackerGrantAuthorizes), and it never releases a commit.
 func checkGraphGatedDispatch(session string, m Message, deny func(string) string) string {
+	d, why := loadGraphDispatch(session, m)
+	if why != "" {
+		return deny(why)
+	}
+	if d.node == nil {
+		return deny("it names the tracker notice, which no gate releases")
+	}
+	if why := dispatchMatchesNode(session, d.run, d.node, m); why != "" {
+		return deny(why)
+	}
+	if gatedByOrdinaryGate(session, d) {
+		return ""
+	}
+	return deny(fmt.Sprintf(
+		"no wait_human gate released node %q on an audited, authorized approval", d.node.ID))
+}
+
+// graphDispatch is a graph message resolved against its run and the frozen
+// graph it names — the snapshot every later check on the dispatch reads.
+type graphDispatch struct {
+	run       *GraphRun
+	graph     *Graph
+	graphJSON []byte
+	byID      map[string]*Node
+	node      *Node // nil for a dispatch naming no frozen node (a tracker notice)
+}
+
+// loadGraphDispatch reads the run and frozen graph m names, and the node unless
+// it is the tracker notice's, or says why it cannot.
+func loadGraphDispatch(session string, m Message) (*graphDispatch, string) {
 	if m.GraphRun == "" || m.GraphNode == "" {
-		return deny("it carries no graph provenance")
+		return nil, "it carries no graph provenance"
 	}
 	run, err := ReadGraphRun(session, m.GraphRun)
 	if err != nil {
-		return deny(fmt.Sprintf("its run %q cannot be read", m.GraphRun))
+		return nil, fmt.Sprintf("its run %q cannot be read", m.GraphRun)
 	}
 	graphJSON, err := os.ReadFile(graphDefPath(session, m.GraphRun))
 	var g *Graph
@@ -178,30 +212,34 @@ func checkGraphGatedDispatch(session string, m Message, deny func(string) string
 		g, err = ParseGraph(graphJSON)
 	}
 	if err != nil {
-		return deny(fmt.Sprintf("the frozen graph for run %q cannot be read", m.GraphRun))
+		return nil, fmt.Sprintf("the frozen graph for run %q cannot be read", m.GraphRun)
 	}
-	byID := make(map[string]*Node, len(g.Nodes))
+	d := &graphDispatch{run: run, graph: g, graphJSON: graphJSON, byID: make(map[string]*Node, len(g.Nodes))}
 	for i := range g.Nodes {
-		byID[g.Nodes[i].ID] = &g.Nodes[i]
+		d.byID[g.Nodes[i].ID] = &g.Nodes[i]
 	}
-	n, ok := byID[m.GraphNode]
-	if !ok {
-		return deny(fmt.Sprintf("node %q is not in the frozen graph for run %s", m.GraphNode, m.GraphRun))
+	if m.GraphNode == trackerNoticeNode {
+		return d, ""
 	}
-	if why := dispatchMatchesNode(session, run, n, m); why != "" {
-		return deny(why)
+	if d.node = d.byID[m.GraphNode]; d.node == nil {
+		return nil, fmt.Sprintf("node %q is not in the frozen graph for run %s", m.GraphNode, m.GraphRun)
 	}
-	for i := range g.Nodes {
-		gate := &g.Nodes[i]
-		if gate.Type != NodeWaitHuman || !g.gateTerritory(byID, gate.ID)[n.ID] {
+	return d, ""
+}
+
+// gatedByOrdinaryGate reports whether a wait_human gate other than a tracker
+// consent, whose territory holds the dispatch's node, carries a valid approval.
+func gatedByOrdinaryGate(session string, d *graphDispatch) bool {
+	for i := range d.graph.Nodes {
+		gate := &d.graph.Nodes[i]
+		if gate.Type != NodeWaitHuman || gate.TrackerConsent || !d.graph.gateTerritory(d.byID, gate.ID)[d.node.ID] {
 			continue
 		}
-		if graphGateApprovalAuthorizes(session, run, gate.ID, graphJSON) {
-			return ""
+		if graphGateApprovalAuthorizes(session, d.run, gate.ID, d.graphJSON) {
+			return true
 		}
 	}
-	return deny(fmt.Sprintf(
-		"no wait_human gate released node %q on an audited, authorized approval", n.ID))
+	return false
 }
 
 // dispatchMatchesNode reports why a message is not the work its named node

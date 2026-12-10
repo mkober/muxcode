@@ -65,6 +65,9 @@ type GraphRun struct {
 
 	TriggerInferred bool `json:"trigger_inferred,omitempty"`
 	AutoApprove     bool `json:"auto_approve,omitempty"` // the user launched it with gate auto-approval — see autoApproveDenial
+
+	ParentRun  string `json:"parent_run,omitempty"`  // the run whose graph node started this one — see startChildGraphRun
+	ParentNode string `json:"parent_node,omitempty"` // that graph node
 }
 
 // TriggeredBy renders the run's trigger in DescribeRunTrigger's words.
@@ -114,6 +117,9 @@ type GraphNodeStatus struct {
 	// dispatch began; the node's timeout bounds that wait from it.
 	DeferredSince int64    `json:"deferred_since,omitempty"`
 	ClearedTasks  []string `json:"cleared_tasks,omitempty"` // this pass's dispatches a relaunch cleared; a late answer to one still finishes the node (MUX-196)
+	// Visit counts the node's re-arms (loop re-entry or retry), so each pass
+	// through it has an identity a second-resolution timestamp cannot give.
+	Visit int `json:"visit,omitempty"`
 	// Branched marks a condition's false branch for JSON consumers —
 	// render-time only, never persisted; see ConditionTookBranch.
 	Branched bool `json:"branched,omitempty"`
@@ -235,21 +241,6 @@ func CreateGraphRun(session string, g *Graph, template, intent string) (*GraphRu
 }
 
 func createGraphRun(session string, g *Graph, template, intent string, autoApprove bool) (*GraphRun, error) {
-	if v := g.Validate(); !v.OK() {
-		return nil, fmt.Errorf("graph %q is invalid: %s", g.Name, strings.Join(v.Errors, "; "))
-	}
-	// The run-creation chokepoint covers every launch road (CLI, launcher
-	// surface, prompt-agent) — a spec-driven graph must not start against
-	// nothing (50-spec-to-pr implements per the active requirements spec;
-	// with none set its implement node would freewheel).
-	if g.RequiresSpec && strings.TrimSpace(ReadActiveSpec(session)) == "" {
-		return nil, fmt.Errorf("graph %q requires an active requirements spec — set one first: muxcode spec set <path>", g.Name)
-	}
-	g, err := resolveDerivedLoopCaps(session, g)
-	if err != nil {
-		return nil, err
-	}
-
 	actor := BusActorVerified()
 	if autoApprove {
 		if why := autoApproveLaunchDenial(g, actor); why != "" {
@@ -257,20 +248,52 @@ func createGraphRun(session string, g *Graph, template, intent string, autoAppro
 		}
 	}
 	trigger, triggerDetail, triggerInferred := deriveRunTrigger(session, actor)
-	run := &GraphRun{
-		ID:              NewGraphRunID(g.Name),
-		Template:        template,
-		Intent:          intent,
-		State:           GraphRunRunning,
+	return createGraphRunAs(session, g, template, intent, &GraphRun{
 		CreatedBy:       actor,
 		Trigger:         trigger,
 		TriggerDetail:   triggerDetail,
 		TriggerInferred: triggerInferred,
 		AutoApprove:     autoApprove,
-		CreatedAt:       time.Now().Unix(),
-		UpdatedAt:       time.Now().Unix(),
-		EdgeFires:       map[string]int{},
+	})
+}
+
+// createGraphRunAs creates a run whose provenance — creator, trigger,
+// auto-approval and parent link — the caller has already decided and set on
+// launch, under launch.ID when the caller chose one (a graph node's child, see
+// startChildGraphRun); every other field is filled here.
+//
+// It is the run-creation chokepoint for every launch road (CLI, launcher
+// surface, prompt-agent, a graph node's child run): a spec-driven graph must
+// not start against nothing (50-spec-to-pr implements per the active
+// requirements spec; with none set its implement node would freewheel), and a
+// graph node's template is frozen here, so a child starts from the definition
+// its parent launched with.
+func createGraphRunAs(session string, g *Graph, template, intent string, launch *GraphRun) (*GraphRun, error) {
+	if v := g.Validate(); !v.OK() {
+		return nil, fmt.Errorf("graph %q is invalid: %s", g.Name, strings.Join(v.Errors, "; "))
 	}
+	if g.RequiresSpec && strings.TrimSpace(ReadActiveSpec(session)) == "" {
+		return nil, fmt.Errorf("graph %q requires an active requirements spec — set one first: muxcode spec set <path>", g.Name)
+	}
+	g, err := freezeSubgraphs(g, []string{template})
+	if err != nil {
+		return nil, err
+	}
+	if g, err = resolveDerivedLoopCaps(session, g); err != nil {
+		return nil, err
+	}
+
+	run := launch
+	if run.ID == "" {
+		run.ID = NewGraphRunID(g.Name)
+	}
+	run.Template = template
+	run.Intent = intent
+	run.State = GraphRunRunning
+	run.CreatedAt = time.Now().Unix()
+	run.UpdatedAt = run.CreatedAt
+	run.EdgeFires = map[string]int{}
+	actor, autoApprove := run.CreatedBy, run.AutoApprove
 
 	graphJSON, err := json.Marshal(g)
 	if err != nil {
@@ -699,6 +722,7 @@ func TransitionGraphNode(session, runID, nodeID, newState string, mutate func(*G
 		st.DoneAt = now
 	case GraphNodeReady:
 		// Re-arm for a loop iteration or retry: clear the previous pass.
+		st.Visit++
 		st.Outcome = ""
 		st.Output = ""
 		st.TaskID = ""
@@ -855,10 +879,15 @@ func RetryGraphRun(session, runID, fromNode string) (*GraphRetryResult, error) {
 	now := time.Now().Unix()
 	for id := range downstream {
 		state := GraphNodePending
+		visit := 0
+		if prev, err := ReadNodeStatus(session, runID, id); err == nil {
+			visit = prev.Visit
+		}
 		if resume[id] {
 			state = GraphNodeReady
+			visit++
 		}
-		st := &GraphNodeStatus{NodeID: id, State: state, UpdatedAt: now}
+		st := &GraphNodeStatus{NodeID: id, State: state, UpdatedAt: now, Visit: visit}
 		if err := atomicWriteJSON(graphNodePath(session, runID, id), st); err != nil {
 			return nil, err
 		}
@@ -998,6 +1027,9 @@ func formatGraphRun(run *GraphRun, g *Graph, statuses map[string]*GraphNodeStatu
 	fmt.Fprintf(&b, "Run %s  [%s]  template=%s  elapsed=%s\n", run.ID, run.State, run.Template, elapsed)
 	fmt.Fprintf(&b, "Launched by: %s\n", DescribeRunCreator(run.CreatedBy))
 	fmt.Fprintf(&b, "Triggered by: %s\n", run.TriggeredBy())
+	if run.ParentRun != "" {
+		fmt.Fprintf(&b, "Started by: graph run %s, node %s\n", run.ParentRun, run.ParentNode)
+	}
 	if run.AutoApprove {
 		b.WriteString("Gates: auto-approved by the daemon, except never_auto_approve gates\n")
 	}

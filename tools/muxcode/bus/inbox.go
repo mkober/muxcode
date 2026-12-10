@@ -447,6 +447,45 @@ func FindMessageByID(session, msgID string) (Message, bool) {
 	return m, ok
 }
 
+// MessageReached reports whether message id already reached role, wherever a
+// send interrupted part-way leaves its trace: role's queue (written first, by
+// deliverMessage), its delivery status (written next, and by any consume's
+// receipt), or the session log (written last). Queue and status are read under
+// role's inbox capacity lock, the one every consume removes a message and
+// writes its receipt under, so a consume is wholly before or after the check.
+// Any read that fails for a reason other than absence is an error, never "not
+// reached": a caller resending on a guess would deliver twice.
+func MessageReached(session, role, id string) (bool, error) {
+	inboxRole := WindowForRole(role)
+	reached := false
+	var readErr error
+	if err := withInboxCapLock(session, inboxRole, func() error {
+		ids, err := queuedIDs(session, inboxRole)
+		if err != nil {
+			readErr = err
+			return nil
+		}
+		if ids[id] {
+			reached = true
+			return nil
+		}
+		switch _, err := os.Stat(DeliveryPath(session, id)); {
+		case err == nil:
+			reached = true
+		case !errors.Is(err, fs.ErrNotExist):
+			readErr = err
+		}
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if reached || readErr != nil {
+		return reached, readErr
+	}
+	_, logged, err := LookupMessageByID(session, id)
+	return logged, err
+}
+
 // LookupMessageByID is FindMessageByID with the log's read error returned: a
 // missing log is no row, an unreadable one is an error, never "not logged".
 func LookupMessageByID(session, msgID string) (Message, bool, error) {
@@ -525,12 +564,6 @@ func Receive(session, role string) (msgs []Message, err error) {
 		return msgs, err
 	}
 
-	// Receipt each message addressed to role, advancing it to acked; an
-	// auto-CC copy is not receipted (writeConsumeReceipt).
-	for _, m := range msgs {
-		writeConsumeReceipt(session, m, role, ReceiptKindAck)
-	}
-
 	// Clear notification state — agent has consumed all messages, start fresh.
 	clearNotifiedIDs(session, role)
 
@@ -561,21 +594,27 @@ func claimInboxLocked(session, role, claim string) (claimed bool, err error) {
 	return true, nil
 }
 
-// drainInboxLocked is Receive's claim-and-read; the caller holds role's inbox
-// capacity lock. claimed is false when there was no inbox to take. The rename
-// makes `.consuming` the only copy, so a read error puts it back.
+// drainInboxLocked is Receive's claim, read and receipt; the caller holds
+// role's inbox capacity lock. claimed is false when there was no inbox to
+// take. The rename makes `.consuming` the only copy, so a read error puts it
+// back, and a message whose receipt fails stays queued (receiptConsume).
 func drainInboxLocked(session, role string) (msgs []Message, claimed bool, err error) {
 	inbox := InboxPath(session, role)
 	consuming := inbox + ".consuming"
 	if claimed, err = claimInboxLocked(session, role, consuming); !claimed || err != nil {
 		return nil, false, err
 	}
-	msgs, err = readMessages(consuming)
+	all, err := readMessages(consuming)
 	if err != nil {
 		_ = restoreConsuming(inbox, consuming)
 		return nil, true, err
 	}
-	if err := os.Remove(consuming); err != nil {
+	take := make([]bool, len(all))
+	for i := range take {
+		take[i] = true
+	}
+	msgs, err = commitReceiptedClaim(session, role, ReceiptKindAck, inbox, consuming, all, take)
+	if err != nil {
 		return nil, true, err // the claim stays; the next one restores it whole
 	}
 	return msgs, true, nil
@@ -675,22 +714,13 @@ func receiveMatchingLocked(session, role, kind string, match func(Message) bool)
 		return nil, err
 	}
 
-	var matched, rest []Message
-	for _, m := range all {
-		if match(m) {
-			matched = append(matched, m)
-		} else {
-			rest = append(rest, m)
-		}
+	take := make([]bool, len(all))
+	for i, m := range all {
+		take[i] = match(m)
 	}
-	if err := commitPartialClaim(inbox, consuming, rest); err != nil {
+	matched, err := commitReceiptedClaim(session, role, kind, inbox, consuming, all, take)
+	if err != nil {
 		return nil, err
-	}
-
-	if kind != "" {
-		for _, m := range matched {
-			writeConsumeReceipt(session, m, role, kind)
-		}
 	}
 
 	// Mark consumed message IDs as notified (partial consumption —
@@ -714,21 +744,81 @@ func receiveMatchingLocked(session, role, kind string, match func(Message) bool)
 // Unlinking the claim first, with write errors swallowed, lost unrelated
 // requests on any crash or failed write.
 func commitPartialClaim(inbox, consuming string, rest []Message) error {
-	if len(rest) > 0 {
-		var buf []byte
-		for _, m := range rest {
-			data, err := EncodeMessage(m)
-			if err != nil {
-				return err
-			}
-			buf = append(buf, data...)
-			buf = append(buf, '\n')
-		}
-		if err := prependToInbox(inbox, buf); err != nil {
-			return err
-		}
+	if err := writeBackRows(inbox, rest); err != nil {
+		return err
 	}
 	return os.Remove(consuming)
+}
+
+// writeBackRows prepends rows to the inbox head, merging by ID, so writing the
+// same rows again is a no-op.
+func writeBackRows(inbox string, rows []Message) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	var buf []byte
+	for _, m := range rows {
+		data, err := EncodeMessage(m)
+		if err != nil {
+			return err
+		}
+		buf = append(buf, data...)
+		buf = append(buf, '\n')
+	}
+	return prependToInbox(inbox, buf)
+}
+
+// commitReceiptedClaim ends a consume that takes msgs from a claim: the rows
+// it leaves go back first, so a failed write-back receipts nothing; then each
+// taken row is receipted; then the claim commits with every row whose `ack`
+// receipt failed kept queued beside the rest, in claim order (receiptConsume).
+// A `delivered` receipt that fails keeps nothing — the daemon has already
+// injected that batch into the agent's pane, and a kept row is re-injected —
+// but ensures the row's session-log entry, the trace MessageReached reads. A
+// failure after receipting leaves the claim, and the next claim restores
+// every row — a receipted one is read again, never lost without a trace.
+func commitReceiptedClaim(session, role, kind, inbox, consuming string, all []Message, take []bool) ([]Message, error) {
+	var rest, matched []Message
+	for i, m := range all {
+		if take[i] {
+			matched = append(matched, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	if err := writeBackRows(inbox, rest); err != nil {
+		return nil, err
+	}
+	if kind == "" {
+		return matched, os.Remove(consuming)
+	}
+	taken, failed := receiptConsume(session, role, kind, matched)
+	if kind != ReceiptKindAck {
+		for _, m := range failed {
+			if err := EnsureMessageLogged(session, m); err != nil {
+				LogLifecycle(session, "warn", "bus", "receipt-write-failed",
+					fmt.Sprintf("%s: %s injected with no receipt and no log row: %v", role, m.ID, err))
+			}
+		}
+		taken, failed = matched, nil
+	}
+	if len(failed) == 0 {
+		return taken, os.Remove(consuming)
+	}
+	kept := make(map[string]bool, len(failed))
+	for _, m := range failed {
+		kept[m.ID] = true
+	}
+	var stay []Message
+	for i, m := range all {
+		if !take[i] || kept[m.ID] {
+			stay = append(stay, m)
+		}
+	}
+	if err := commitPartialClaim(inbox, consuming, stay); err != nil {
+		return nil, err
+	}
+	return taken, nil
 }
 
 // ConsumeByID removes a single message from a role's inbox by message ID,
@@ -745,7 +835,10 @@ func commitPartialClaim(inbox, consuming string, rest []Message) error {
 // same From/Action, and must never be collaterally removed. Missing message,
 // missing inbox, and an already-consumed row are all ordinary no-ops, not errors.
 // Like receiveMatching it holds role's inbox capacity lock across taking the
-// inbox and writing the rest back.
+// inbox and writing the rest back. Unlike the reads, it drops the row even when
+// its receipt fails (logged): every caller removes a message already answered
+// or withdrawn, whose status already records it, and a kept row would stay
+// actionable.
 func ConsumeByID(session, role, msgID string) (found bool, err error) {
 	if msgID == "" {
 		return false, nil
@@ -794,7 +887,7 @@ func consumeByIDLocked(session, role, msgID string) (bool, error) {
 		return false, err
 	}
 	if found {
-		writeConsumeReceipt(session, target, role, ReceiptKindAck)
+		receiptConsume(session, role, ReceiptKindAck, []Message{target})
 	}
 	return found, nil
 }

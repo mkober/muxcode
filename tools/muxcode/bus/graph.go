@@ -20,6 +20,7 @@ const (
 	NodeJoin      = "join"       // fan-in barrier (all/any/quorum)
 	NodeCondition = "condition"  // route by EvaluateConditions() outcome
 	NodeMap       = "map"        // dynamic fan-out over an item list
+	NodeGraph     = "graph"      // start another graph as a linked child run — see startChildGraphRun
 )
 
 // Join barrier policies for join nodes.
@@ -52,6 +53,14 @@ type Node struct {
 	TimeoutSec int            `json:"timeout_secs,omitempty"`
 
 	NeverAutoApprove bool `json:"never_auto_approve,omitempty"` // wait_human: always waits on a person — see autoApproveDenial
+
+	TrackerConsent bool   `json:"tracker_consent,omitempty"` // wait_human: its approval is the run's tracker grant — see tracker_grant.go
+	TrackerScope   string `json:"tracker_scope,omitempty"`   // tracker_consent: "" for the items the gate names, TrackerScopeDefectIssues for a class
+
+	Advisory bool `json:"advisory,omitempty"` // its failure is recorded, never fatal: with no edge for its outcome it ends quietly — see routeFinishedNodes
+
+	Graph    string `json:"graph,omitempty"`    // graph: template the node starts
+	Subgraph *Graph `json:"subgraph,omitempty"` // graph: that template, frozen at run creation — see freezeSubgraphs
 
 	// MessageNoOpenPhase replaces a Message naming ${current_phase} when the
 	// active spec has no open phase (nodeMessage, MUX-130).
@@ -160,6 +169,7 @@ type Graph struct {
 	// (muxcode spec set) — for graphs whose nodes implement against it.
 	RequiresSpec   bool   `json:"requires_spec,omitempty"`
 	AutoApprovable bool   `json:"auto_approvable,omitempty"` // runs may be launched with gate auto-approval — see CreateAutoApprovedGraphRun
+	TrackerNotice  string `json:"tracker_notice,omitempty"`  // sent under the run's tracker grant when it fails or parks for a person — see sendTrackerNotice
 	Start          string `json:"start"`
 	Nodes          []Node `json:"nodes"`
 	Edges          []Edge `json:"edges"`
@@ -209,6 +219,7 @@ var knownNodeTypes = map[string]bool{
 	NodeJoin:      true,
 	NodeCondition: true,
 	NodeMap:       true,
+	NodeGraph:     true,
 }
 
 // gatedTrackerWriteActions are the plan agent's tracker write actions from
@@ -490,6 +501,13 @@ func (g *Graph) validateNode(n *Node, v *GraphValidation) {
 		}
 	case NodeWaitHuman:
 		// No required fields; Message is an optional approval prompt.
+	case NodeGraph:
+		if n.Graph == "" {
+			v.errf("graph node %q requires a graph template name", n.ID)
+		}
+	}
+	if (n.Graph != "" || n.Subgraph != nil) && n.Type != NodeGraph {
+		v.errf("node %q names a graph but type %q — only graph nodes start one", n.ID, n.Type)
 	}
 
 	if n.Join != "" && n.Type != NodeJoin {
@@ -505,6 +523,15 @@ func (g *Graph) validateNode(n *Node, v *GraphValidation) {
 	}
 	if n.NeverAutoApprove && n.Type != NodeWaitHuman {
 		v.errf("node %q sets never_auto_approve but type %q — it only applies to wait_human gates", n.ID, n.Type)
+	}
+	if n.TrackerConsent && n.Type != NodeWaitHuman {
+		v.errf("node %q sets tracker_consent but type %q — only a wait_human gate gives the tracker consent", n.ID, n.Type)
+	}
+	switch {
+	case n.TrackerScope != "" && !n.TrackerConsent:
+		v.errf("node %q sets tracker_scope without tracker_consent", n.ID)
+	case n.TrackerScope != "" && n.TrackerScope != TrackerScopeDefectIssues:
+		v.errf("node %q has unknown tracker_scope %q (known: %s)", n.ID, n.TrackerScope, TrackerScopeDefectIssues)
 	}
 	if len(n.Conditions) > 0 && n.Type != NodeCondition {
 		v.warnf("node %q has conditions but type %q — they are ignored", n.ID, n.Type)
@@ -780,17 +807,31 @@ func (g *Graph) gateTerritory(byID map[string]*Node, gateID string) map[string]b
 // Atlassian-write node may be reachable from start without crossing a
 // wait_human node. Traversal stops at wait_human nodes — everything
 // beyond them is gated territory.
+//
+// A tracker_consent gate counts only for tracker writes: its approval is a
+// consent to tracker updates, so a git mutation still needs an ordinary gate
+// on every path to it. A tracker_notice needs a consent gate whose grant it is
+// sent under.
 func (g *Graph) validateGates(byID map[string]*Node, v *GraphValidation) {
 	ungated := g.reachableStoppingAt(byID, func(n *Node) bool { return n.Type == NodeWaitHuman })
+	ungatedForGit := g.reachableStoppingAt(byID, func(n *Node) bool { return n.Type == NodeWaitHuman && !n.TrackerConsent })
 
+	hasConsent := false
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		if nodeRequiresGate(n) && ungated[n.ID] {
+		hasConsent = hasConsent || n.TrackerConsent
+		switch {
+		case nodeRequiresGate(n) && ungated[n.ID]:
 			v.errf("node %q fires a git/Atlassian mutation without an upstream wait_human gate", n.ID)
+		case nodeRequiresGate(n) && !gatedTrackerWriteActions[n.Action] && ungatedForGit[n.ID]:
+			v.errf("node %q fires a git mutation that only a tracker_consent gate stands before — a tracker consent never releases a commit", n.ID)
 		}
 		if isDeployNode(n) && ungated[n.ID] {
 			v.warnf("deploy node %q has no upstream wait_human gate — launching the run is its only approval", n.ID)
 		}
+	}
+	if g.TrackerNotice != "" && !hasConsent {
+		v.errf("graph %q has a tracker_notice but no tracker_consent gate to send it under", g.Name)
 	}
 }
 
@@ -852,7 +893,12 @@ func gateNamesMutation(msg string, n *Node) bool {
 // nearest-gate principle: a later gate re-states what it dominates, so an
 // earlier one need not (MUX-114: gate2 said "review feedback" while three
 // nodes later a spec move was pushed).
+//
+// In a graph with a tracker_consent gate a tracker write is released by the
+// run's grant, never by the ordinary gate whose territory it sits in
+// (CheckTrackerWriteForMessage), so only the consent gate need name it.
 func (g *Graph) validateGateText(byID map[string]*Node, v *GraphValidation) {
+	consent := graphHasTrackerConsent(g)
 	for i := range g.Nodes {
 		gate := &g.Nodes[i]
 		if gate.Type != NodeWaitHuman {
@@ -862,6 +908,9 @@ func (g *Graph) validateGateText(byID map[string]*Node, v *GraphValidation) {
 		for j := range g.Nodes {
 			n := &g.Nodes[j]
 			if n.ID == gate.ID || !seen[n.ID] || !nodeRequiresGate(n) {
+				continue
+			}
+			if consent && !gate.TrackerConsent && gatedTrackerWriteActions[n.Action] {
 				continue
 			}
 			if !gateNamesMutation(gate.Message, n) {

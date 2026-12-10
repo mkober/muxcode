@@ -157,6 +157,18 @@ func fixtureCommandFor(action string) string {
 	}
 }
 
+// stepPastTrackerResolve starts a run whose template opens with the tracker
+// resolve step (MUX-256), answers it UNTRACKED so the consent gate passes
+// itself, and steps until firstNode is dispatched.
+func stepPastTrackerResolve(t *testing.T, runID, firstNode string) {
+	t.Helper()
+	step(t, runTestSession, runID)
+	completeSendNodeWithReply(t, runTestSession, runID, "tracker-resolve", "plan", "UNTRACKED EXIT=0")
+	for i := 0; i < 4 && nodeState(t, runTestSession, runID, firstNode) != GraphNodeRunning; i++ {
+		step(t, runTestSession, runID)
+	}
+}
+
 func step(t *testing.T, session, runID string) {
 	t.Helper()
 	if err := StepGraphRun(session, runID); err != nil {
@@ -1157,7 +1169,7 @@ func TestPRReviewFixFindPRRouting(t *testing.T) {
 			}
 			run := createTestRun(t, g)
 
-			step(t, runTestSession, run.ID)
+			stepPastTrackerResolve(t, run.ID, "find-pr")
 			if s := nodeState(t, runTestSession, run.ID, "find-pr"); s != GraphNodeRunning {
 				t.Fatalf("find-pr state %q, want running — the run does not start at the lookup", s)
 			}
@@ -1217,7 +1229,7 @@ func TestPRMergeReviewReadRouting(t *testing.T) {
 			}
 			run := createTestRun(t, g)
 
-			step(t, runTestSession, run.ID)
+			stepPastTrackerResolve(t, run.ID, "find-pr")
 			completeSendNodeWithReply(t, runTestSession, run.ID, "find-pr", "commit", "PR-CONFIRMED #99 https://example.test/pull/99 EXIT=0")
 			for i := 0; i < 3; i++ {
 				step(t, runTestSession, run.ID)
@@ -1283,7 +1295,7 @@ func TestPRMergeRechecksReviewBeforeMerge(t *testing.T) {
 				}
 			}
 
-			step(t, runTestSession, run.ID)
+			stepPastTrackerResolve(t, run.ID, "find-pr")
 			completeSendNodeWithReply(t, runTestSession, run.ID, "find-pr", "commit", "PR-CONFIRMED #99 https://example.test/pull/99 EXIT=0")
 			settle()
 			completeSendNodeWithReply(t, runTestSession, run.ID, "read-comments", "commit", NoActionableCommentsToken+" EXIT=0")

@@ -307,7 +307,8 @@ func writeGateApproval(session, runID, nodeID, actor string) error {
 		map[string]any{"approved_at": approvedAt, "approved_by": actor})
 }
 
-// StepGraphRuns advances every in-flight run one tick.
+// StepGraphRuns advances every in-flight run one tick, then retries tracker
+// notices held back behind another request to plan.
 func StepGraphRuns(session string) {
 	for _, run := range ScanInFlightGraphRuns(session) {
 		if err := StepGraphRun(session, run.ID); err != nil {
@@ -315,6 +316,7 @@ func StepGraphRuns(session string) {
 				fmt.Sprintf("%s: %v", run.ID, err))
 		}
 	}
+	retryTrackerNotices(session)
 }
 
 // StepGraphRun advances one run a single tick: harvest completions of
@@ -767,6 +769,13 @@ func interpolateGraphMessage(session string, run *GraphRun, msg, item string) st
 	msg = strings.ReplaceAll(msg, "${intent}", intent)
 	if item != "" {
 		msg = strings.ReplaceAll(msg, "${item}", item)
+	}
+	if strings.Contains(msg, "${tracking_issue}") {
+		issue := activeDefectIssue(session)
+		if issue == "" {
+			issue = "none"
+		}
+		msg = strings.ReplaceAll(msg, "${tracking_issue}", issue)
 	}
 	namesPhase := strings.Contains(msg, "${current_phase}") || strings.Contains(msg, "${completed_phase}") || strings.Contains(msg, "${phase_hold}")
 	if strings.Contains(msg, "${phase_hold}") {
@@ -1440,6 +1449,11 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 			deferDispatch(session, run, n, st, fmt.Errorf("%w: %s", errRoleReloading, n.Role))
 			return
 		}
+		if trackerWriteUntracked(session, run, g, n) {
+			_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeRunning, nil)
+			finishNode(session, run, n, OutcomeSuccess, "untracked — the run holds no tracker grant, so no tracker update is made")
+			return
+		}
 		m := graphSendMessage(session, run, n)
 		if err := SendNoCC(session, m); err != nil {
 			if errors.Is(err, ErrSendSuppressed) {
@@ -1545,6 +1559,13 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 
 	case NodeWaitHuman:
 		prompt := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
+		if n.TrackerConsent {
+			if passed := trackerConsentPassed(session, run, n, prompt); passed != "" {
+				_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeRunning, nil)
+				finishNode(session, run, n, OutcomeSuccess, passed)
+				return
+			}
+		}
 		if err := purgeStaleApproval(session, run.ID, n.ID); err != nil {
 			finishNode(session, run, n, OutcomeFailure,
 				fmt.Sprintf("cannot purge stale approval for gate %q: %v", n.ID, err))
@@ -1570,11 +1591,21 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 				run.ID, runProvenance(run), n.ID, prompt, run.ID, n.ID), "")
 		_ = SendNoCC(session, gate)
 		_ = Notify(session, "edit")
+		sendTrackerNotice(session, run, g, trackerNoticeEvents[1], n.ID)
 		// Gate surfacing is the control pane's job (MUX-108) — no modal fallback remains.
 
 	case NodeWaitEvent:
 		// Parked — harvestWaitingNode releases it on the node's event action.
 		_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeWaiting, nil)
+
+	case NodeGraph:
+		childID := NewGraphRunID(n.Graph)
+		if err := TransitionGraphNode(session, run.ID, n.ID, GraphNodeRunning, func(s *GraphNodeStatus) {
+			s.TaskID = childID
+		}); err != nil {
+			return
+		}
+		runGraphNode(session, run, n, childID)
 	}
 }
 
@@ -1910,6 +1941,9 @@ func harvestRunningNode(session string, run *GraphRun, g *Graph, n *Node, st *Gr
 	}
 
 	switch n.Type {
+	case NodeGraph:
+		runGraphNode(session, run, n, st.TaskID) // only after a dispatch the daemon died inside
+
 	case NodeSend:
 		task, err := ReadTask(session, st.TaskID)
 		if err != nil {
@@ -3087,6 +3121,18 @@ func harvestWaitingNode(session string, run *GraphRun, n *Node, st *GraphNodeSta
 		if !gateApprovalHolds(session, run, n.ID, marker) {
 			return
 		}
+		if n.TrackerConsent {
+			prompt, shown := gatePrompt(session, run, n)
+			if !shown {
+				reshowConsentGate(session, run, n)
+				return
+			}
+			if err := recordTrackerGrant(session, run, n, approvalGrantedBy(marker), prompt); err != nil {
+				LogLifecycle(session, "warn", "daemon", "graph-tracker-grant-failed",
+					fmt.Sprintf("%s: %s: %v — the gate stays shut", run.ID, n.ID, err))
+				return
+			}
+		}
 		_ = os.Remove(graphApprovalPath(session, run.ID, n.ID, "pending"))
 		finishNode(session, run, n, OutcomeSuccess, "approved")
 
@@ -3098,6 +3144,32 @@ func harvestWaitingNode(session string, run *GraphRun, n *Node, st *GraphNodeSta
 			finishNode(session, run, n, OutcomeSuccess, "event "+n.Event)
 		}
 	}
+}
+
+// gatePrompt is the text a gate showed the person — its pending marker — and
+// whether that marker could be read. It is never rebuilt from current outputs:
+// a tracker consent binds only the items the person saw (MUX-256 review).
+func gatePrompt(session string, run *GraphRun, n *Node) (string, bool) {
+	var p struct {
+		Message string `json:"message"`
+	}
+	if data, err := os.ReadFile(graphApprovalPath(session, run.ID, n.ID, "pending")); err == nil &&
+		json.Unmarshal(data, &p) == nil && p.Message != "" {
+		return p.Message, true
+	}
+	return "", false
+}
+
+// reshowConsentGate handles a tracker consent approved while its displayed
+// prompt is unreadable: the approval cannot be bound to what the person saw,
+// so it is discarded and the gate shown again with its current text, for a
+// fresh approval.
+func reshowConsentGate(session string, run *GraphRun, n *Node) {
+	_ = os.Remove(graphApprovalPath(session, run.ID, n.ID, "approved"))
+	prompt := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
+	err := atomicWriteJSON(graphApprovalPath(session, run.ID, n.ID, "pending"), map[string]string{"message": prompt})
+	LogLifecycle(session, "warn", "daemon", "graph-tracker-grant-failed",
+		fmt.Sprintf("%s: %s: the consent's displayed prompt could not be read — approval discarded, gate re-shown for a fresh approval (%v)", run.ID, n.ID, err))
 }
 
 // eventObservedSince scans the bus log (newest first) for a message with
@@ -3146,7 +3218,11 @@ func successorsAllHumanGates(g *Graph, byID map[string]*Node, nodeID string) boo
 
 // routeFinishedNodes fires the outgoing edges of every finished node not
 // yet routed, arming targets (and re-arming finished loop targets). A
-// failure outcome with no live edge fails the whole run.
+// failure outcome with no live edge fails the whole run — except at an
+// advisory node, which ends where it stands on any outcome its edges do not
+// name, neither failing the run nor holding it for approval: a tracker update
+// that could not be made is reported in its output, and the run goes on
+// (MUX-256).
 func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string]*Node, statuses map[string]*GraphNodeStatus) {
 	for id, st := range statuses {
 		if st.Routed || (st.State != GraphNodeDone && st.State != GraphNodeFailed) {
@@ -3158,6 +3234,10 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 			if e.From == id && edgeOutcome(e) == st.Outcome {
 				matching = append(matching, e)
 			}
+		}
+		if n := byID[id]; len(matching) == 0 && n != nil && n.Advisory {
+			_ = MutateNodeStatus(session, run.ID, id, func(s *GraphNodeStatus) { s.Routed = true })
+			continue
 		}
 		// Unknown outcome with no explicit unknown edge: held for approval
 		// rather than assumed successful, unless a human gate is next anyway.
@@ -3214,6 +3294,7 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 				fmt.Sprintf("%s: node %s %s", run.ID, id, reason))
 			if firstFailure {
 				notifyRunFailed(session, run, id, reason)
+				sendTrackerNotice(session, run, g, trackerNoticeEvents[0], id)
 			}
 		}
 

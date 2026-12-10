@@ -280,6 +280,7 @@ Builtins are numbered by workflow stage, top-down (`graph list` and the launcher
 | Stage | Flow | Template |
 |-------|------|----------|
 | 10 | Story → requirements spec, gated tracker update | `muxcode graph run 10-story-to-spec` |
+| 15 | Gated main rebase + story branch → read Jira story → requirements doc → one tracker consent → story sync → starts 50 as a child run (it inherits the consent) | `muxcode graph run 15-story-to-pr <branch>` |
 | 20 | Defect → evidence → backlog spec, gated commit + GitHub issue | `muxcode graph run 20-defect-to-spec "<defect description>"` |
 | 30 | Build → test → review pipeline | `muxcode graph run 30-build-test-review` |
 | 40 | Gated rebase onto origin/main → build → test → push `--force-with-lease` | `muxcode graph run 40-sync-main` |
