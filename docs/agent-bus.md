@@ -2182,7 +2182,7 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 
 | Subcommand | Purpose |
 |------------|---------|
-| `run <template>\|--file <path> [intent]` | Start a run; returns immediately with the run id |
+| `run <template>\|--file <path> [--auto-approve] [intent]` | Start a run; returns immediately with the run id. `--auto-approve` (the user only, on a graph declaring `auto_approvable`) has the daemon approve the run's gates itself — see [Gate auto-approval](#gate-auto-approval---auto-approve) |
 | `validate <file\|template>` | Structural validation — exits non-zero on errors |
 | `list` | List resolvable templates across all three tiers |
 | `status [--json] [run-id]` | Per-node state, timestamps, outcome; no id lists all runs |
@@ -2200,6 +2200,7 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 | A cycle with no `max_iterations` on a loop edge | The loop would never end |
 | A commit-role or tracker-write node with no `wait_human` gate upstream | A mutation nobody approved — see [Architecture](architecture.md#graph-orchestration-control-plane), "Authority gates" |
 | A builtin-named or `requires_spec` template that reaches implementation work without the freshness check | The work would be built on a stale base (MUX-166) |
+| `never_auto_approve` on a node that is not a `wait_human` gate | The field only says which gates the daemon may not release on an auto-approved run; anywhere else it means nothing — see [Gate auto-approval](#gate-auto-approval---auto-approve) |
 | **A review node with no failure route** ([MUX-239](requirements/completed/MUX-239-validate-accepts-a-review-node-with-no-failure-route.md)) — a `send` node whose role is `review`, with no outgoing edge whose outcome is `failure` | A review that returns findings is a failed node, and a failed node that fires no edge fails its run with `failed with no live edge`. On 2026-08-31 a run died that way holding two must-fix findings |
 
 The review rule asks for a route, not a repair: a `failure` edge to a fix node, to a `wait_human` gate or to a terminal node all pass. An edge with a custom outcome string is not a failure route. A graph with no review node is unaffected.
@@ -2328,6 +2329,9 @@ muxcode graph run 50-spec-to-pr "implement PBP1-4915"
 
 # Omit the intent and it is derived from the branch's spec
 muxcode graph run 50-spec-to-pr
+
+# Work the defect backlog with no approval prompts — typed by the user, never by an agent
+muxcode graph run 55-defect-backlog-loop --auto-approve
 
 # Run a custom definition — --file must be the first argument after `run`,
 # since a bare first arg is read as a template name
@@ -2633,6 +2637,61 @@ worker's report from one defect is not handed to the next defect's `update-spec`
 merge: `ship-gate` is approved before the PR exists and covers the unattended ship, PR fixes and
 merge for that one defect.
 
+Launched by the user with `--auto-approve`, the run asks for none of those approvals: the daemon
+releases `ship-gate` and the run's other gates itself, and only `ship-stuck-gate`, `sync-conflict`
+and `pr-sync-conflict` still wait for a person (next section).
+
+#### Gate auto-approval (`--auto-approve`)
+
+`muxcode graph run <template> --auto-approve [intent...]` starts a run whose `wait_human` gates the
+daemon approves itself, so `55-defect-backlog-loop` can work the backlog down with nobody at the
+keyboard (user decision, 2026-12-10). The consent a gate collects is given **once, at launch**,
+instead of once per gate — which is why only a person may give it. The flag is accepted anywhere in
+the arguments (`cutFlag`, `cmd/graph.go`); the launch prints
+`Gates: auto-approved by the daemon, except never_auto_approve gates`, and `graph status` carries
+the same line for the life of the run.
+
+The launch is refused, and no run is created, unless all three hold (`autoApproveLaunchDenial`,
+`bus/gate_auto_approve.go`):
+
+| Condition | Refusal |
+|-----------|---------|
+| The graph declares `"auto_approvable": true` | `graph "<name>" does not allow gate auto-approval — its definition lacks auto_approvable` |
+| The verified actor is the user — an agent may never launch one, edit included | `gate auto-approval is the user's consent given up front: <who> may not launch an auto-approved run` |
+| The user holds the gate authority (`MUXCODE_GATE_AUTHORITY_ROLES`) — an empty list still shuts every gate | `gate auto-approval needs the user to hold the gate authority: …` |
+
+Two definition fields carry it:
+
+| Field | On | Meaning |
+|-------|----|---------|
+| `auto_approvable` | The graph | Runs of it may be launched with `--auto-approve`. Of the builtins only `55-defect-backlog-loop` sets it. A project or user template opts in the same way |
+| `never_auto_approve` | A `wait_human` node | The gate always waits for a person, even on an auto-approved run. A validation error on any other node type. Set on 55's `ship-stuck-gate` and on the shared freshness gates `sync-conflict` and `pr-sync-conflict` — approving those means "I resolved it by hand", which the daemon cannot say |
+
+What the daemon does on such a run:
+
+| Event | Behaviour |
+|-------|-----------|
+| A `wait_human` gate is reached | The gate parks as usual (`graph-gate-pending`), then the daemon writes the approval itself with `approved_by` `auto-approve`. It is logged as `graph-gate-approved` and announced to edit as an event; no `graph-approval` request is sent |
+| A `never_auto_approve` gate is reached | Parks and sends edit the `graph-approval` request, as on any run |
+| A node takes an unverified hold | Released the same way as a gate |
+| The approval cannot be written | `graph-auto-approve-failed` (warn), and edit is asked for a manual approval |
+| A commit or tracker-write node behind the gate dispatches | The backstop accepts the daemon's approval through the same check as a person's (`approvalDenial`): authorized, and matched by its `graph-gate-approved` row |
+
+The grant is **re-checked at every release**, not only at launch (`autoApproveDenial`): the run
+record carries `auto_approve: true`, its creator is the user, the user still holds the gate
+authority, and the lifecycle log holds the grant's audit row — `graph-auto-approve-granted`, source
+`user`, stamped at the run's creation second, which log rotation never evicts. `run.json` is an
+ordinary file, so the flag alone proves nothing; and narrowing the gate authority mid-run takes the
+consent with it — the next gate parks and asks. Nothing can approve **as** `auto-approve`:
+`CheckGateApprovalAuthority` refuses that identity whatever the config lists, so
+`muxcode graph approve` from a process naming itself that is refused.
+
+What it does not carve out: every gate without `never_auto_approve` is released, including the
+freshness `sync-gate` and any gate above a tracker-write node. `55-defect-backlog-loop` holds no
+tracker-write node; a template of your own that sets `auto_approvable` should mark each gate a
+person must read. The consent model is in
+[Architecture](architecture.md#graph-orchestration-control-plane), "Gate auto-approval".
+
 **Validation is strict by design.** Undefined node refs, unreachable nodes, and uncapped
 cycles are errors, not warnings — a loop is only legal via a cap on a loop edge: an explicit
 `max_iterations`, or one derived at run creation — `max_iterations_from_spec` (the active spec's
@@ -2658,7 +2717,9 @@ rejected unless it sits downstream of a `wait_human` gate — for the `commit` r
 validate time. The second half is at run time: such a node's dispatch is **delivered only when that
 gate's approval holds** — attributable, authorized and matched by its `graph-gate-approved` row —
 and the message is exactly that node's work. An approved gate is sufficient consent for the tracker
-write behind it; nothing else is.
+write behind it; nothing else is. On a run the user launched with `--auto-approve`, the daemon's own
+approval (`auto-approve`) holds here too, for as long as the launch grant does
+([Gate auto-approval](#gate-auto-approval---auto-approve)).
 
 | Refused dispatch | Lifecycle row | Detail |
 |------------------|---------------|--------|

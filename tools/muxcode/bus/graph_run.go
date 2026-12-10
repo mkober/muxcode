@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -63,6 +64,7 @@ type GraphRun struct {
 	RetryNote     string         `json:"retry_note,omitempty"` // last retry's re-target decision — see GraphRun doc
 
 	TriggerInferred bool `json:"trigger_inferred,omitempty"`
+	AutoApprove     bool `json:"auto_approve,omitempty"` // the user launched it with gate auto-approval — see autoApproveDenial
 }
 
 // TriggeredBy renders the run's trigger in DescribeRunTrigger's words.
@@ -229,6 +231,10 @@ func atomicWriteFile(path string, data []byte) error {
 // pending. The frozen copy makes the run immune to template edits while
 // in flight.
 func CreateGraphRun(session string, g *Graph, template, intent string) (*GraphRun, error) {
+	return createGraphRun(session, g, template, intent, false)
+}
+
+func createGraphRun(session string, g *Graph, template, intent string, autoApprove bool) (*GraphRun, error) {
 	if v := g.Validate(); !v.OK() {
 		return nil, fmt.Errorf("graph %q is invalid: %s", g.Name, strings.Join(v.Errors, "; "))
 	}
@@ -245,6 +251,11 @@ func CreateGraphRun(session string, g *Graph, template, intent string) (*GraphRu
 	}
 
 	actor := BusActorVerified()
+	if autoApprove {
+		if why := autoApproveLaunchDenial(g, actor); why != "" {
+			return nil, errors.New(why)
+		}
+	}
 	trigger, triggerDetail, triggerInferred := deriveRunTrigger(session, actor)
 	run := &GraphRun{
 		ID:              NewGraphRunID(g.Name),
@@ -255,15 +266,25 @@ func CreateGraphRun(session string, g *Graph, template, intent string) (*GraphRu
 		Trigger:         trigger,
 		TriggerDetail:   triggerDetail,
 		TriggerInferred: triggerInferred,
+		AutoApprove:     autoApprove,
 		CreatedAt:       time.Now().Unix(),
 		UpdatedAt:       time.Now().Unix(),
 		EdgeFires:       map[string]int{},
 	}
 
+	graphJSON, err := json.Marshal(g)
+	if err != nil {
+		return nil, err
+	}
+	if autoApprove {
+		if err := recordAutoApproveGrant(session, run, graphJSON); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(graphNodesDir(session, run.ID), 0755); err != nil {
 		return nil, err
 	}
-	if err := atomicWriteJSON(graphDefPath(session, run.ID), g); err != nil {
+	if err := atomicWriteFile(graphDefPath(session, run.ID), graphJSON); err != nil {
 		return nil, err
 	}
 	for _, n := range g.Nodes {
@@ -401,6 +422,11 @@ func backlogDefectLoopCap(session string, g *Graph) (int, error) {
 }
 
 // ReadGraphRun reads a run's metadata.
+//
+// A run.json whose id is not the run it was read for is refused: every
+// approval, grant and audit check keys on run.ID, so a copy of another run's
+// metadata would otherwise carry that run's approvals — an auto-approval
+// grant among them — into this one.
 func ReadGraphRun(session, runID string) (*GraphRun, error) {
 	data, err := os.ReadFile(graphRunPath(session, runID))
 	if err != nil {
@@ -409,6 +435,9 @@ func ReadGraphRun(session, runID string) (*GraphRun, error) {
 	var run GraphRun
 	if err := json.Unmarshal(data, &run); err != nil {
 		return nil, err
+	}
+	if run.ID != runID {
+		return nil, fmt.Errorf("graph run %s: run.json names run %q", runID, run.ID)
 	}
 	return &run, nil
 }
@@ -969,6 +998,9 @@ func formatGraphRun(run *GraphRun, g *Graph, statuses map[string]*GraphNodeStatu
 	fmt.Fprintf(&b, "Run %s  [%s]  template=%s  elapsed=%s\n", run.ID, run.State, run.Template, elapsed)
 	fmt.Fprintf(&b, "Launched by: %s\n", DescribeRunCreator(run.CreatedBy))
 	fmt.Fprintf(&b, "Triggered by: %s\n", run.TriggeredBy())
+	if run.AutoApprove {
+		b.WriteString("Gates: auto-approved by the daemon, except never_auto_approve gates\n")
+	}
 	if run.Intent != "" {
 		fmt.Fprintf(&b, "Intent: %s\n", run.Intent)
 	}

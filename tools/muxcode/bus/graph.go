@@ -51,6 +51,8 @@ type Node struct {
 	Guard      string         `json:"guard,omitempty"`      // send/spawn: dispatch-time predicate evaluated by the daemon (see knownNodeGuards)
 	TimeoutSec int            `json:"timeout_secs,omitempty"`
 
+	NeverAutoApprove bool `json:"never_auto_approve,omitempty"` // wait_human: always waits on a person — see autoApproveDenial
+
 	// MessageNoOpenPhase replaces a Message naming ${current_phase} when the
 	// active spec has no open phase (nodeMessage, MUX-130).
 	MessageNoOpenPhase string `json:"message_no_open_phase,omitempty"`
@@ -156,10 +158,11 @@ type Graph struct {
 	Description string `json:"description,omitempty"`
 	// RequiresSpec gates run creation on an active requirements spec
 	// (muxcode spec set) — for graphs whose nodes implement against it.
-	RequiresSpec bool   `json:"requires_spec,omitempty"`
-	Start        string `json:"start"`
-	Nodes        []Node `json:"nodes"`
-	Edges        []Edge `json:"edges"`
+	RequiresSpec   bool   `json:"requires_spec,omitempty"`
+	AutoApprovable bool   `json:"auto_approvable,omitempty"` // runs may be launched with gate auto-approval — see CreateAutoApprovedGraphRun
+	Start          string `json:"start"`
+	Nodes          []Node `json:"nodes"`
+	Edges          []Edge `json:"edges"`
 }
 
 // GraphValidation collects the outcome of Graph.Validate. Errors block
@@ -263,7 +266,6 @@ func LoadGraphFile(path string) (*Graph, error) {
 	return ParseGraph(data)
 }
 
-// nodeByID returns a lookup map, reporting missing and duplicate ids into v.
 // node returns the node with the given id, or nil.
 func (g *Graph) node(id string) *Node {
 	for i := range g.Nodes {
@@ -274,6 +276,7 @@ func (g *Graph) node(id string) *Node {
 	return nil
 }
 
+// nodeByID returns a lookup map, reporting missing and duplicate ids into v.
 func (g *Graph) nodeByID(v *GraphValidation) map[string]*Node {
 	byID := make(map[string]*Node, len(g.Nodes))
 	for i := range g.Nodes {
@@ -499,6 +502,9 @@ func (g *Graph) validateNode(n *Node, v *GraphValidation) {
 		if n.Type != NodeSend && n.Type != NodeSpawn {
 			v.errf("node %q has a guard but type %q — guards are dispatch-time and only apply to send/spawn nodes", n.ID, n.Type)
 		}
+	}
+	if n.NeverAutoApprove && n.Type != NodeWaitHuman {
+		v.errf("node %q sets never_auto_approve but type %q — it only applies to wait_human gates", n.ID, n.Type)
 	}
 	if len(n.Conditions) > 0 && n.Type != NodeCondition {
 		v.warnf("node %q has conditions but type %q — they are ignored", n.ID, n.Type)

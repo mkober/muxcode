@@ -874,6 +874,42 @@ user-launched ones included. For a role named in both keys, a run it launched ca
 `wait_human` gates and its unverified holds with no person seeing either, and a run the user
 launched can have its unverified holds released without the user.
 
+**Gate auto-approval — one consent at launch.** `muxcode graph run <template> --auto-approve` (user
+decision, 2026-12-10; `CreateAutoApprovedGraphRun`, `bus/gate_auto_approve.go`) is the second way a
+loop runs unattended, and it moves the consent rather than the approver: the user gives it once,
+when launching the run, and the daemon then releases each gate on that run under the identity
+`auto-approve` (`ActorAutoApprove`). No agent is granted anything.
+
+| | Self-approval opt-in | `--auto-approve` |
+|---|----------------------|------------------|
+| Who consents | The user, standing, in a config file | The user, per run, at the launch |
+| Who launches the run | The opted-in agent | **The user only** — an agent's launch is refused, edit's included |
+| Who approves each gate | The agent that launched the run | The daemon, as `auto-approve` |
+| Scope | Every run that role launches, of any template | One run, of a graph declaring `auto_approvable` (`55-defect-backlog-loop` among the builtins) |
+| Gates that still wait | None | Those marked `never_auto_approve` |
+| Unverified holds | Released by the role, on any run | Released by the daemon, on that run only |
+| Revoked by | Deleting the config line and restarting the daemon | Cancelling the run, or narrowing the gate authority so the user no longer holds it |
+
+| Property | Behaviour |
+|----------|-----------|
+| Launch check | `autoApproveLaunchDenial`: the graph declares `auto_approvable`, the verified actor is the user, and the user holds the gate authority — an empty `MUXCODE_GATE_AUTHORITY_ROLES` still shuts every gate |
+| The grant's evidence | `run.json` carries `auto_approve: true`, and a `graph-auto-approve-granted` lifecycle row (source `user`) is written at the run's creation second, **before** `run.json` exists — so the daemon never reads an auto-approved run that lacks its evidence. The row is in `lifecycleAuditEvents`, which log rotation preserves |
+| Re-decided at every release | `autoApproveDenial`: the run flag, the creator being the user, the user still holding the gate authority, and the grant's audit row. `run.json` is an ordinary file, so the flag is never trusted alone; a gate authority narrowed mid-run takes the consent with it and the next gate parks and asks |
+| The release | The gate parks first (`graph-gate-pending`), then `autoReleaseGate` writes the approval through `writeGateApproval` — the same audit row and marker, on one clock reading, as a person's. It is logged `graph-gate-approved` and announced to edit as an event; no `graph-approval` request is sent. A failed write logs `graph-auto-approve-failed` and edit is asked instead |
+| One check for both roads | `approvalDenial` judges an `auto-approve` marker by `autoApproveDenial` in place of `CheckGateApprovalAuthority`, then requires the matching `graph-gate-approved` row as for anyone. The commit and tracker-write backstop (`checkGraphGatedDispatch`) reads the same function, so it accepts these approvals and nothing looser |
+| Nobody can be `auto-approve` | `CheckGateApprovalAuthority` refuses that actor whatever `MUXCODE_GATE_AUTHORITY_ROLES` lists — an agent launched with `AGENT_ROLE=auto-approve` does not pass for the daemon |
+| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": 55's `ship-stuck-gate` and the shared freshness gates `sync-conflict` and `pr-sync-conflict` |
+| Unverified holds | `holdReleaseAllowed` adds the daemon on an auto-approved run to the user and the opted-in roles; the hold is still raised, logged (`graph-unverified-hold`) and audited on release |
+
+What it removes is what the user asked to remove: on such a run the commit, push, PR and merge
+behind `ship-gate` proceed with no person reading the gate, and a node whose result nothing
+authoritative backs is passed on the daemon's release. Every gate not marked `never_auto_approve`
+is released, a gate above a tracker write included — `55-defect-backlog-loop` has no tracker-write
+node, and a template that sets `auto_approvable` owns marking the gates a person must read. Each
+release stays attributable (`approved_by: auto-approve`, one `graph-gate-approved` row), single-use,
+and traceable to the launch through the grant row. As with the keys above, the gate authority it
+leans on is read from agent-writable config files.
+
 **Cancel authority, and the delegated cancel.** Stopping a run is guarded the same way
 ([MUX-182](requirements/completed/MUX-182-cancelled-run-keeps-working-provenance-unreadable.md),
 `CheckCancelAuthority`, `bus/cancel_authority.go`): an agent's `graph cancel`, or its `spawn stop`
