@@ -116,7 +116,9 @@ func graphUsage() {
 	fmt.Fprint(os.Stderr, `Usage: muxcode graph <command> [args]
 
 Commands:
-  run <template>|--file <path> [intent...]  Start a run (returns immediately; the daemon executes); an omitted intent derives from the branch's spec
+  run <template>|--file <path> [--auto-approve] [intent...]
+                                            Start a run (returns immediately; the daemon executes); an omitted intent derives from the branch's spec.
+                                            --auto-approve (user only, auto_approvable graphs): the daemon approves the run's gates
   validate <file|template>                  Validate a graph definition file or template
   create --json '<json>'|<file> [--scope project|user]
                                             Validate a definition and write it as a template
@@ -139,8 +141,9 @@ Commands:
 // creates the run store — the daemon's next checkGraphRuns tick begins
 // execution, so this returns immediately and never blocks the caller.
 func graphRun(args []string) {
+	args, autoApprove := cutFlag(args, "--auto-approve")
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: muxcode graph run <template>|--file <path> [spec...]")
+		fmt.Fprintln(os.Stderr, "Usage: muxcode graph run <template>|--file <path> [--auto-approve] [spec...]")
 		os.Exit(1)
 	}
 
@@ -182,13 +185,20 @@ func graphRun(args []string) {
 		fmt.Printf("Active spec set: %s\n", pick.Path)
 		intent = pick.Intent
 	}
-	run, err := bus.CreateGraphRun(bus.BusSession(), g, template, intent)
+	create := bus.CreateGraphRun
+	if autoApprove {
+		create = bus.CreateAutoApprovedGraphRun
+	}
+	run, err := create(bus.BusSession(), g, template, intent)
 	if err != nil {
 		bus.UnpointSpecForLaunch(bus.BusSession(), pick)
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("Started run %s (%s)\n", run.ID, template)
+	if autoApprove {
+		fmt.Println("Gates: auto-approved by the daemon, except never_auto_approve gates")
+	}
 	fmt.Printf("Status: muxcode graph status %s\n", run.ID)
 	if w := bus.UnscopedPhaseGuardWarning(g, intent); w != "" {
 		fmt.Printf("Warning: %s\n", w)
@@ -196,6 +206,21 @@ func graphRun(args []string) {
 	if w := bus.PhaseIdentityWarning(bus.BusSession(), intent); w != "" {
 		fmt.Printf("Warning: %s\n", w)
 	}
+}
+
+// cutFlag removes every occurrence of a boolean flag from args, reporting
+// whether it was present.
+func cutFlag(args []string, flag string) ([]string, bool) {
+	kept := make([]string, 0, len(args))
+	found := false
+	for _, a := range args {
+		if a == flag {
+			found = true
+			continue
+		}
+		kept = append(kept, a)
+	}
+	return kept, found
 }
 
 // requireIntent stops a run whose template interpolates ${spec} or

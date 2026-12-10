@@ -291,17 +291,20 @@ func ApproveGraphGate(session, runID, nodeID string) error {
 			fmt.Sprintf("Graph run %s gate %q: %s", runID, nodeID, deny))
 		return errors.New(deny)
 	}
+	return writeGateApproval(session, runID, nodeID, actor)
+}
+
+// writeGateApproval records actor's release of a gate: the audit row first,
+// then the marker, on one clock reading — see ApproveGraphGate for why both.
+func writeGateApproval(session, runID, nodeID, actor string) error {
 	if err := os.MkdirAll(graphApprovalsDir(session, runID), 0755); err != nil {
 		return err
 	}
-	approvedAt := time.Now().Unix() // one reading, two writers — see doc comment
+	approvedAt := time.Now().Unix()
 	announceGraphActionAt(session, actor, "graph-gate-approved",
 		fmt.Sprintf("Graph run %s gate %q approved by %s", runID, nodeID, actor), approvedAt)
-	if err := atomicWriteJSON(graphApprovalPath(session, runID, nodeID, "approved"),
-		map[string]any{"approved_at": approvedAt, "approved_by": actor}); err != nil {
-		return err
-	}
-	return nil
+	return atomicWriteJSON(graphApprovalPath(session, runID, nodeID, "approved"),
+		map[string]any{"approved_at": approvedAt, "approved_by": actor})
 }
 
 // StepGraphRuns advances every in-flight run one tick.
@@ -1262,12 +1265,18 @@ func approvalHasAudit(session, runID, nodeID, actor string, marker []byte) bool 
 //
 // A marker with no approver is read as ActorUnknown rather than skipped, so it
 // meets CheckGateApprovalAuthority's explicit refusal of unidentified actors.
-func approvalDenial(session string, run *GraphRun, nodeID string, marker []byte) (string, string) {
+// A daemon release (ActorAutoApprove) is judged by autoApproveDenial instead,
+// against graphJSON — the caller's frozen-graph snapshot, or nil to read it.
+func approvalDenial(session string, run *GraphRun, nodeID string, marker, graphJSON []byte) (string, string) {
 	by := approvalGrantedBy(marker)
 	if by == "" {
 		by = ActorUnknown
 	}
-	if deny := CheckGateApprovalAuthority(by, run); deny != "" {
+	if by == ActorAutoApprove {
+		if deny := autoApproveDenial(session, run, nodeID, graphJSON); deny != "" {
+			return by, deny
+		}
+	} else if deny := CheckGateApprovalAuthority(by, run); deny != "" {
 		return by, deny
 	}
 	if !approvalHasAudit(session, run.ID, nodeID, by, marker) {
@@ -1296,7 +1305,7 @@ func approvalDenial(session string, run *GraphRun, nodeID string, marker []byte)
 // re-read every tick, and the node must ask for a fresh approval instead of
 // sitting on a rejected one. A purge that fails holds the gate shut.
 func gateApprovalHolds(session string, run *GraphRun, nodeID string, marker []byte) bool {
-	by, deny := approvalDenial(session, run, nodeID, marker)
+	by, deny := approvalDenial(session, run, nodeID, marker, nil)
 	if deny == "" {
 		return true
 	}
@@ -1343,9 +1352,11 @@ func gateApprovalHolds(session string, run *GraphRun, nodeID string, marker []by
 // GateSelfApprovalKey list that also holds the gate authority may release a
 // hold too (user decision, 2026-11-13, so an agent-launched defect loop runs
 // unattended). The audit row is still required, and ActorUnknown never passes.
+// A run the user launched with gate auto-approval has its holds released by the
+// daemon like its gates (CreateAutoApprovedGraphRun).
 func unverifiedHoldReleased(session string, run *GraphRun, nodeID string) bool {
 	if data, err := os.ReadFile(graphApprovalPath(session, run.ID, nodeID, "approved")); err == nil {
-		if by := approvalGrantedBy(data); !(by == ActorUser || holdReleaseOptedIn(by)) || !approvalHasAudit(session, run.ID, nodeID, by, data) {
+		if by := approvalGrantedBy(data); !holdReleaseAllowed(session, run, nodeID, by) || !approvalHasAudit(session, run.ID, nodeID, by, data) {
 			LogLifecycle(session, "warn", "daemon", "graph-unverified-self-approval",
 				fmt.Sprintf("%s: %s approval by %q refused — an unverified hold needs a person or a role the user opted in (%s), with an audit row", run.ID, nodeID, by, GateSelfApprovalKey))
 			return false
@@ -1378,6 +1389,9 @@ func unverifiedHoldReleased(session string, run *GraphRun, nodeID string) bool {
 	}
 	LogLifecycle(session, "warn", "daemon", "graph-unverified-hold",
 		fmt.Sprintf("%s: %s held — unknown outcome, no unknown edge", run.ID, nodeID))
+	if autoReleaseGate(session, run, nodeID) {
+		return false
+	}
 	_ = SendNoCC(session, NewMessage(graphSender, "edit", "request", "graph-approval",
 		fmt.Sprintf("Graph run %s (%s): %s — approve to continue: muxcode graph approve %s %s",
 			run.ID, runProvenance(run), prompt, run.ID, nodeID), ""))
@@ -1548,6 +1562,9 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeWaiting, nil)
 		LogLifecycle(session, "info", "daemon", "graph-gate-pending",
 			fmt.Sprintf("%s: %s", run.ID, n.ID))
+		if autoReleaseGate(session, run, n.ID) {
+			return
+		}
 		gate := NewMessage(graphSender, "edit", "request", "graph-approval",
 			fmt.Sprintf("Graph run %s (%s) is waiting at human gate %q: %s — approve with: muxcode graph approve %s %s",
 				run.ID, runProvenance(run), n.ID, prompt, run.ID, n.ID), "")

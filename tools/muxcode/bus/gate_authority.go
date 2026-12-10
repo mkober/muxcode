@@ -239,6 +239,10 @@ func readGateConfigKey(path, want string) (string, bool) {
 // path and is never refused. The one exception is the user's own opt-in,
 // GateSelfApprovalKey, which lifts the second rule for the roles it names.
 //
+// ActorAutoApprove is refused whatever the list says: it is the daemon's
+// recorded approver, which approvalDenial judges by autoApproveDenial, and an
+// agent naming itself that (AGENT_ROLE=auto-approve) must not pass for it.
+//
 // ActorUnknown is refused whatever the list says. It means the ancestry probe
 // failed, and BusActorVerified fails closed to it precisely so that callers
 // gating on humanness refuse; honouring it from a configured list would make
@@ -253,6 +257,10 @@ func CheckGateApprovalAuthority(actor string, run *GraphRun) string {
 	if actor == ActorUnknown {
 		return "gate approvals need an identified approver, and who is acting could not be established. " +
 			"Report that the gate is waiting and let the user release it."
+	}
+	if actor == ActorAutoApprove {
+		return "auto-approve is the daemon's own approver on a run the user launched with gate auto-approval — " +
+			"no command may approve as it. Report that the gate is waiting and let the user release it."
 	}
 	actor = NormalizeBusRole(actor)
 	authorized := GateApprovalAuthority()

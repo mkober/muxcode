@@ -172,7 +172,11 @@ func checkGraphGatedDispatch(session string, m Message, deny func(string) string
 	if err != nil {
 		return deny(fmt.Sprintf("its run %q cannot be read", m.GraphRun))
 	}
-	g, err := ReadGraphRunGraph(session, m.GraphRun)
+	graphJSON, err := os.ReadFile(graphDefPath(session, m.GraphRun))
+	var g *Graph
+	if err == nil {
+		g, err = ParseGraph(graphJSON)
+	}
 	if err != nil {
 		return deny(fmt.Sprintf("the frozen graph for run %q cannot be read", m.GraphRun))
 	}
@@ -192,7 +196,7 @@ func checkGraphGatedDispatch(session string, m Message, deny func(string) string
 		if gate.Type != NodeWaitHuman || !g.gateTerritory(byID, gate.ID)[n.ID] {
 			continue
 		}
-		if graphGateApprovalAuthorizes(session, run, gate.ID) {
+		if graphGateApprovalAuthorizes(session, run, gate.ID, graphJSON) {
 			return ""
 		}
 	}
@@ -223,12 +227,14 @@ func dispatchMatchesNode(session string, run *GraphRun, n *Node, m Message) stri
 	return ""
 }
 
-// graphGateApprovalAuthorizes reports whether a gate's approval marker holds.
-func graphGateApprovalAuthorizes(session string, run *GraphRun, gateID string) bool {
+// graphGateApprovalAuthorizes reports whether a gate's approval marker holds,
+// judged against graphJSON — the snapshot the dispatch was matched to — so a
+// graph.json swapped between the two checks cannot split them.
+func graphGateApprovalAuthorizes(session string, run *GraphRun, gateID string, graphJSON []byte) bool {
 	marker, err := os.ReadFile(graphApprovalPath(session, run.ID, gateID, "approved"))
 	if err != nil {
 		return false
 	}
-	_, deny := approvalDenial(session, run, gateID, marker)
+	_, deny := approvalDenial(session, run, gateID, marker, graphJSON)
 	return deny == ""
 }
