@@ -323,6 +323,120 @@ func TestTrackerNoticeOnlyUnderGrant(t *testing.T) {
 	}
 }
 
+// On an --auto-approve run the daemon's approval of the consent gate records
+// the grant, attributed auto-approve and audited, and the run's tracker write
+// is released on it; narrowing the gate authority afterwards withdraws the
+// auto-approval and the grant with it. Negative control: the same graph
+// launched without the flag waits at its consent with no grant.
+func TestAutoApprovedConsentRecordsGrant(t *testing.T) {
+	pinCompiledAuthorities(t)
+	pinActor(t, "")
+	run := createAutoTestRun(t, consentGraph(consentPrompt))
+	step(t, runTestSession, run.ID)
+	step(t, runTestSession, run.ID)
+	if s := nodeState(t, runTestSession, run.ID, "consent"); s != GraphNodeDone {
+		t.Fatalf("consent state %q, want done on the daemon's approval", s)
+	}
+	gr, err := readTrackerGrant(runTestSession, run.ID)
+	if err != nil {
+		t.Fatalf("no grant after the daemon approved the consent: %v", err)
+	}
+	if gr.GrantedBy != ActorAutoApprove {
+		t.Errorf("grant attributed to %q, want %s", gr.GrantedBy, ActorAutoApprove)
+	}
+	if !trackerGrantAudited(runTestSession, gr) {
+		t.Error("the auto-approved grant has no audit row")
+	}
+	if deny := CheckTrackerWriteForMessage(runTestSession, nodeDispatch(t, run, "j")); deny != "" {
+		t.Errorf("a tracker write on the auto-approved grant was refused: %q", deny)
+	}
+
+	pinGateAuthorityConfig(t, "")
+	if deny := CheckTrackerWriteForMessage(runTestSession, nodeDispatch(t, run, "j")); !strings.Contains(deny, "auto-approval no longer stands") {
+		t.Errorf("with the gate authority withdrawn, deny = %q, want the auto-approval refused", deny)
+	}
+
+	pinCompiledAuthorities(t)
+	plain := createTestRun(t, consentGraph(consentPrompt))
+	step(t, runTestSession, plain.ID)
+	if s := nodeState(t, runTestSession, plain.ID, "consent"); s != GraphNodeWaiting {
+		t.Errorf("a run launched without --auto-approve: consent state %q, want waiting", s)
+	}
+	if _, err := readTrackerGrant(runTestSession, plain.ID); err == nil {
+		t.Error("a run launched without --auto-approve holds a grant before anyone approved")
+	}
+}
+
+// Every tracker write in a builtin template is a send to plan — the only role
+// holding the Atlassian and GitHub-issue write authority.
+func TestBuiltinTrackerNodesArePlans(t *testing.T) {
+	for name, raw := range builtinGraphJSON {
+		g, err := ParseGraph([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, n := range g.Nodes {
+			if gatedTrackerWriteActions[n.Action] && NormalizeBusRole(n.Role) != "plan" {
+				t.Errorf("%s: tracker node %q (%s) goes to %q, not plan", name, n.ID, n.Action, n.Role)
+			}
+		}
+	}
+}
+
+// A failed tracker stage never fails the run, even as the template's last
+// node: an advisory node whose outcome no edge names ends where it stands and
+// the run completes, its error kept in the node. Negative control: the same
+// node without the flag fails the run, as any unrouted failure does.
+func TestFailedTrackerStageDoesNotFailTheRun(t *testing.T) {
+	pinCompiledAuthorities(t)
+	for _, tc := range []struct {
+		advisory bool
+		want     string
+	}{{true, GraphRunComplete}, {false, GraphRunFailed}} {
+		g := &Graph{
+			Name:  "stage",
+			Start: "consent",
+			Nodes: []Node{
+				{ID: "consent", Type: NodeWaitHuman, TrackerConsent: true, Message: consentPrompt},
+				{ID: "j", Type: NodeSend, Role: "plan", Action: "jira-write", Advisory: tc.advisory, Message: "Comment merged on story=PBP1-5369"},
+			},
+			Edges: []Edge{{From: "consent", To: "j"}},
+		}
+		run := grantedRunOf(t, g)
+		completeSendNodeWithReply(t, runTestSession, run.ID, "j", "plan", "HTTP 500: transition refused EXIT=1")
+		step(t, runTestSession, run.ID)
+		r, err := ReadGraphRun(runTestSession, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.State != tc.want {
+			t.Errorf("advisory=%v: a failed last tracker write left the run %q, want %q", tc.advisory, r.State, tc.want)
+		}
+		if st, err := ReadNodeStatus(runTestSession, run.ID, "j"); err != nil || st.Outcome != OutcomeFailure {
+			t.Errorf("advisory=%v: the failed write's node %+v (err %v), want outcome failure — its error stays visible", tc.advisory, st, err)
+		}
+	}
+}
+
+// Every tracker write of a template that keeps a tracker in step is advisory,
+// so none of them — a template's last node included — can fail its run.
+func TestBuiltinTrackerStagesAreAdvisory(t *testing.T) {
+	for name, raw := range builtinGraphJSON {
+		g, err := ParseGraph([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !graphHasTrackerConsent(g) {
+			continue
+		}
+		for _, n := range g.Nodes {
+			if gatedTrackerWriteActions[n.Action] && !n.Advisory {
+				t.Errorf("%s: tracker write %q is not advisory — its failure would fail the run", name, n.ID)
+			}
+		}
+	}
+}
+
 // pendingNotices is every run's pending notice records.
 func pendingNotices() (map[string]*trackerNotice, error) {
 	return trackerNoticeRecords(runTestSession, ""), nil
@@ -881,8 +995,25 @@ func TestDefectNoticePayloadBindsItsIssue(t *testing.T) {
 // stage rules — which forbid closing an epic — and names its items only through
 // the resolve step, never ${intent}.
 func TestBuiltinStoryTemplatesKeepTrackerInStep(t *testing.T) {
-	if !strings.Contains(trackerStageRules, "Never move an epic to a done or closed status") {
-		t.Fatal("the stage rules no longer forbid closing an epic")
+	for text, why := range map[string]string{
+		"Never move an epic to a done or closed status":        "forbid closing an epic",
+		"no matching transition = comment the intended status": "fall back to a comment when the workflow lacks the status",
+		"none to act on = reply nothing to do":                 "skip an item the run does not have, such as an epic-less story's epic",
+		"A failed write: report its exact output and carry on": "keep a failed write from stopping the run",
+	} {
+		if !strings.Contains(trackerStageRules, text) {
+			t.Errorf("the stage rules no longer %s", why)
+		}
+	}
+	if !strings.Contains(trackerSubtasksWork, "never a second subtask for a phase that has one") {
+		t.Error("the subtasks stage no longer forbids a duplicate subtask on a re-run")
+	}
+	spec, err := ParseGraph([]byte(builtinGraphJSON["50-spec-to-pr"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := spec.node("tracker-subtasks"); n == nil || !strings.Contains(n.Message, trackerSubtasksWork) {
+		t.Error("50-spec-to-pr no longer gives each phase its subtask")
 	}
 	for _, name := range []string{"10-story-to-spec", "15-story-to-pr", "50-spec-to-pr", "80-pr-review-fix", "90-ci-fix", "110-pr-merge"} {
 		g, err := ParseGraph([]byte(builtinGraphJSON[name]))

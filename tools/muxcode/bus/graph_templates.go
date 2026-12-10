@@ -225,7 +225,7 @@ var builtinGraphJSON = map[string]string{
     {"id": "fetch", "type": "send", "role": "plan", "action": "issue-read", "message": "If the derived id is a GitHub issue, read it (gh issue view <n> --json title,body) and report the requirement text; if it is a Jira story, reply nothing to do — you already read it"},
     {"id": "draft", "type": "send", "role": "plan", "action": "update-docs", "message": "From the story/issue requirements reported upstream, create a requirements doc at docs/requirements/drafts/<ID>-<slug>.md (status field, acceptance criteria as checkboxes, phased plan ending in an integration test phase), then set it as the active spec with: muxcode spec set <path> — report the path"},
     ` + trackerStageNode("jira-update", "Stage SPEC DRAFTED: if there is a story, update its description to match the new requirements doc the draft step wrote (muxcode spec get), keeping content the doc does not cover, and comment the doc's path on it; with no story, reply nothing to do — the issue-update step handles an issue.") + `,
-    {"id": "issue-update", "type": "send", "role": "plan", "action": "issue-write", "message": "` + trackerStageRules + `Stage SPEC DRAFTED: if there is a GitHub issue, comment on it referencing the new requirements doc the draft step wrote (muxcode spec get); with no issue, reply nothing to do."}
+    {"id": "issue-update", "type": "send", "role": "plan", "action": "issue-write", "advisory": true, "message": "` + trackerStageRules + `Stage SPEC DRAFTED: if there is a GitHub issue, comment on it referencing the new requirements doc the draft step wrote (muxcode spec get); with no issue, reply nothing to do."}
   ],
   "edges": [
     {"from": "derive", "to": "fetch-gate"},
@@ -569,7 +569,7 @@ const defectIssueRules = "Keep the active defect's GitHub issue in step under th
 
 // defectIssueStageNode is one issue-write stage of the defect loop.
 func defectIssueStageNode(id, work string) string {
-	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "issue-write", "message": "` + defectIssueRules + work + `"}`
+	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "issue-write", "advisory": true, "message": "` + defectIssueRules + work + `"}`
 }
 
 // trackerConsentEdges wires the resolve step to the consent gate on every
@@ -582,11 +582,12 @@ func trackerConsentEdges(next string) string {
     {"from": "tracker-consent", "to": "` + next + `"}`
 }
 
-// trackerStageNode returns one tracker stage: a plan jira-write carrying
-// trackerStageRules and the stage's work. Plan makes the story, epic and issue
-// writes of a stage in that one request.
+// trackerStageNode returns one tracker stage: an advisory plan jira-write
+// carrying trackerStageRules and the stage's work. Plan makes the story, epic
+// and issue writes of a stage in that one request; a stage that fails — the
+// last of a template included — never fails the run.
 func trackerStageNode(id, work string) string {
-	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "jira-write", "message": "` + trackerStageRules + work + `"}`
+	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "jira-write", "advisory": true, "message": "` + trackerStageRules + work + `"}`
 }
 
 // trackerStageEdges routes a tracker stage to next on every outcome: a tracker

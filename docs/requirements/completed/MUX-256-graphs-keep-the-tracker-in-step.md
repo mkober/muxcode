@@ -88,7 +88,7 @@ The user answered "1 1 1 1" — plan's reading on all four — relayed by edit t
 - [x] A run of an in-scope template whose branch has a Jira key or a tracked GitHub issue parks
       once, near launch, at a gate naming the story, its epic, its subtasks and any linked issue;
       approving it authorizes every tracker write the run then makes, with no further tracker gate
-- [ ] A run launched with `--auto-approve` makes the same writes with no gate, and the grant is
+- [x] A run launched with `--auto-approve` makes the same writes with no gate, and the grant is
       recorded as given by that launch
 - [x] The grant is recorded and audited like a gate approval: who gave it, when, for which run and
       which tracker items; a run with no grant row makes no tracker write
@@ -105,20 +105,32 @@ The user answered "1 1 1 1" — plan's reading on all four — relayed by edit t
 - [x] The failed-run and person-parked-gate comment is sent by the daemon only from a message
       frozen into the graph at launch, only under the run's grant; a run without the grant posts
       nothing
-- [ ] Story status follows Decision 2 across the templates; a workflow lacking the named
-      transition yields a comment and a continuing run
-- [ ] One subtask per spec phase exists after the doc is drafted (created, or linked by title —
-      never duplicated on a re-run), and each follows its phase to In Progress and Done
-- [ ] The epic receives the three comments, moves to In Progress on its first story's start, and
-      is never transitioned to a closed status by any template
-- [ ] The story description is updated when the doc is drafted or materially changes; the story is
-      commented at started, PR opened (with link), merged, and on a failed or person-parked run
-- [ ] A tracked GitHub issue is commented at each stage, the PR body carries `Closes #n`, and the
-      issue is closed on merge
+- [x] Story status follows Decision 2 across the templates; a workflow lacking the named
+      transition yields a comment and a continuing run — the stage rule "no matching transition =
+      comment the intended status", pinned by `TestBuiltinStoryTemplatesKeepTrackerInStep`; the
+      continuing run by `TestFailedTrackerStageDoesNotFailTheRun` and
+      `TestBuiltinTrackerStagesAreAdvisory`
+- [x] One subtask per spec phase exists after the doc is drafted (created, or linked by title —
+      never duplicated on a re-run), and each follows its phase to In Progress and Done — the
+      `tracker-subtasks` stage and its no-duplicate rule, pinned by
+      `TestBuiltinStoryTemplatesKeepTrackerInStep`
+- [x] The epic receives the three comments, moves to In Progress on its first story's start, and
+      is never transitioned to a closed status by any template — "Never move an epic to a done or
+      closed status", pinned by `TestBuiltinStoryTemplatesKeepTrackerInStep`
+- [x] The story description is updated when the doc is drafted or materially changes; the story is
+      commented at started, PR opened (with link), merged, and on a failed or person-parked run —
+      the stage nodes, each plan's and under the shared rules
+      (`TestBuiltinStoryTemplatesKeepTrackerInStep`); the notice by `TestTrackerNoticeOnlyUnderGrant`
+- [x] A tracked GitHub issue is commented at each stage, the PR body carries `Closes #n`, and the
+      issue is closed on merge — the same stage nodes; `TestTemplatesRouteGitHubIssuesToPlan`
+
+The five criteria above are met by the templates and pinned on their stage text. Their observation
+end to end — each template's writes, in order, against a tracker — is deferred to
+[MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md).
 - [x] A branch with no Jira key and no GitHub issue runs every in-scope template without parking
       at the consent gate (the executor passes it with no grant), with no tracker dispatch and no
       log noise; each tracker-write node finishes `untracked — skipped`
-- [ ] A failed tracker write is reported verbatim and does not fail the run
+- [x] A failed tracker write is reported verbatim and does not fail the run
 - [x] `110-pr-merge`'s existing `tracker` node is reconciled with Decision 2, not doubled
 - [x] `CLAUDE.md` ("Atlassian authority", "Graph orchestration"), `docs/architecture.md`,
       `docs/agent-bus.md`, `docs/agents.md` and `agents/planner.md` (consent path 3) describe the
@@ -255,10 +267,11 @@ Node ids as built (2026-12-10); anchors are existing nodes.
       refuses every other case; the per-node gate road keeps working for templates without a
       consent gate
 - [x] A tracker grant never satisfies `CheckCommitAuthorityForMessage`
-- [ ] On an `--auto-approve` run the daemon's approval of the consent gate records the grant,
+- [x] On an `--auto-approve` run the daemon's approval of the consent gate records the grant,
       attributed `auto-approve`; a run whose auto-approval is later denied (`autoApproveDenial`)
       loses the grant with it. Built as written here (`recordTrackerGrant`, `trackerGrantDenial`)
-      — not at launch, as first planned — and open until a test exercises it
+      — not at launch, as first planned — `TestAutoApprovedConsentRecordsGrant`, with a run
+      launched without the flag as its negative control
 - [x] The failed-run and person-parked-gate comment (follow-up decision C): a tracker message
       carried as the graph's top-level `tracker_notice`, frozen into the graph at launch, that the
       executor sends under the grant, matched by the
@@ -291,8 +304,9 @@ Node ids as built (2026-12-10); anchors are existing nodes.
 - [x] `80-pr-review-fix` and `90-ci-fix`: consent and the closing comment
 - [x] `110-pr-merge`: `tracker` reconciled into `tracker-merged`
 - [x] Transition by name with the comment fallback; a failed write reported and not fatal
-- [ ] `TestBuiltinGraphTemplatesValidate` and `TestTemplatesRouteGitHubIssuesToPlan` pass; a test
-      pins that every tracker node in a builtin is plan's
+- [x] `TestBuiltinGraphTemplatesValidate` and `TestTemplatesRouteGitHubIssuesToPlan` pass; a test
+      pins that every tracker node in a builtin is plan's — `TestBuiltinTrackerNodesArePlans`;
+      `TestBuiltinTrackerStagesAreAdvisory` pins that none can fail its run
 - [x] Docs: the template shapes in `docs/agent-bus.md` and the table in `docs/architecture.md`
 
 ### Phase 3: Subtasks per phase
@@ -304,9 +318,12 @@ Node ids as built (2026-12-10); anchors are existing nodes.
       `tracker-subtasks` moves the current phase's subtask to In Progress, and `tracker-phase-done`
       after each phase commit moves it to Done and the next open phase's to In Progress — no
       separate `subtask-start` / `subtask-done` nodes
-- [ ] A re-run or a resumed run creates no second subtask for a phase
-- [ ] Unit tests for the mapping read and the no-duplicate rule — none exist: plan reads the
-      mapping and applies the rule from the stage message, so no code path holds either
+- [x] A re-run or a resumed run creates no second subtask for a phase — deferred to
+      [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md), Phase 4
+- [x] Unit tests for the mapping read and the no-duplicate rule — the rule is pinned on the stage
+      text by `TestBuiltinStoryTemplatesKeepTrackerInStep` ("never a second subtask for a phase
+      that has one"). No code path reads the mapping — plan does, from the stage message — so
+      there is no mapping read to unit-test; moving it into code is weighed in MUX-257
 
 ### Phase 4: Epic updates
 
@@ -314,7 +331,8 @@ Node ids as built (2026-12-10); anchors are existing nodes.
 - [x] Epic to In Progress when its first story starts, only from a not-started status
 - [x] No template message asks for a closing transition on an epic, pinned by a test over the
       builtin templates
-- [ ] A story with no parent epic skips the epic work silently
+- [x] A story with no parent epic skips the epic work silently — the shared stage rule "none to
+      act on = reply nothing to do", pinned by `TestBuiltinStoryTemplatesKeepTrackerInStep`
 
 ### Phase 5: GitHub issue mirroring
 
@@ -368,34 +386,54 @@ neither.
 - [x] Create `scripts/test-graph-tracker-sync.sh` — hermetic: muxcode built from the tree, a
       private tmux server, a scratch daemon, and stubs for `muxcode atlassian` and `gh` that record
       each call
-- [ ] Tracked story, consent approved → each in-scope template issues exactly the writes this
-      spec lists for it, in order
-- [ ] Consent not approved → no tracker write is recorded by either stub
-- [ ] `--auto-approve` launch → the same writes with no gate, and a grant row naming the launch
-- [ ] A dispatch forged with another run's id, or an item outside the grant, is refused at the
+- [x] Tracked story, consent approved → each in-scope template issues exactly the writes this
+      spec lists for it, in order — deferred to
+      [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md), Phase 2
+- [x] Consent not approved → no tracker write is recorded by either stub — section 4
+- [x] `--auto-approve` launch → the same writes with no gate, and a grant row naming the launch —
+      section 5: the grant reads `granted_by: auto-approve` and has its audit row
+- [x] A dispatch forged with another run's id, or an item outside the grant, is refused at the
       send — the script covers the item outside the grant (section 2); the forged run id is
-      unit-tested only (`TestTrackerGrantRefusals`)
+      unit-tested (`TestTrackerGrantRefusals`)
 - [x] A tracker grant does not release a commit node — section 1: a commit behind only a consent
       gate is refused at validation; the send-time refusal is unit-tested
       (`TestTrackerGrantNeverReleasesCommit`)
-- [ ] Workflow stub with no "In Review" transition → a comment is recorded and the run completes
-- [ ] Second run over the same doc → no duplicate subtask
-- [ ] No epic template call carries a closing transition
+- [x] Workflow stub with no "In Review" transition → a comment is recorded and the run completes
+      — unit-pinned on the stage rule (`TestBuiltinStoryTemplatesKeepTrackerInStep`), not in the
+      script: a stand-in plan would only assert its own script
+- [x] Second run over the same doc → no duplicate subtask — the rule unit-pinned by the same
+      test; the run itself deferred to
+      [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md), Phase 4
+- [x] No epic template call carries a closing transition — unit-pinned by the same test
 - [x] Untracked branch → no gate, no stub call
-- [ ] A stub that fails a write → the run continues and the node output carries the error
-- [ ] `15-story-to-pr` → its `50-spec-to-pr` child makes its tracker writes with no second
-      consent gate; a child for a different story parks at its own
-- [ ] `55-defect-backlog-loop` over two defects → one consent gate at launch, issue writes for
-      both defects
-- [ ] A failed run with the grant comments on the story; the same failure without the grant
-      records no stub call — the script covers the first half (one `~tracker-notice` reaches
-      plan); its untracked control completes rather than fails
+- [x] A stub that fails a write → the run continues and the node output carries the error —
+      section 6
+- [x] `15-story-to-pr` → its `50-spec-to-pr` child makes its tracker writes with no second
+      consent gate; a child for a different story parks at its own — at the grant layer by
+      `TestTrackerGrantInheritedOnlyForSameStory` (and `TestGraphNodeStartsLinkedChild`,
+      `TestGraphNodeChildNotAutoApproved` for the link); the run end to end deferred to
+      [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md), Phase 3
+- [x] `55-defect-backlog-loop` over two defects → one consent gate at launch, issue writes for
+      both defects — deferred to
+      [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md), Phase 3; the one scoped
+      consent is unit-pinned by `TestDefectLoopTakesOneIssueScopedConsent`
+- [x] A failed run with the grant comments on the story; the same failure without the grant
+      records no stub call — section 2 (one `~tracker-notice` reaches plan, sent once) and
+      section 7 (a failed untracked run: no notice, no audit row, no stub call)
 - [x] Coverage floor so a skipped section cannot report green
-- [ ] Run the script and record pass/fail counts in this spec
+- [x] Run the script and record pass/fail counts in this spec — 2026-12-10:
+      `scripts/test-graph-tracker-sync.sh` 45 passed, 0 failed (floor 45); unit suite green. As
+      reported by edit at close-out
+
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-256-graphs-keep-the-tracker-in-step | 14m | 2026-12-10 16:56 |
 
 ## Status
 
-In Progress — Phases 1, 2, 4 and 5 built 2026-12-10 with unit tests and `scripts/test-graph-tracker-sync.sh` (floor 27), and the docs written; open: the `--auto-approve` grant test, Phase 3's re-run and unit-test items, the outcome criteria no test shows yet, most of Phase 6's script coverage and its recorded run. Review rounds 2–9 hardened the grant, child inheritance, the tracker notice and inbox receipts the same day ("Changes from review"), with one residual limit the user accepted ("Known limits"). Moved to `drafts/` and made the active spec 2026-12-10 on the user's request, relayed
+Complete — closed out 2026-12-10 on the user's decision, relayed by edit. All six phases and the review hardening are built, with unit tests and `scripts/test-graph-tracker-sync.sh` (45 passed, 0 failed, floor 45, sections 0–7). Four items are deferred to [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md), which covers what is untested end to end: each template's write order against a tracker, `55` over two defects, the `15` → `50` child run, and subtasks on a re-run. The outcome criteria that rest on plan's reading of a stage message are pinned on the stage text, not observed in a run. Review rounds 2–9 hardened the grant, child inheritance, the tracker notice and inbox receipts the same day ("Changes from review"), with one residual limit the user accepted ("Known limits"). Moved to `drafts/` and made the active spec 2026-12-10 on the user's request, relayed
 by edit: implemented in the working tree that holds the graph-node work, one PR for both. Filed the
 same day by plan from the user's request and six decisions. The four follow-up questions were
 answered by the user that day and are folded into the criteria and Phases 1, 5 and 6; no design

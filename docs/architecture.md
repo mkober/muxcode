@@ -1037,7 +1037,7 @@ it (a daemon still running an older build, or a line written straight into plan'
 judged at all.
 
 **The run-level tracker grant — one consent per run**
-([MUX-256](requirements/drafts/MUX-256-graphs-keep-the-tracker-in-step.md), `bus/tracker_grant.go`).
+([MUX-256](requirements/completed/MUX-256-graphs-keep-the-tracker-in-step.md), `bus/tracker_grant.go`).
 A graph that keeps a story's tracker in step makes many tracker writes — a status move, a
 description update, a comment at each stage. A gate before each would ask the same question a dozen
 times, so the user's decision of 2026-12-10 is one consent per run: a `wait_human` gate marked

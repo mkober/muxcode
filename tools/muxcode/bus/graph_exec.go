@@ -3218,7 +3218,11 @@ func successorsAllHumanGates(g *Graph, byID map[string]*Node, nodeID string) boo
 
 // routeFinishedNodes fires the outgoing edges of every finished node not
 // yet routed, arming targets (and re-arming finished loop targets). A
-// failure outcome with no live edge fails the whole run.
+// failure outcome with no live edge fails the whole run — except at an
+// advisory node, which ends where it stands on any outcome its edges do not
+// name, neither failing the run nor holding it for approval: a tracker update
+// that could not be made is reported in its output, and the run goes on
+// (MUX-256).
 func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string]*Node, statuses map[string]*GraphNodeStatus) {
 	for id, st := range statuses {
 		if st.Routed || (st.State != GraphNodeDone && st.State != GraphNodeFailed) {
@@ -3230,6 +3234,10 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 			if e.From == id && edgeOutcome(e) == st.Outcome {
 				matching = append(matching, e)
 			}
+		}
+		if n := byID[id]; len(matching) == 0 && n != nil && n.Advisory {
+			_ = MutateNodeStatus(session, run.ID, id, func(s *GraphNodeStatus) { s.Routed = true })
+			continue
 		}
 		// Unknown outcome with no explicit unknown edge: held for approval
 		// rather than assumed successful, unless a human gate is next anyway.

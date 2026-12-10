@@ -2751,7 +2751,7 @@ active defect's tracking issue, so an `--auto-approve` launch is that consent
 
 A graph that keeps a story's Jira items and GitHub issue in step takes **one consent per run** for
 all of its tracker writes, instead of a gate before each
-([MUX-256](requirements/drafts/MUX-256-graphs-keep-the-tracker-in-step.md)). The consent is a
+([MUX-256](requirements/completed/MUX-256-graphs-keep-the-tracker-in-step.md)). The consent is a
 `wait_human` gate; approving it records a grant that every later tracker write of the run is checked
 against at the send. The design and its limits are in
 [Architecture](architecture.md#graph-orchestration-control-plane), "The run-level tracker grant".

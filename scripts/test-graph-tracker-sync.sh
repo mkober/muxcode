@@ -24,6 +24,17 @@
 #   3  control — untracked: the consent passes without a person, the writes
 #      finish untracked without reaching plan, the run completes, nothing is
 #      written
+#   4  consent never approved: nothing reaches plan, no grant, no stub call
+#   5  --auto-approve launch as the user: the daemon's approval records a grant
+#      attributed auto-approve and audited; the stage's write is executed
+#   6  the stub fails a write: the advisory stage fails with the error in its
+#      output, and the run goes on and completes
+#   7  control — a failed untracked run sends no notice and calls no stub
+#
+# Plan-judgment cases (workflow fallback comment, no duplicate subtask, epic
+# never closed) are pinned on the stage text by
+# TestBuiltinStoryTemplatesKeepTrackerInStep: a stand-in plan would only
+# assert its own script.
 #
 # Usage: bash scripts/test-graph-tracker-sync.sh
 set -uo pipefail
@@ -31,7 +42,7 @@ export MUXCODE_CONSUMER_GUARD=0 # plan is played by reading its inbox, which no 
 
 PASS=0
 FAIL=0
-EXPECTED_PASS=27
+EXPECTED_PASS=45
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq is required"; exit 2; }
 command -v go >/dev/null 2>&1 || { echo "SKIP: go is required"; exit 2; }
@@ -69,7 +80,11 @@ CALLS="$WORK/tracker.calls"
 : >"$CALLS"
 cat >"$WORK/shim/muxcode" <<EOF
 #!/usr/bin/env bash
-if [ "\${1:-}" = atlassian ]; then echo "atlassian \$*" >>"$CALLS"; exit 0; fi
+if [ "\${1:-}" = atlassian ]; then
+  echo "atlassian \$*" >>"$CALLS"
+  if [ -f "$WORK/stub-fail" ]; then echo "HTTP 500: stub failure"; exit 1; fi
+  exit 0
+fi
 exec "$MUX" "\$@"
 EOF
 cat >"$WORK/shim/gh" <<EOF
@@ -112,6 +127,28 @@ cat >"$WORK/commit.json" <<'EOF'
    {"id": "consent", "type": "wait_human", "tracker_consent": true, "message": "Approve keeping the tracker in step"},
    {"id": "c", "type": "send", "role": "commit", "action": "commit", "message": "Stage and commit the change"}],
  "edges": [{"from": "consent", "to": "c"}]}
+EOF
+# resolve → consent → advisory write j → next: the shape of a template's
+# tracker stage; auto_approvable so section 5 can launch it --auto-approve.
+cat >"$WORK/stage.json" <<'EOF'
+{"name": "tracker-stage", "start": "resolve", "auto_approvable": true,
+ "nodes": [
+   {"id": "resolve", "type": "send", "role": "plan", "action": "story-read", "message": "Report the run's tracker items"},
+   {"id": "consent", "type": "wait_human", "tracker_consent": true, "message": "Approve keeping the tracker in step. Items: ${output:resolve}"},
+   {"id": "j", "type": "send", "role": "plan", "action": "jira-write", "advisory": true, "message": "Comment started on story=PBP1-5369"},
+   {"id": "next", "type": "send", "role": "plan", "action": "update-docs", "message": "Carry on with the run"}],
+ "edges": [{"from": "resolve", "to": "consent"}, {"from": "consent", "to": "j"},
+           {"from": "j", "to": "next"}, {"from": "j", "to": "next", "outcome": "failure"}]}
+EOF
+# resolve → consent → a step that fails, under a tracker_notice.
+cat >"$WORK/fail.json" <<'EOF'
+{"name": "tracker-fail", "start": "resolve",
+ "tracker_notice": "Comment on story=PBP1-5369 that this run stopped and needs a person.",
+ "nodes": [
+   {"id": "resolve", "type": "send", "role": "plan", "action": "story-read", "message": "Report the run's tracker items"},
+   {"id": "consent", "type": "wait_human", "tracker_consent": true, "message": "Approve keeping the tracker in step. Items: ${output:resolve}"},
+   {"id": "x", "type": "send", "role": "plan", "action": "fail-step", "message": "Do the step that fails"}],
+ "edges": [{"from": "resolve", "to": "consent"}, {"from": "consent", "to": "x"}]}
 EOF
 
 use_bus() {
@@ -166,11 +203,15 @@ plan_act() {
     story-read) reply="$RESOLVE_REPLY EXIT=0" ;;
     jira-write|issue-write)
       if [ "$from" = daemon ] && printf '%s' "$origin" | grep -q '^Origin: graph run [^ ]* · node [^ ]*'; then
-        PATH="$WORK/shim:$PATH" muxcode atlassian jira comment PBP1-5369 "in step"
-        reply="plan: $action executed. EXIT=0"
+        if out=$(PATH="$WORK/shim:$PATH" muxcode atlassian jira comment PBP1-5369 "in step" 2>&1); then
+          reply="plan: $action executed. EXIT=0"
+        else
+          reply="plan: $action failed: $out EXIT=1"
+        fi
       else
         reply="DECLINED - no consent path covers $from. EXIT=1"
       fi ;;
+    fail-step) reply="plan: $action failed. EXIT=1" ;;
     *) reply="plan: $action done. EXIT=0" ;;
   esac
   AGENT_ROLE=plan "$BIN" send "$target" "$action" "$reply" --type response --reply-to "$id" >>"$WORK/plan-replies.log" 2>&1
@@ -253,6 +294,83 @@ if [ -n "$RID3" ] && wait_until 20 plan_has 1; then
   [ "$(writes)" -eq "$before" ] && ok "3: nothing was written" || fail "3: $(($(writes) - before)) writes recorded"
 else
   fail "3: the run never reached plan's resolve step"; for _ in 1 2 3 4; do fail "3: (skipped)"; done
+fi
+
+# --- 4. Consent never approved -----------------------------------------------
+echo "-- 4: tracked, the consent never approved — nothing is written"
+RESOLVE_REPLY="TRACKED story=PBP1-5369 issue=#42"
+before=$(writes)
+RID4="$(start_run --file "$WORK/sync.json")"
+if [ -n "$RID4" ] && wait_until 20 plan_has 1; then
+  play_plan
+  wait_until 20 node_is "$RID4" consent waiting && ok "4: the consent waits for a person" \
+    || fail "4: consent is $(node_field "$RID4" consent state), want waiting"
+  if wait_until 5 plan_has 1; then fail "4: a request reached plan behind an unapproved consent"; else ok "4: nothing reaches plan while the consent waits"; fi
+  [ ! -f "$BD/graphs/$RID4/tracker-grant.json" ] && ok "4: no grant without an approval" || fail "4: a grant exists unapproved"
+  as_user graph cancel "$RID4"
+  wait_until 20 run_is "$RID4" canceled && [ "$(writes)" -eq "$before" ] \
+    && ok "4: canceled unapproved, no stub call recorded" || fail "4: run $(run_state "$RID4"), $(($(writes) - before)) writes"
+else
+  fail "4: the run never reached plan's resolve step"; for _ in 1 2 3; do fail "4: (skipped)"; done
+fi
+
+# --- 5. --auto-approve is the consent ------------------------------------------
+echo "-- 5: --auto-approve — the daemon's approval is the grant"
+before=$(writes)
+as_user graph run --file "$WORK/stage.json" --auto-approve
+RID5=$(grep -o 'Started run [^ ]*' "$WORK/as-user.out" | awk '{print $3}')
+if [ -n "$RID5" ] && wait_until 20 plan_has 1; then
+  ok "5: the user launched the run --auto-approve"
+  play_plan
+  wait_until 20 node_is "$RID5" consent done && ok "5: the consent passed with no person at it" \
+    || fail "5: consent is $(node_field "$RID5" consent state)"
+  GRANT5="$BD/graphs/$RID5/tracker-grant.json"
+  wait_until 20 test -f "$GRANT5"
+  [ "$(jq -r .granted_by "$GRANT5" 2>/dev/null)" = auto-approve ] && ok "5: the grant is attributed auto-approve" \
+    || fail "5: grant: $(cat "$GRANT5" 2>/dev/null)"
+  logged graph-tracker-grant "$RID5" && ok "5: the grant has its audit row" || fail "5: no graph-tracker-grant row for $RID5"
+  wait_until 20 plan_has 1 && play_plan
+  [ "$(($(writes) - before))" -eq 1 ] && ok "5: plan executed the stage's write" || fail "5: $(($(writes) - before)) writes, want 1"
+  wait_until 20 plan_has 1 && play_plan
+  wait_until 20 run_is "$RID5" complete && ok "5: the run completes" || fail "5: the run is $(run_state "$RID5")"
+else
+  fail "5: launch: $(cat "$WORK/as-user.out" 2>/dev/null | head -3)"; for _ in 1 2 3 4 5; do fail "5: (skipped)"; done
+fi
+
+# --- 6. A failed tracker write never stops the run ------------------------------
+echo "-- 6: the stub fails the write — the run goes on"
+RESOLVE_REPLY="TRACKED story=PBP1-5369"
+RID6="$(start_run --file "$WORK/stage.json")"
+if [ -n "$RID6" ] && wait_until 20 plan_has 1; then
+  play_plan
+  wait_until 20 node_is "$RID6" consent waiting && as_user graph approve "$RID6" consent
+  touch "$WORK/stub-fail"
+  wait_until 20 plan_has 1 && play_plan
+  rm -f "$WORK/stub-fail"
+  wait_until 20 node_is "$RID6" j failed && ok "6: the stage's node failed" || fail "6: j is $(node_field "$RID6" j state)"
+  node_field "$RID6" j output | grep -q "HTTP 500" && ok "6: the node output carries the stub's error" \
+    || fail "6: j output: $(node_field "$RID6" j output | head -c 200)"
+  wait_until 20 plan_has 1 && play_plan
+  wait_until 20 node_is "$RID6" next done && ok "6: the run went on to its next step" || fail "6: next is $(node_field "$RID6" next state)"
+  wait_until 20 run_is "$RID6" complete && ok "6: the run completes" || fail "6: the run is $(run_state "$RID6")"
+else
+  fail "6: the run never reached plan's resolve step"; for _ in 1 2 3; do fail "6: (skipped)"; done
+fi
+
+# --- 7. A failed run with no grant writes nothing --------------------------------
+echo "-- 7: control — a failed untracked run sends no notice"
+RESOLVE_REPLY="UNTRACKED"
+before=$(writes)
+RID7="$(start_run --file "$WORK/fail.json")"
+if [ -n "$RID7" ] && wait_until 20 plan_has 1; then
+  play_plan
+  wait_until 20 plan_has 1 && play_plan
+  wait_until 20 run_is "$RID7" failed && ok "7: the run fails at its step" || fail "7: the run is $(run_state "$RID7")"
+  if wait_until 5 plan_has 1; then fail "7: a request reached plan after the untracked failure"; else ok "7: no notice reaches plan"; fi
+  logged graph-tracker-notice "$RID7" && fail "7: a notice was audited for an untracked run" || ok "7: no notice audited"
+  [ "$(writes)" -eq "$before" ] && ok "7: no stub call recorded" || fail "7: $(($(writes) - before)) writes"
+else
+  fail "7: the run never reached plan's resolve step"; for _ in 1 2 3; do fail "7: (skipped)"; done
 fi
 
 tmux list-sessions -F '#S' 2>/dev/null | grep -q "^tracker-sync-main-$$" \

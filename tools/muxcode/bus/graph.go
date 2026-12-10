@@ -57,6 +57,8 @@ type Node struct {
 	TrackerConsent bool   `json:"tracker_consent,omitempty"` // wait_human: its approval is the run's tracker grant — see tracker_grant.go
 	TrackerScope   string `json:"tracker_scope,omitempty"`   // tracker_consent: "" for the items the gate names, TrackerScopeDefectIssues for a class
 
+	Advisory bool `json:"advisory,omitempty"` // its failure is recorded, never fatal: with no edge for its outcome it ends quietly — see routeFinishedNodes
+
 	Graph    string `json:"graph,omitempty"`    // graph: template the node starts
 	Subgraph *Graph `json:"subgraph,omitempty"` // graph: that template, frozen at run creation — see freezeSubgraphs
 

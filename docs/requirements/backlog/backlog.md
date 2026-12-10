@@ -161,6 +161,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-257`](./MUX-257-tracker-sync-end-to-end-coverage.md) | Tracker Sync Is Not Exercised End to End Through the Builtin Templates | Medium | [MUX-256](../completed/MUX-256-graphs-keep-the-tracker-in-step.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
 | [`MUX-011`](./MUX-011-opencode-plugin-hook-bridge.md) | OpenCode Plugin Hook Bridge | High | — |
@@ -427,6 +428,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-253`](../completed/MUX-253-idle-rescue-times-out-an-agent-waiting-on-a-background-shell.md) | The Idle Rescue Times Out a Claude Agent Waiting on Its Own Background Shell |
 | [`MUX-254`](../completed/MUX-254-tmux-server-fd-exhaustion-fails-spawns-as-exit-status-1.md) | A tmux Server Out of File Descriptors Fails Spawns as a Bare "exit status 1" |
 | [`MUX-255`](../completed/MUX-255-listener-consumes-a-message-the-agent-never-reads.md) | The Inbox Listener Consumes a Message the Agent Never Reads |
+| [`MUX-256`](../completed/MUX-256-graphs-keep-the-tracker-in-step.md) | Graphs Keep Jira and GitHub Issues in Step With the Work |
 
 ## Ideas without specs
 
