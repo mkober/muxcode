@@ -139,19 +139,17 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
-| 1 | 2 | [`MUX-255`](./MUX-255-listener-consumes-a-message-the-agent-never-reads.md) | A Claude agent's inbox listener consumes a delegated message the agent then never reads; the request ends `no-answer` and diagnose reads healthy | High | — |
-| 2 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 3 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 4 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 5 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 6 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 2 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 3 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 4 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 5 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 
 ### Reliability & observability
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
 | [`MUX-242`](./MUX-242-session-memory-footprint-has-no-reclamation-path.md) | A Session's Memory Footprint Only Grows — the Largest Consumers Have No Reclamation Path | Medium | — |
-| [`MUX-255`](./MUX-255-listener-consumes-a-message-the-agent-never-reads.md) | The Inbox Listener Consumes a Message the Agent Never Reads | High | — |
 | [`MUX-125`](./MUX-125-usage-and-billing-modal.md) | Usage and Billing Modal | Medium | — |
 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-Agent Turn Budget — Attribute, Then Fix | High | — |
 | [`MUX-249`](./MUX-249-verify-closed-form-startup-bounded-against-live-local-model.md) | Verify the Closed-Form Startup Is Bounded Against a Live Local Model (task; needs Ollama) | Low | [MUX-110](../completed/MUX-110-harness-startup-tool-loop-exhaustion.md) |
@@ -428,6 +426,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-252`](../completed/MUX-252-pr-created-with-spec-still-in-drafts.md) | A PR Is Created With Its Spec Still in Drafts |
 | [`MUX-253`](../completed/MUX-253-idle-rescue-times-out-an-agent-waiting-on-a-background-shell.md) | The Idle Rescue Times Out a Claude Agent Waiting on Its Own Background Shell |
 | [`MUX-254`](../completed/MUX-254-tmux-server-fd-exhaustion-fails-spawns-as-exit-status-1.md) | A tmux Server Out of File Descriptors Fails Spawns as a Bare "exit status 1" |
+| [`MUX-255`](../completed/MUX-255-listener-consumes-a-message-the-agent-never-reads.md) | The Inbox Listener Consumes a Message the Agent Never Reads |
 
 ## Ideas without specs
 

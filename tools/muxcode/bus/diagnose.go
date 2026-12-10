@@ -25,6 +25,8 @@ type DiagnosticReport struct {
 	DaemonState DaemonStateEvidence `json:"daemon_state"`
 	// InFlightTasks is a consumer-visible JSON field (`diagnose --json`).
 	InFlightTasks []InFlightTaskEvidence `json:"in_flight_tasks"`
+	// RescuedTasks is a consumer-visible JSON field (`diagnose --json`, MUX-255).
+	RescuedTasks []RescuedTaskEvidence `json:"rescued_tasks,omitempty"`
 	// TmuxServer is a consumer-visible JSON field (`diagnose --json`, MUX-254).
 	TmuxServer TmuxServerEvidence  `json:"tmux_server"`
 	Timeline   []TimelineEvent     `json:"timeline"`
@@ -77,6 +79,21 @@ type InFlightTaskEvidence struct {
 	Redrives       int    `json:"redrives"`
 	WatchdogGaveUp bool   `json:"watchdog_gave_up"`
 	LiveWork       string `json:"live_work,omitempty"`
+}
+
+// RescuedTaskEvidence is an unanswered request to the diagnosed role that the
+// daemon's idle rescue re-queued or gave up on — an idle-task-retry or
+// idle-task-rescue row naming it — within diagnoseRescueWindowSecs (MUX-255).
+// Rescued is true once a rescue row names it: the task was timed out and the
+// requester sent no-answer. Received is a delivery receipt on the request.
+type RescuedTaskEvidence struct {
+	ID       string `json:"id"`
+	From     string `json:"from"`
+	Action   string `json:"action"`
+	Status   string `json:"status"`
+	AgeSecs  int64  `json:"age_secs"`
+	Rescued  bool   `json:"rescued"`
+	Received bool   `json:"received"`
 }
 
 // AgentStateEvidence captures the current state of the agent process and pane.
@@ -367,6 +384,7 @@ func CollectEvidenceWith(session, role string, tmux TmuxServerEvidence) Diagnost
 		NotifyState:   CollectNotifyState(session, role),
 		DaemonState:   CollectDaemonState(session),
 		InFlightTasks: CollectInFlightTasks(session, role),
+		RescuedTasks:  CollectRescuedTasks(session, role),
 		TmuxServer:    tmux,
 	}
 }
@@ -405,6 +423,104 @@ func CollectInFlightTasks(session, role string) []InFlightTaskEvidence {
 		out = append(out, ev)
 	}
 	return out
+}
+
+// diagnoseRescueWindowSecs bounds how far back the idle rescue's rows are read:
+// a rescue an hour old is history the operator has already seen, not a loss
+// still unexplained.
+const diagnoseRescueWindowSecs = 3600
+
+// CollectRescuedTasks lists the unanswered requests to role that the idle
+// rescue re-queued or gave up on within diagnoseRescueWindowSecs, oldest row
+// first. Rows written before the rescue named its task carry no id and are
+// skipped.
+func CollectRescuedTasks(session, role string) []RescuedTaskEvidence {
+	rows, _ := ReadLifecycleLog(session)
+	now := time.Now().Unix()
+	rescued := map[string]bool{}
+	var ids []string
+	for _, r := range rows {
+		if r.Event != "idle-task-retry" && r.Event != "idle-task-rescue" {
+			continue
+		}
+		if now-r.TS > diagnoseRescueWindowSecs || !strings.HasPrefix(r.Detail, role+" idle ") {
+			continue
+		}
+		id := rescueRowTaskID(r.Detail)
+		if id == "" {
+			continue
+		}
+		if _, seen := rescued[id]; !seen {
+			ids = append(ids, id)
+		}
+		rescued[id] = rescued[id] || r.Event == "idle-task-rescue"
+	}
+	var out []RescuedTaskEvidence
+	var roleLog []Message
+	logRead := false
+	for _, id := range ids {
+		t, err := ReadTask(session, id)
+		if err != nil || t.Status == TaskCompleted {
+			continue
+		}
+		ds, dsErr := ReadDeliveryStatus(session, id)
+		if dsErr == nil && ds.Status == StatusResponded {
+			continue
+		}
+		if !logRead {
+			roleLog, logRead = readLogForRole(session, role, 200), true
+		}
+		if _, answered := taskAnsweredIn(session, t, roleLog); answered {
+			continue
+		}
+		out = append(out, RescuedTaskEvidence{
+			ID: id, From: t.From, Action: t.Action, Status: t.Status, AgeSecs: now - t.SentAt,
+			Rescued: rescued[id], Received: dsErr == nil && ds.AckedAt > 0,
+		})
+	}
+	return out
+}
+
+// IdleRescueRowDetail is the detail of the daemon's idle-task-retry row, or
+// its idle-task-rescue row once the retry is exhausted. It ends with the task
+// id, which rescueRowTaskID reads back — the two share this one format.
+func IdleRescueRowDetail(t Task, idleSecs int64, exhausted bool) string {
+	if exhausted {
+		return fmt.Sprintf("%s idle with unresponded task %s from %s (idle %ds, retry exhausted, task %s)",
+			t.To, t.Action, t.From, idleSecs, t.ID)
+	}
+	return fmt.Sprintf("%s idle with unresponded task %s from %s — re-queuing (idle %ds, task %s)",
+		t.To, t.Action, t.From, idleSecs, t.ID)
+}
+
+// IdleRescueRowIDs returns the task IDs the lifecycle log holds an
+// idle-task-rescue row for — the terminal evidence CollectRescuedTasks reads —
+// in one read. An unreadable log is an error, never "none".
+func IdleRescueRowIDs(session string) (map[string]bool, error) {
+	rows, err := ReadLifecycleLog(session)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, r := range rows {
+		if r.Event == "idle-task-rescue" {
+			if id := rescueRowTaskID(r.Detail); id != "" {
+				ids[id] = true
+			}
+		}
+	}
+	return ids, nil
+}
+
+// rescueRowTaskID is the task id an idle-task-retry or idle-task-rescue row
+// ends with (", task <id>)"), or "" for a row that names none.
+func rescueRowTaskID(detail string) string {
+	const marker = ", task "
+	i := strings.LastIndex(detail, marker)
+	if i < 0 {
+		return ""
+	}
+	return strings.TrimSuffix(detail[i+len(marker):], ")")
 }
 
 // --- Phase 2: Lifecycle timeline analysis ---
@@ -640,6 +756,7 @@ var diagnosticChecks = []DiagnosticCheck{
 	checkPendingInputBlocking,
 	checkWakeBlockedByTask,
 	checkConsumedUnanswered,
+	checkRescuedUnanswered,
 	checkActiveWithStaleMessages,
 	checkNoActionableMessages,
 	checkDaemonVersionMismatch,
@@ -1283,6 +1400,66 @@ func checkConsumedUnanswered(report *DiagnosticReport) *DiagnosticFinding {
 	}
 }
 
+// checkRescuedUnanswered reports requests the idle rescue retried or gave up
+// on, never answered, while the role's inbox reads 0: the role consumed them
+// and acted on none (MUX-255). On 2026-12-08 commit lost two requests this
+// way — its listener consumed each into an output file the agent never read —
+// and diagnose read commit healthy: the listener's receipt satisfied the
+// receipt-gap check, the empty inbox every inbox check, and the rescue had
+// already timed each task out of checkConsumedUnanswered's in-flight list.
+// Critical once a rescue gave up (the requester holds a no-answer, the request
+// is lost); a retry alone is a warning. A task checkConsumedUnanswered already
+// reports is not repeated.
+func checkRescuedUnanswered(report *DiagnosticReport) *DiagnosticFinding {
+	if report.InboxState.MessageCount != 0 {
+		return nil
+	}
+	reported := map[string]bool{}
+	for _, t := range report.InFlightTasks {
+		if t.Received && t.Stalled && t.AnsweredBy == "" {
+			reported[t.ID] = true
+		}
+	}
+	var lost []RescuedTaskEvidence
+	for _, t := range report.RescuedTasks {
+		if !reported[t.ID] {
+			lost = append(lost, t)
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	severity := "warning"
+	var ids, evidence []string
+	for _, t := range lost {
+		ids = append(ids, t.ID)
+		what := "re-queued by idle-task-retry"
+		if t.Rescued {
+			severity = "critical"
+			what = "given up by idle-task-rescue, the requester sent no-answer"
+		}
+		receipt := "no receipt"
+		if t.Received {
+			receipt = "receipted, so consumed"
+		}
+		evidence = append(evidence, fmt.Sprintf("Request %s (%s→%s:%s, %ds old, task %s) — %s; %s; never answered",
+			t.ID, t.From, report.Role, t.Action, t.AgeSecs, t.Status, what, receipt))
+	}
+	evidence = append(evidence, fmt.Sprintf("%s's inbox reads 0: nothing is left for it to read", report.Role))
+	return &DiagnosticFinding{
+		Severity:    severity,
+		FailureMode: "rescued-unanswered",
+		Summary: fmt.Sprintf("%s consumed %d request(s) it never answered (%s) — its inbox reads 0, so `muxcode inbox` shows nothing",
+			report.Role, len(lost), strings.Join(ids, ", ")),
+		Evidence: evidence,
+		Remediation: []string{
+			fmt.Sprintf("Re-send each lost request to %s; its text is the task's payload (muxcode tasks)", report.Role),
+			fmt.Sprintf("Check %s runs a listener that only waits (MUX-255): muxcode version, then muxcode upgrade-daemons and muxcode reload %s if it is older", report.Role, report.Role),
+			fmt.Sprintf("Look at the %s pane: after its listener completed, did it run `muxcode inbox`?", report.Role),
+		},
+	}
+}
+
 // checkActiveWithStaleMessages detects when an agent appears "active" (not idle)
 // but has unnotified actionable messages for a long time. Neither Notify() nor
 // the daemon's checkIdleAgents delivers to non-idle agents, so messages pile up.
@@ -1571,7 +1748,7 @@ func checkReceiptGap(report *DiagnosticReport) *DiagnosticFinding {
 	}
 	if report.AgentState.SupportsHooks {
 		evidence = append(evidence,
-			"Hook provider: the agent's own `muxcode inbox --poll --loop` listener should have acked this")
+			"Hook provider: the agent's own `muxcode inbox`, run when its `--poll --loop` listener returns, should have acked this")
 	} else {
 		evidence = append(evidence, fmt.Sprintf(
 			"Non-hook provider (%s): delivery relies on verified pane injection",

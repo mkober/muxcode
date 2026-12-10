@@ -29,7 +29,7 @@
 #   (E) provenance — a run started as auto after the restart reads its
 #       trigger as the startup of a restart, marked not established
 #   (F) regression control — `--reason user` seeds the Jira task, the live
-#       agent's listener consumes it with a receipt, and the definition in the
+#       agent reads it with a receipt, and the definition in the
 #       launch argv contains both payload openings, so payload and definition
 #       text still agree
 #   (G) negative control — MUXCODE_AUTO_STARTUP_TASK=0 with --reason user
@@ -154,8 +154,8 @@ stop_daemon() {
 }
 
 # restores_context LABEL REASON — the launch just made carried REASON and
-# seeded the context-restoration startup, no task, and the live agent's
-# listener consumed it. REASON "unset" means the startup carries no
+# seeded the context-restoration startup, no task, and the live agent
+# consumed it. REASON "unset" means the startup carries no
 # launch_reason.
 restores_context() {
   local label=$1 reason=$2 want_field=$2
@@ -165,7 +165,7 @@ restores_context() {
   check "$label: startup is the self-addressed context restoration" \
     test "$(startup_shape)" = "auto|Session started —"
   check "$label: no Jira task seeded" test "$(task_count)" -eq 0
-  wait_for 15 "$label: the agent's listener consumed the startup" startup_consumed
+  wait_for 15 "$label: the agent consumed the startup" startup_consumed
 }
 
 echo "=== MUX-141 auto startup gating integration test ==="
@@ -262,7 +262,7 @@ check "user: startup is the Jira task, sent as edit" test "$(startup_shape)" = "
 check "user: startup asks for the Jira search" bash -c '[[ "$1" == *"search Jira"* ]]' _ "$(startup_field '.payload')"
 check "user: exactly one task seeded across every launch" test "$(task_count)" -eq 1
 TASK_ID=$(startup_field '.id')
-wait_for 15 "user: the agent's listener consumed the task" startup_consumed
+wait_for 15 "user: the agent consumed the task" startup_consumed
 wait_for 10 "user: the task carries an acked receipt" receipt_acked "$TASK_ID"
 TASK_OPENING=$(startup_field '.payload' | cut -d' ' -f1-3)
 ARGV=$(stub_argv auto)
@@ -282,7 +282,7 @@ wait_for 20 "opt-out: auto agent up" stub_up auto "$P"
 check "opt-out: startup still carries launch_reason user" test "$(startup_field '.launch_reason // ""')" = user
 check "opt-out: startup is the context restoration, not the task" test "$(startup_shape)" = "auto|Session started —"
 check "opt-out: no further task seeded" test "$(task_count)" -eq 1
-wait_for 15 "opt-out: the agent's listener consumed the startup" startup_consumed
+wait_for 15 "opt-out: the agent consumed the startup" startup_consumed
 
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$PASS" -ge 55 ] || { echo "FAIL: coverage floor not met ($PASS < 55)"; exit 1; }

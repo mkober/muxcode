@@ -183,7 +183,8 @@ type Provider interface {
 	// SupportsHooks: chains, history, guards and delivery fire from hooks.
 	SupportsHooks() bool
 
-	// SelfPollsInbox: a background inbox listener consumes and acks.
+	// SelfPollsInbox: a background inbox listener waits; the agent's own
+	// `muxcode inbox` consumes and acks (MUX-255).
 	SelfPollsInbox() bool
 
 	// PaneIsEvidence: completion and edits must be scraped from the pane.

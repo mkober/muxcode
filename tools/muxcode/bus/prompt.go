@@ -104,7 +104,9 @@ func SharedPrompt(role string) string {
 		// Claude: a background poll loop the Stop hook re-launches (receipt model).
 		b.WriteString("- **Stay reachable with a background inbox listener**: after the startup inbox check, run ")
 		b.WriteString("`muxcode inbox --poll --loop` as a **background** Bash command (run_in_background=true). ")
-		b.WriteString("It blocks until a bus message arrives, then returns it — process the message(s), then reply. ")
+		b.WriteString("It blocks until a bus message arrives, then returns WITHOUT reading it — it only names what is waiting. ")
+		b.WriteString("Each time it completes, run `muxcode inbox` to read the message(s), act on each, and reply; ")
+		b.WriteString("then relaunch the listener. Never act on the listener's notice alone, and never relaunch it before reading. ")
 		b.WriteString("A `Stop` hook automatically re-launches this listener after each of your turns, so you always stay reachable. ")
 		b.WriteString("If you are ever told your inbox listener is not running, start it again exactly as instructed.\n")
 		b.WriteString("- If \"You have new messages\" is ever injected at your prompt (fallback wake path), run `muxcode inbox` and act on every message without asking\n")

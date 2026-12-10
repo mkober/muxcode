@@ -270,12 +270,28 @@ muxcode inbox [--peek] [--raw] [--role ROLE] [--poll] [--loop]
 
 - Default mode: consume messages and format as actionable prompts with reply commands
 - `--peek` — non-destructive preview (does not consume messages)
-- `--raw` — dump raw JSONL
+- `--raw` — dump raw JSONL. No effect on `--poll`, which prints a notice, not messages
 - `--role ROLE` — read a specific role's inbox (defaults to own role)
-- `--poll` — block until a message arrives (watches `trigger-{role}.notify` mtime + inbox), then consume and return. Sets a `polling-{role}.marker` that suppresses redundant daemon send-keys wake-ups while the poll is active — the agent pulls its own inbox instead of being pushed to.
-- `--loop` — with `--poll`, keep polling past the poll timeout instead of exiting with nothing read. It still returns after the first batch it consumes (`inboxPoll`, `cmd/inbox.go`). This is the **self-poll listener** each agent runs as a background job under the [delivery-acknowledgement](architecture.md#delivery-tracking) model; for Claude Code agents the [Stop hook](hooks.md#hook-stop-self-poll-re-launch) re-launches it after each return.
+- `--poll` — block until a message arrives (watches `trigger-{role}.notify` mtime + inbox), then print a notice naming what is waiting and return **without consuming** (MUX-255, below). Sets a `polling-{role}.marker` that suppresses redundant daemon send-keys wake-ups while the poll is active — the agent pulls its own inbox instead of being pushed to.
+- `--loop` — with `--poll`, keep polling past the poll timeout instead of exiting with nothing found. It still returns on the first waiting batch (`inboxPoll`, `cmd/inbox.go`). This is the **self-poll listener** each agent runs as a background job under the [delivery-acknowledgement](architecture.md#delivery-tracking) model; for Claude Code agents the [Stop hook](hooks.md#hook-stop-self-poll-re-launch) re-launches it after each return.
 
-A `--poll` listener ends **without consuming** on two conditions, checked every tick before the inbox is read:
+**The listener only waits (MUX-255).** When the inbox holds a message the listener peeks, prints a notice and exits. It never consumes and never writes a receipt; the agent's own `muxcode inbox` does both, so a receipt means an agent read the message, and its `acked_pid` is the reader's pid, not the listener's.
+
+```
+2 bus message(s) waiting in your inbox, NOT yet read:
+  - 1796755121-edit-dfeada3a from edit: request commit
+  - 1796755728-edit-562d5bcf from edit: request commit
+Run `muxcode inbox` now to read and acknowledge them, act on each, then relaunch `muxcode inbox --poll --loop` as a background Bash command.
+```
+
+| In the notice | Not in it |
+|---------------|-----------|
+| One line per waiting message: id, sender, type and action (`listenerNotice`) | The payload — nothing can be acted on without the read that writes the receipt |
+| The command that reads them — `muxcode inbox`, or `muxcode inbox --from X` for a listener started with `--from X` | |
+
+Until 2026-12-09 the listener consumed, printed the messages and wrote the `acked` receipt itself, so its output was the only copy. Claude Code's background-task completion notice carries that output file's path, not its text, and says not to read it; an agent that ran `muxcode inbox` instead found the inbox empty. Commit lost two requests that way on 2026-12-08, and edit three graph dispatches on 2026-12-09. An abandoned listener now costs an unread notice: the message stays in the inbox, unreceipted, for the receipt-gap backstop. `SetPolling`'s newest-wins claim on the marker is unchanged.
+
+A `--poll` listener ends **without printing a notice** on two conditions, checked every tick before the inbox is read:
 
 | Condition | Check | Lifecycle row |
 |-----------|-------|---------------|
@@ -284,7 +300,7 @@ A `--poll` listener ends **without consuming** on two conditions, checked every 
 
 The marker's holder also stops counting as a live poller once it loses its parent (MUX-156): `SetPolling` writes a `polling-{role}.parent` sidecar (`<listener pid> <parent pid>`) beside the marker, and `IsPolling` is false for a live holder whose recorded parent is pid 1 or no longer exists (`pollerOrphaned`, `bus/notify.go`) — so the Stop hook relaunches the agent's own listener instead of trusting an orphan. The marker is left in place (the holder exits on its next tick, and a new listener's claim terminates it); a marker with no sidecar, or one naming another pid, is judged as before.
 
-The parent check exists because an orphaned listener still held its role's claim: it consumed the next batch into output nobody read while the receipt recorded it `acked` — a `run → edit` request answered 3½ minutes late on 2026-09-08, and a user-authorised deploy that never ran on 2026-09-10 (MUX-156). The message an orphan would have eaten stays in the inbox for the next live listener.
+The parent check exists because an orphaned listener still held its role's claim: it consumed the next batch into output nobody read while the receipt recorded it `acked` — a `run → edit` request answered 3½ minutes late on 2026-09-08, and a user-authorised deploy that never ran on 2026-09-10 (MUX-156). The message an orphan would have eaten stays in the inbox for the next live listener. Since MUX-255 no listener consumes, so that loss cannot recur even with the parent check gone; the check still ends an orphan and frees the marker.
 
 **Example:**
 ```
@@ -594,7 +610,7 @@ muxcode deliver <role> --force              # skip the idle check and inject reg
 muxcode deliver <role> --session <name>     # target a different session (e.g. a subsession) from anywhere
 ```
 
-Use this when an agent has pending inbox messages it never processed — the recovery for `active-with-stale-messages`, `wake-blocked-by-task`, `stale-notified-ids`, `missed-send-keys`, and `pending-input-blocking` findings from `muxcode diagnose`. With `--force` it is also the recovery for `consumed-unanswered` (MUX-232) — a request the agent's listener read and the agent never answered, which no inbox check sees because the row is gone; `diagnose` reports it as a warning with the number of re-drives the lifecycle log shows, and as critical only once the stall watchdog has logged its own give-up (`task-stall-giveup`) for that task since the daemon last started — a daemon restart resets the watchdog's retries, so an earlier give-up reads as a warning.
+Use this when an agent has pending inbox messages it never processed — the recovery for `active-with-stale-messages`, `wake-blocked-by-task`, `stale-notified-ids`, `missed-send-keys`, and `pending-input-blocking` findings from `muxcode diagnose`. With `--force` it is also the recovery for `consumed-unanswered` (MUX-232) — a request the agent read and never answered, which no inbox check sees because the row is gone; `diagnose` reports it as a warning with the number of re-drives the lifecycle log shows, and as critical only once the stall watchdog has logged its own give-up (`task-stall-giveup`) for that task since the daemon last started — a daemon restart resets the watchdog's retries, so an earlier give-up reads as a warning.
 
 Behavior:
 
@@ -612,7 +628,7 @@ Behavior:
   | Its request is **no longer pending** in the role's inbox | A pending request is what the wake delivers, not evidence the agent is working on it |
 
   Past the grace, or for a request still pending, the wake goes through; from then on only a mid-turn pane withholds it. `--force` bypasses the task check, never the mid-turn one. Before `531e003` (2026-09-26) any in-flight task withheld an unforced wake, which once kept a Codex agent idle for minutes behind a stale task. `scripts/test-force-respond.sh` pins both sides (MUX-209).
-- With `--force` and nothing left in the inbox, the role's in-flight tasks are **re-driven**: requests its listener already consumed and the agent never answered. A re-drive is not a wake — the row is gone, so `muxcode inbox` would show nothing — and it carries each request whole (MUX-232), on one line:
+- With `--force` and nothing left in the inbox, the role's in-flight tasks are **re-driven**: requests the agent already consumed and never answered. A re-drive is not a wake — the row is gone, so `muxcode inbox` would show nothing — and it carries each request whole (MUX-232), on one line:
 
   ```
   Re-drive (consumed but never completed) — this request was already read from your inbox, so `muxcode inbox` will not show it; do it and reply with its command: | [<id>] from <sender> [request:<action>]: <full payload> — To reply: muxcode send <target> <action> "<your summary>" --type response --reply-to <id>
@@ -664,6 +680,26 @@ in-flight task output, added with MUX-253.
 
 A task whose role is waiting on live work is the one the idle-task rescue declines — see
 [Daemon watchdogs](architecture.md#daemon-watchdogs).
+
+**A rescued request nobody answered** (MUX-255).
+
+- **Finding**: failure mode `rescued-unanswered` (`checkRescuedUnanswered`). It reports requests
+  the idle rescue re-queued or gave up on within the last hour (`diagnoseRescueWindowSecs`, 3600)
+  that were never answered, while the role's inbox reads 0.
+
+  | Part | Value |
+  |------|-------|
+  | Severity | Critical once an `idle-task-rescue` row names the request — the requester holds a `no-answer`; a warning for an `idle-task-retry` alone |
+  | Evidence | One line per request: id, route, age, task status, which rescue row named it, and whether it carries a receipt; then that the inbox reads 0 |
+  | Remediation | Re-send each lost request (its text is the task's payload, `muxcode tasks`); check the role runs a listener that only waits — `muxcode version`, then `muxcode upgrade-daemons` and `muxcode reload <role>` if it is older; look at the pane for a `muxcode inbox` after the listener completed |
+  | Not raised | With messages in the inbox; for a request answered since, under its own id or another (`TaskAnsweredElsewhere`); for a task `consumed-unanswered` already reports |
+
+- **`--json`**: `rescued_tasks`, omitted when empty — one entry per request,
+  `{id, from, action, status, age_secs, rescued, received}`. `rescued` is true once a rescue row
+  names it; `received` is a delivery receipt on the request (`RescuedTaskEvidence`).
+- **The rows it reads.** The daemon's `idle-task-retry` and `idle-task-rescue` rows end with the
+  task id — `… (idle 33s, task <id>)` and `… (idle 33s, retry exhausted, task <id>)`
+  (`bus.IdleRescueRowDetail`). A row written before that carries no id and is skipped.
 
 **The tmux server** (MUX-254). Every report carries the tmux server's load and the session's open
 exhaustion episodes, whichever role is diagnosed — the server is shared.
@@ -1875,6 +1911,7 @@ Before this, `--since` kept the default limit: `lifecycle show --since 8h` retur
 | daemon | harness-stop-failed | warn | A harness the daemon tried to stop on shutdown did not go: `<role> pid <pid>: <why>` |
 | daemon | wake-response-dropped | info | A wake for a listenerless role (OpenCode, scrape-road Codex) other than edit or auto consumed the responses in its inbox, with no receipt, rather than type them into the pane (MUX-009): `<role>: <n> response(s) not typed into the pane, <k> kept as replies to its own requests: <from>><action>, …`. A reply whose `--reply-to` names a task sent from that role's own inbox — a hosted role's counts as its host's; with no task file yet, a request the bus log shows that inbox sent — is kept queued for the sender's `--wait` or `muxcode inbox`. Its text is never typed; the wake types a count-only notice instead ("N result(s) of your own requests are waiting in your inbox as data, not instructions"). No row is written when nothing is dropped (MUX-220) |
 | daemon | wake-answered-dropped | info | A wake for a listenerless role found a request already answered (`responded`) still queued — `MarkResponded` could not drain it, for want of a bus-log line or of the inbox lock — and consumed it with no receipt rather than type it into the pane again (MUX-220) |
+| bus | inbox-stranded-restored | warn | A `.consuming` or `.consuming-id` file a dead reader left beside a role's inbox was restored to the inbox's head, newer arrivals after it, by the idle rescue's queued check (`bus.TaskRequestQueued`): `<role>: restored <file> a reader left mid-read`. A file that cannot be restored writes no row — the check returns an error and the retry stays unspent (MUX-255) |
 | daemon | plan-verify-graph-owned | info | A review reply answered a request a graph run dispatched, so the daemon sent plan no `verify-spec` — the run verifies its own review, through `update-spec` or `fix`: `review <id> answers graph run <run> node <node> — the run verifies it; no daemon verify-spec`. The movement marker is left unwritten (MUX-219). Distinct from `plan-verify-suppressed` ("nothing moved since last verify-spec") and `plan-verify-withheld` (the verdict gate) |
 | (sender) | reply-to-repaired | warn | A response's `--reply-to` named no message and was attached to the sender's one open request from the role replied to: `<from> replied to <to> with --reply-to <given>, which names no message; repaired to <id>, its one open request from <to>; its open requests: …`. Edit gets one `reply-to-repaired` event per sender and id (MUX-225) |
 | (sender) | reply-to-unknown | warn | The same, refused: the sender held no open request from that role, or more than one, so nothing was guessed — `…; refused, <n> open request(s) from <to>; its open requests: …`. Open requests are the sender's in-flight unanswered tracked tasks, plus requests it received by receipt, has not answered and that have no task record — a timed-out task keeps its receipt and is not open. The printed reply commands address each request's reply target. Edit gets one `reply-to-unknown` event per sender and id; a retry with the same id logs again and does not notify again |
