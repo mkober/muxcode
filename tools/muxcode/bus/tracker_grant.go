@@ -327,13 +327,13 @@ func grantTouchesProject(gr *TrackerGrant, item string) bool {
 }
 
 // activeDefectIssue returns the active spec's tracking issue as "#<n>", or "".
+// The pointer resolves through activeSpecFile's containment check: a spec
+// outside the session repo names no issue, so it cannot pick the one a
+// defect-issues grant writes to.
 func activeDefectIssue(session string) string {
-	spec := ReadActiveSpec(session)
-	if spec == "" {
+	spec, ok, _, _ := activeSpecFile(session)
+	if !ok {
 		return ""
-	}
-	if !filepath.IsAbs(spec) {
-		spec = filepath.Join(SessionRepoDir(session), spec)
 	}
 	data, err := os.ReadFile(spec)
 	if err != nil {
@@ -410,6 +410,10 @@ func trackerConsentPassed(session string, run *GraphRun, gate *Node, prompt stri
 // inheritTrackerGrant gives a child run its parent's grant at its consent gate
 // when the child works the parent's story (MUX-256 follow-up decision B), and
 // reports whether it did. Nothing else of the parent's is inherited.
+//
+// Every target the child's gate shows must be one the parent's grant names:
+// a child that resolved an item its parent never showed the person — a new
+// subtask, another issue — leaves its gate waiting for a consent of its own.
 func inheritTrackerGrant(session string, run *GraphRun, gate *Node, prompt string) bool {
 	if run.ParentRun == "" {
 		return false
@@ -419,9 +423,14 @@ func inheritTrackerGrant(session string, run *GraphRun, gate *Node, prompt strin
 		return false
 	}
 	pg, why := trackerGrantDenial(session, parent)
-	story, _ := parseTrackerTargets(prompt)
+	story, targets := parseTrackerTargets(prompt)
 	if why != "" || story == "" || story != pg.Story || gate.TrackerScope != pg.Scope {
 		return false
+	}
+	for _, t := range targets {
+		if !slices.Contains(pg.Items, t) {
+			return false
+		}
 	}
 	if why := parentStartedChild(session, parent, run); why != "" {
 		return false

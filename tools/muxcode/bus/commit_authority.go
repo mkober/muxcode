@@ -229,10 +229,12 @@ func loadGraphDispatch(session string, m Message) (*graphDispatch, string) {
 
 // gatedByOrdinaryGate reports whether a wait_human gate other than a tracker
 // consent, whose territory holds the dispatch's node, carries a valid approval.
+// The territory crosses tracker_consent gates (commitTerritory), as the
+// validator's git rule does; a graph without one sees plain gateTerritory.
 func gatedByOrdinaryGate(session string, d *graphDispatch) bool {
 	for i := range d.graph.Nodes {
 		gate := &d.graph.Nodes[i]
-		if gate.Type != NodeWaitHuman || gate.TrackerConsent || !d.graph.gateTerritory(d.byID, gate.ID)[d.node.ID] {
+		if gate.Type != NodeWaitHuman || gate.TrackerConsent || !d.graph.commitTerritory(d.byID, gate.ID)[d.node.ID] {
 			continue
 		}
 		if graphGateApprovalAuthorizes(session, d.run, gate.ID, d.graphJSON) {

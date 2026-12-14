@@ -746,8 +746,8 @@ func (g *Graph) validateJoins(v *GraphValidation) {
 // crossing any node for which stop returns true. Stopped nodes are
 // entered (present in the set) but their outgoing edges are not
 // followed — territory beyond them is unreachable by this walk. Backs
-// the validate-time gate rule; the retry re-arm cut uses gateTerritory,
-// the per-gate walk, for the same stop-at-gates semantics.
+// the validate-time gate rule; the retry re-arm cut uses the per-gate walks
+// (gateTerritory, commitTerritory) for the same stop-at-gates semantics.
 func (g *Graph) reachableStoppingAt(byID map[string]*Node, stop func(*Node) bool) map[string]bool {
 	out := g.outgoing()
 	seen := map[string]bool{g.Start: true}
@@ -772,26 +772,44 @@ func (g *Graph) reachableStoppingAt(byID map[string]*Node, stop func(*Node) bool
 // gateTerritory returns the set of nodes a gate releases: everything
 // reachable from gateID without crossing another wait_human node, with
 // only success edges followed on the first hop (a gate only produces
-// success — its other edges never fire; PR #49 Copilot). The single
-// implementation of gate-territory semantics, shared by validateGateText
-// and the retry re-arm cut (staleApprovalGates, MUX-132): a node in a
-// gate's territory has that gate as the LAST gate on at least one path,
-// so the gate's approval is one of the consents that released it.
+// success — its other edges never fire; PR #49 Copilot). Shared by
+// validateGateText and, for consent gates, the retry re-arm cut
+// (staleApprovalGates, MUX-132): a node in a gate's territory has that gate
+// as the LAST gate on at least one path, so the gate's approval is one of
+// the consents that released it. An ordinary gate's commit reach is
+// commitTerritory.
 func (g *Graph) gateTerritory(byID map[string]*Node, gateID string) map[string]bool {
+	return g.territoryStoppingAt(byID, gateID, func(n *Node) bool { return n.Type == NodeWaitHuman })
+}
+
+// commitTerritory is the territory whose git mutations an ordinary gate's
+// approval releases: gateTerritory, except that a tracker_consent gate is
+// crossed rather than stopped at. A consent never releases a commit, so the
+// validator's git rule looks through it (validateGates' ungatedForGit), and
+// the commit backstop and the retry re-arm cut must agree — otherwise gate →
+// consent → commit validates, then its commit is refused after approval.
+func (g *Graph) commitTerritory(byID map[string]*Node, gateID string) map[string]bool {
+	return g.territoryStoppingAt(byID, gateID, func(n *Node) bool { return n.Type == NodeWaitHuman && !n.TrackerConsent })
+}
+
+// territoryStoppingAt walks from gateID without crossing a node stop reports.
+// A gate produces only success, so from gateID and from any gate crossed only
+// success edges are followed.
+func (g *Graph) territoryStoppingAt(byID map[string]*Node, gateID string, stop func(*Node) bool) map[string]bool {
 	out := g.outgoing()
 	seen := map[string]bool{gateID: true}
 	queue := []string{gateID}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		if cur != gateID {
-			if n, ok := byID[cur]; ok && n.Type == NodeWaitHuman {
-				continue
-			}
+		n := byID[cur]
+		if cur != gateID && n != nil && stop(n) {
+			continue
 		}
+		successOnly := cur == gateID || (n != nil && n.Type == NodeWaitHuman)
 		for _, ei := range out[cur] {
 			e := g.Edges[ei]
-			if cur == gateID && edgeOutcome(e) != OutcomeSuccess {
+			if successOnly && edgeOutcome(e) != OutcomeSuccess {
 				continue
 			}
 			if !seen[e.To] {
@@ -812,19 +830,27 @@ func (g *Graph) gateTerritory(byID map[string]*Node, gateID string) map[string]b
 // consent to tracker updates, so a git mutation still needs an ordinary gate
 // on every path to it. A tracker_notice needs a consent gate whose grant it is
 // sent under.
+//
+// In a graph with a tracker_consent gate, a tracker write is released only by
+// the run's grant (CheckTrackerWriteForMessage), so it needs a consent gate on
+// every path to it — an ordinary gate alone would validate, then the write
+// would be refused at the send. A graph without one keeps the plain gate rule.
 func (g *Graph) validateGates(byID map[string]*Node, v *GraphValidation) {
 	ungated := g.reachableStoppingAt(byID, func(n *Node) bool { return n.Type == NodeWaitHuman })
 	ungatedForGit := g.reachableStoppingAt(byID, func(n *Node) bool { return n.Type == NodeWaitHuman && !n.TrackerConsent })
+	hasConsent := graphHasTrackerConsent(g)
+	unconsented := g.reachableStoppingAt(byID, func(n *Node) bool { return n.TrackerConsent })
 
-	hasConsent := false
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		hasConsent = hasConsent || n.TrackerConsent
+		tracker := gatedTrackerWriteActions[n.Action]
 		switch {
 		case nodeRequiresGate(n) && ungated[n.ID]:
 			v.errf("node %q fires a git/Atlassian mutation without an upstream wait_human gate", n.ID)
-		case nodeRequiresGate(n) && !gatedTrackerWriteActions[n.Action] && ungatedForGit[n.ID]:
+		case nodeRequiresGate(n) && !tracker && ungatedForGit[n.ID]:
 			v.errf("node %q fires a git mutation that only a tracker_consent gate stands before — a tracker consent never releases a commit", n.ID)
+		case nodeRequiresGate(n) && tracker && hasConsent && unconsented[n.ID]:
+			v.errf("node %q fires a tracker write with a path that crosses no tracker_consent gate — in a graph with tracker consent only the run's grant releases a tracker write", n.ID)
 		}
 		if isDeployNode(n) && ungated[n.ID] {
 			v.warnf("deploy node %q has no upstream wait_human gate — launching the run is its only approval", n.ID)
@@ -896,7 +922,10 @@ func gateNamesMutation(msg string, n *Node) bool {
 //
 // In a graph with a tracker_consent gate a tracker write is released by the
 // run's grant, never by the ordinary gate whose territory it sits in
-// (CheckTrackerWriteForMessage), so only the consent gate need name it.
+// (CheckTrackerWriteForMessage), so only the consent gate need name it. A git
+// mutation is released by the ordinary gate before it, across any consent gate
+// between (commitTerritory), and never by a consent gate, so the ordinary gate
+// is the one that must name it.
 func (g *Graph) validateGateText(byID map[string]*Node, v *GraphValidation) {
 	consent := graphHasTrackerConsent(g)
 	for i := range g.Nodes {
@@ -905,12 +934,20 @@ func (g *Graph) validateGateText(byID map[string]*Node, v *GraphValidation) {
 			continue
 		}
 		seen := g.gateTerritory(byID, gate.ID)
+		gitSeen := map[string]bool{}
+		if !gate.TrackerConsent {
+			gitSeen = g.commitTerritory(byID, gate.ID)
+		}
 		for j := range g.Nodes {
 			n := &g.Nodes[j]
-			if n.ID == gate.ID || !seen[n.ID] || !nodeRequiresGate(n) {
+			if n.ID == gate.ID || !nodeRequiresGate(n) {
 				continue
 			}
-			if consent && !gate.TrackerConsent && gatedTrackerWriteActions[n.Action] {
+			tracker := gatedTrackerWriteActions[n.Action]
+			switch {
+			case tracker && (!seen[n.ID] || consent && !gate.TrackerConsent):
+				continue
+			case !tracker && !gitSeen[n.ID]:
 				continue
 			}
 			if !gateNamesMutation(gate.Message, n) {

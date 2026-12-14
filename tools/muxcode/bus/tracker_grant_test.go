@@ -3,6 +3,7 @@ package bus
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,11 +153,129 @@ func TestTrackerGrantNeverReleasesCommit(t *testing.T) {
 	}
 }
 
+// gateThenConsentGraph is ordinary gate g1 → consent gate → commit c: the
+// commit's releasing gate stands before a consent gate, not right before it.
+func gateThenConsentGraph() *Graph {
+	return &Graph{
+		Name:  "gate-consent",
+		Start: "g1",
+		Nodes: []Node{
+			{ID: "g1", Type: NodeWaitHuman, Message: "approve the commit"},
+			{ID: "consent", Type: NodeWaitHuman, TrackerConsent: true, Message: consentPrompt},
+			{ID: "c", Type: NodeSend, Role: "commit", Action: "commit", Message: "commit it"},
+		},
+		Edges: []Edge{{From: "g1", To: "consent"}, {From: "consent", To: "c"}},
+	}
+}
+
+// A commit behind gate → consent validates, so the ordinary gate's approval
+// must release it at the backstop — a consent gate between them does not cut
+// the gate's territory — and a retry from the commit re-arms that gate, leaving
+// the consent behind it to be reached again rather than opened at once.
+// Negative control: the same dispatch before the gate is approved is refused.
+func TestOrdinaryGateReleasesCommitAcrossConsentGate(t *testing.T) {
+	pinCompiledAuthorities(t)
+	g := gateThenConsentGraph()
+	if v := g.Validate(); !v.OK() {
+		t.Fatalf("gate → consent → commit failed validation: %v", v.Errors)
+	}
+	pinActor(t, "auto")
+	run := createTestRun(t, g)
+	step(t, runTestSession, run.ID)
+	if deny := CheckCommitAuthorityForMessage(runTestSession, nodeDispatch(t, run, "c")); deny == "" {
+		t.Fatal("negative control: the commit was released before its gate was approved")
+	}
+	pinActor(t, "")
+	if err := ApproveGraphGate(runTestSession, run.ID, "g1"); err != nil {
+		t.Fatal(err)
+	}
+	pinActor(t, "auto")
+	step(t, runTestSession, run.ID)
+	pinActor(t, "")
+	if err := ApproveGraphGate(runTestSession, run.ID, "consent"); err != nil {
+		t.Fatal(err)
+	}
+	pinActor(t, "auto")
+	step(t, runTestSession, run.ID)
+	if deny := CheckCommitAuthorityForMessage(runTestSession, nodeDispatch(t, run, "c")); deny != "" {
+		t.Fatalf("the approved gate before a consent gate did not release the commit: %s", deny)
+	}
+
+	completeSendNode(t, runTestSession, run.ID, "c", OutcomeFailure)
+	step(t, runTestSession, run.ID)
+	res, err := RetryGraphRun(runTestSession, run.ID, "c")
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	var rearmed []string
+	for _, r := range res.Rearmed {
+		rearmed = append(rearmed, r.Gate)
+	}
+	if !slices.Contains(rearmed, "g1") {
+		t.Errorf("retry from the commit re-armed %v, not the gate whose approval releases it", rearmed)
+	}
+	if s := nodeState(t, runTestSession, run.ID, "g1"); s != GraphNodeReady {
+		t.Errorf("g1 %q after retry, want ready", s)
+	}
+	if s := nodeState(t, runTestSession, run.ID, "consent"); s == GraphNodeReady {
+		t.Error("the consent behind the re-armed gate was opened while that gate still waits")
+	}
+}
+
+// For gate → consent → commit the ordinary gate releases the commit, so it is
+// the gate whose text must name it — the consent gate releases no commit.
+// Negative control: an ordinary gate that names the commit draws no warning.
+func TestGateTextNamesCommitAcrossConsentGate(t *testing.T) {
+	g := gateThenConsentGraph()
+	g.Nodes[0].Message = "approve the next step"
+	warns := strings.Join(g.Validate().Warnings, "\n")
+	if !strings.Contains(warns, `gate "g1" releases mutation node "c"`) {
+		t.Errorf("the ordinary gate's text was not held to the commit it releases: %s", warns)
+	}
+	if strings.Contains(warns, `gate "consent" releases mutation node "c"`) {
+		t.Errorf("the commit was attributed to the consent gate, which never releases one: %s", warns)
+	}
+	if warns := gateThenConsentGraph().Validate().Warnings; len(warns) != 0 {
+		t.Errorf("negative control: a gate naming its commit drew warnings: %v", warns)
+	}
+}
+
+// In a graph with tracker consent only the run's grant releases a tracker
+// write, so one reachable past an ordinary gate alone does not validate.
+// Negative control: the same write behind an ordinary gate in a graph with no
+// consent gate keeps the plain gate rule.
+func TestTrackerWriteNeedsConsentOnEveryPath(t *testing.T) {
+	g := consentGraph(consentPrompt)
+	g.Start = "g2"
+	g.Edges = []Edge{{From: "g2", To: "j"}, {From: "g2", To: "consent"}, {From: "consent", To: "k"}, {From: "consent", To: "c"}}
+	errs := strings.Join(g.Validate().Errors, "\n")
+	if !strings.Contains(errs, `node "j" fires a tracker write with a path that crosses no tracker_consent gate`) {
+		t.Errorf("a tracker write behind only an ordinary gate validated in a consent graph: %s", errs)
+	}
+	if strings.Contains(errs, `node "k"`) {
+		t.Errorf("the write behind the consent gate was refused: %s", errs)
+	}
+
+	plain := &Graph{
+		Name:  "plain",
+		Start: "g",
+		Nodes: []Node{
+			{ID: "g", Type: NodeWaitHuman, Message: "approve the jira comment"},
+			{ID: "j", Type: NodeSend, Role: "plan", Action: "jira-write", Message: "Comment on story=PBP1-5369"},
+		},
+		Edges: []Edge{{From: "g", To: "j"}},
+	}
+	if v := plain.Validate(); !v.OK() {
+		t.Errorf("negative control: a gated tracker write in a graph without consent failed validation: %v", v.Errors)
+	}
+}
+
 // A child run working its parent's story passes its consent gate on the
 // parent's grant; a child for another story waits at its own. The parent link
 // is corroborated from the parent's own state: a child its parent's graph node
-// did not start inherits nothing, and an inherited grant with no matching
-// audit row is refused.
+// did not start inherits nothing, an inherited grant with no matching audit
+// row is refused, and a same-story child resolving a target outside the
+// parent's grant waits for its own consent.
 func TestTrackerGrantInheritedOnlyForSameStory(t *testing.T) {
 	pinCompiledAuthorities(t)
 	pg := consentGraph(consentPrompt)
@@ -221,6 +340,14 @@ func TestTrackerGrantInheritedOnlyForSameStory(t *testing.T) {
 	}
 	if _, err := readTrackerGrant(runTestSession, other.ID); err == nil {
 		t.Error("a different-story child holds a grant")
+	}
+
+	wider := child("Approve tracker updates: TRACKED story=PBP1-5369 epic=PBP1-1 subtasks=PBP1-6000 issue=#42")
+	if s := nodeState(t, runTestSession, wider.ID, "consent"); s != GraphNodeWaiting {
+		t.Errorf("a same-story child resolving a target its parent never granted: consent %q, want waiting for its own consent", s)
+	}
+	if _, err := readTrackerGrant(runTestSession, wider.ID); err == nil {
+		t.Error("a child whose targets exceed the parent's grant holds a grant")
 	}
 }
 
@@ -849,8 +976,11 @@ func TestDefectIssuesGrantCoversActiveTrackingIssue(t *testing.T) {
 	if err := os.MkdirAll(BusDir(runTestSession), 0755); err != nil {
 		t.Fatal(err)
 	}
-	spec := filepath.Join(t.TempDir(), "MUX-900-defect.md")
-	if err := os.WriteFile(spec, []byte("# MUX-900 Defect\n\n**Tracking:** [#77](https://example/77)\n"), 0644); err != nil {
+	repo := t.TempDir()
+	t.Setenv("MUXCODE_SESSION_REPO_DIR", repo)
+	body := []byte("# MUX-900 Defect\n\n**Tracking:** [#77](https://example/77)\n")
+	spec := filepath.Join(repo, "MUX-900-defect.md")
+	if err := os.WriteFile(spec, body, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteActiveSpec(runTestSession, spec); err != nil {
@@ -859,6 +989,21 @@ func TestDefectIssuesGrantCoversActiveTrackingIssue(t *testing.T) {
 	gr := &TrackerGrant{Scope: TrackerScopeDefectIssues}
 	if why := trackerItemsDenial(runTestSession, gr, "issue-write", "Comment the PR on issue=#77"); why != "" {
 		t.Errorf("the active defect's issue was refused: %q", why)
+	}
+	outside := filepath.Join(t.TempDir(), "MUX-900-defect.md")
+	if err := os.WriteFile(outside, body, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, pointer := range []string{outside, filepath.Join("..", filepath.Base(filepath.Dir(outside)), "MUX-900-defect.md")} {
+		if err := WriteActiveSpec(runTestSession, pointer); err != nil {
+			t.Fatal(err)
+		}
+		if why := trackerItemsDenial(runTestSession, gr, "issue-write", "Comment the PR on issue=#77"); why == "" {
+			t.Errorf("a spec outside the session repo (%s) picked the grant's issue", pointer)
+		}
+	}
+	if err := WriteActiveSpec(runTestSession, spec); err != nil {
+		t.Fatal(err)
 	}
 	for _, tc := range []struct{ action, payload string }{
 		{"issue-write", "Close issue=#78"},
@@ -939,6 +1084,8 @@ func TestDefectIssueStageSkippedWithoutTrackingIssue(t *testing.T) {
 	if err := atomicWriteJSON(trackerGrantPath(runTestSession, run.ID), &TrackerGrant{Run: run.ID, Scope: TrackerScopeDefectIssues}); err != nil {
 		t.Fatal(err)
 	}
+	repo := t.TempDir()
+	t.Setenv("MUXCODE_SESSION_REPO_DIR", repo)
 	for _, tc := range []struct {
 		body string
 		skip bool
@@ -946,7 +1093,7 @@ func TestDefectIssueStageSkippedWithoutTrackingIssue(t *testing.T) {
 		{"# Defect\n", true},
 		{"# Defect\n\n**Tracking:** #77\n", false},
 	} {
-		spec := filepath.Join(t.TempDir(), "MUX-900-defect.md")
+		spec := filepath.Join(repo, "MUX-900-defect.md")
 		if err := os.WriteFile(spec, []byte(tc.body), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -967,8 +1114,10 @@ func TestDefectNoticePayloadBindsItsIssue(t *testing.T) {
 	if err := os.MkdirAll(BusDir(runTestSession), 0755); err != nil {
 		t.Fatal(err)
 	}
+	repo := t.TempDir()
+	t.Setenv("MUXCODE_SESSION_REPO_DIR", repo)
 	spec := func(n string) string {
-		p := filepath.Join(t.TempDir(), "MUX-90"+n+"-defect.md")
+		p := filepath.Join(repo, "MUX-90"+n+"-defect.md")
 		if err := os.WriteFile(p, []byte("# Defect\n\n**Tracking:** #"+n+"\n"), 0644); err != nil {
 			t.Fatal(err)
 		}

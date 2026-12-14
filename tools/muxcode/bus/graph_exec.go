@@ -579,7 +579,57 @@ func phaseProgressGuardAllows(session string, run *GraphRun, n *Node) bool {
 		declineGuard(session, run, n, text)
 		return false
 	}
+	if err := recordCommittedPhase(session, run, n, v.phase); err != nil {
+		finishNode(session, run, n, OutcomeFailure,
+			fmt.Sprintf("phase-progress guard: cannot record that this commit ships %q: %v — committing would leave a later stage naming another phase", v.phase.Title, err))
+		return false
+	}
 	return true
+}
+
+// committedPhase is the phase a phase-progress commit was dispatched to ship,
+// recorded as the guard passes. After the commit HEAD holds the phase, so
+// phaseCommitReady no longer names it and ${completed_phase} reads "(no
+// uncommitted completed phase)"; a stage after the commit names it through
+// ${committed_phase}, which reads this record.
+//
+// The record is bound to the commit node's visit: a record from an earlier lap
+// never names the phase of a later one, even if the later write was lost.
+type committedPhase struct {
+	Node  string `json:"node"`
+	Visit int    `json:"visit"`
+	Title string `json:"title"`
+	At    int64  `json:"at"`
+}
+
+func committedPhasePath(session, runID string) string {
+	return filepath.Join(filepath.Dir(graphRunPath(session, runID)), "committed-phase.json")
+}
+
+// recordCommittedPhase writes the record for n's current visit. A failure is
+// returned so the guard withholds the commit rather than ship a phase no later
+// stage can name.
+func recordCommittedPhase(session string, run *GraphRun, n *Node, phase SpecPhase) error {
+	rec := committedPhase{Node: n.ID, Visit: nodeVisit(session, run.ID, n.ID), Title: phase.Title, At: time.Now().Unix()}
+	return atomicWriteJSON(committedPhasePath(session, run.ID), rec)
+}
+
+// resolveCommittedPhaseText expands ${committed_phase}: the phase the run's
+// last phase-progress commit shipped, while that commit's visit is current.
+func resolveCommittedPhaseText(session string, run *GraphRun) string {
+	unrecorded := "(committed phase unrecorded)"
+	if run == nil {
+		return unrecorded
+	}
+	data, err := os.ReadFile(committedPhasePath(session, run.ID))
+	var rec committedPhase
+	if err != nil || json.Unmarshal(data, &rec) != nil || rec.Title == "" {
+		return unrecorded
+	}
+	if rec.Visit != nodeVisit(session, run.ID, rec.Node) {
+		return unrecorded
+	}
+	return rec.Title
 }
 
 // phaseCommitVerdict is the answer to "may this commit ship a phase now?"
@@ -756,6 +806,10 @@ func summarizeOpenItems(names []string, limit int) string {
 // it out of nodes whose payload is re-derived for an equality check
 // (CheckCommitAuthorityForMessage).
 //
+// ${committed_phase} is the phase the run's last phase-progress commit shipped
+// (recordCommittedPhase), for a stage after that commit — by then
+// ${completed_phase} no longer names it.
+//
 // ${spec_title} is the intent without its launch-time phase (specTitle), for
 // whatever names the whole spec — a PR title. ${spec} carried the phase the
 // run started on, so PRs #104 and #105 were titled after their Phase 1.
@@ -786,6 +840,9 @@ func interpolateGraphMessage(session string, run *GraphRun, msg, item string) st
 	}
 	if strings.Contains(msg, "${completed_phase}") {
 		msg = strings.ReplaceAll(msg, "${completed_phase}", resolveCompletedPhaseText(session))
+	}
+	if strings.Contains(msg, "${committed_phase}") {
+		msg = strings.ReplaceAll(msg, "${committed_phase}", resolveCommittedPhaseText(session, run))
 	}
 	if strings.Contains(msg, "${output:") {
 		msg = expandNodeOutputRefs(session, run, msg)

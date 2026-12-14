@@ -855,7 +855,9 @@ func RetryGraphRun(session, runID, fromNode string) (*GraphRetryResult, error) {
 		resume = map[string]bool{}
 		var names, noted []string
 		for _, r := range rearms {
-			resume[r.Gate] = true
+			if !consentBehindRearmedGate(g, byID, r.Gate, rearms) {
+				resume[r.Gate] = true
+			}
 			names = append(names, r.Gate)
 			noted = append(noted, fmt.Sprintf("%q (approved %s)", r.Gate, FormatApprovalTime(r.ApprovedAt)))
 			for id := range retryDownstream(g, r.Gate) {
@@ -928,6 +930,11 @@ func retryDownstream(g *Graph, fromNode string) map[string]bool {
 // Territory membership, not single-gate dominance: on parallel gated
 // branches no one gate dominates every path, yet each branch's stale
 // approval covers the target — see RetryGraphRun.
+//
+// An ordinary gate's territory crosses tracker_consent gates (commitTerritory),
+// the reach its approval has at the commit backstop, so retrying a commit
+// behind gate → consent re-arms the gate whose approval releases it, not only
+// the consent.
 func staleApprovalGates(session, runID string, g *Graph, byID map[string]*Node, target string, reset map[string]bool) []GateRearm {
 	var rearms []GateRearm
 	for i := range g.Nodes {
@@ -939,11 +946,31 @@ func staleApprovalGates(session, runID string, g *Graph, byID map[string]*Node, 
 		if err != nil || st.State != GraphNodeDone || st.Outcome != OutcomeSuccess {
 			continue
 		}
-		if g.gateTerritory(byID, n.ID)[target] {
+		territory := g.commitTerritory(byID, n.ID)
+		if n.TrackerConsent {
+			territory = g.gateTerritory(byID, n.ID)
+		}
+		if territory[target] {
 			rearms = append(rearms, GateRearm{Gate: n.ID, ApprovedAt: gateApprovalTime(session, runID, n.ID)})
 		}
 	}
 	return rearms
+}
+
+// consentBehindRearmedGate reports whether gateID is a tracker_consent gate in
+// the commit territory of another re-armed, ordinary gate. It is reset and
+// reached again once that gate is approved; resuming it as well would open
+// the consent while the gate before it still waits.
+func consentBehindRearmedGate(g *Graph, byID map[string]*Node, gateID string, rearms []GateRearm) bool {
+	if n := byID[gateID]; n == nil || !n.TrackerConsent {
+		return false
+	}
+	for _, r := range rearms {
+		if o := byID[r.Gate]; r.Gate != gateID && o != nil && !o.TrackerConsent && g.commitTerritory(byID, r.Gate)[gateID] {
+			return true
+		}
+	}
+	return false
 }
 
 // gateApprovalTime reads a satisfied gate's original approval time: the
