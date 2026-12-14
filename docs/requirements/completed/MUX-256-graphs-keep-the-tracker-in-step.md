@@ -163,7 +163,8 @@ absent refuses. `checkGraphGatedDispatch` is left as it is for commits.
 
 **Validation.** A tracker-write node must be downstream of a tracker-consent gate, or — as today —
 of an ordinary gate. A graph with tracker-write nodes and no consent gate still validates under
-today's per-node rule, so project templates do not break.
+today's per-node rule, so project templates do not break. Since the PR review (change 10 below) a
+graph that has a consent gate needs one on every path to a tracker write.
 
 **Skipping.** A read-only plan node resolves the tracker items first (story key from the branch,
 epic and subtasks from the story, issue from the spec's `**Tracking:**` line or the story's links)
@@ -208,6 +209,20 @@ grant" and "The tracker notice".
 | 6 | **Node visits.** `GraphNodeStatus.Visit` counts re-arms — every transition to ready, by loop re-entry or retry. `graph retry` keeps a pending node's visit and increments a node it re-arms straight to ready | Nothing told one pass through a node from the next |
 | 7 | **One tracker notice per occurrence** — `(event, node, visit)`. Each is a record `runs/<run>/tracker-notice-<event>-<node>-<visit>.{pending,sent,dropped}` holding run, event, node, visit, a preset message id, the exact payload and a timestamp, corroborated by a `graph-tracker-notice` audit row carrying the payload's sha256, written before the record. The send check accepts a notice only when its id and payload match a record whose audit row agrees. Each tick retries pending records; before any resend `bus.MessageReached` checks plan's queue and the delivery status under plan's inbox lock, then the session log — reached settles as sent without sending, an indeterminate read leaves it pending. A suppressed notice retries for 3600 s, then is dropped (`graph-tracker-notice-failed`). Replaces the `tracker-notices/` queue | A notice per event and node was lost on a second loop pass, lost on a daemon restart, could be re-sent after delivery, and its queue entry could be edited |
 | 8 | **Inbox receipts, for every agent.** Every consume writes its receipt under the inbox capacity lock. `queuedIDs` counts a stranded `.consuming-id`. `Receive` and `ReceiveMatchingFunc` write unmatched rows back first (a failed write-back receipts nothing), then receipt, then commit; a message whose `acked` receipt fails stays queued (`receipt-write-failed`). A pane-injected batch (`ReceiveDeliveredIDs`) is never kept for re-injection — a failed `delivered` receipt ensures the message's session-log row instead. `ConsumeByID` still drops the row and logs a failed receipt. `WriteReceipt` returns its error | `MessageReached` needs a consumed message to leave a trace; a swallowed receipt error left none |
+
+### Changes from PR review (2026-12-14)
+
+Read by plan in the working tree at the daemon's `verify-spec`; plan read the code and the named
+tests and ran neither. None changes a user decision.
+
+| # | Change | What it closes |
+|---|--------|----------------|
+| 9 | **An ordinary gate's commit reach crosses a consent gate** (`commitTerritory`, `bus/graph.go`). The commit backstop (`gatedByOrdinaryGate`), the gate-text check and the retry re-arm cut (`staleApprovalGates`) use it, as the validator's git rule already did. A retry re-arms the ordinary gate and leaves a consent gate behind it to be reached again, not opened at once (`consentBehindRearmedGate`) — `TestOrdinaryGateReleasesCommitAcrossConsentGate`, `TestGateTextNamesCommitAcrossConsentGate` | Gate → consent → commit validated, then its commit was refused after approval |
+| 10 | **In a graph with a consent gate, a tracker write needs a consent gate on every path to it** (`validateGates`). A graph with no consent gate keeps the plain gate rule — `TestTrackerWriteNeedsConsentOnEveryPath` | A write behind only an ordinary gate validated, then was refused at the send |
+| 11 | **A child inherits only for targets its parent's grant names** (`inheritTrackerGrant`). A same-story child that resolved a new subtask or another issue waits at its own consent gate — `TestTrackerGrantInheritedOnlyForSameStory` | A child could write to an item the person was never shown |
+| 12 | **`${committed_phase}`** names the phase a phase-progress commit shipped, recorded as the guard passes (`committed-phase.json`, bound to the commit node's visit); an unwritable record withholds the commit. `tracker-phase-done` uses it in place of `${completed_phase}` — `TestCommittedPhaseSurvivesTheCommit`, `TestCommittedPhaseUnwritableWithholdsCommit` | After the commit `${completed_phase}` no longer named the phase, so the stage named none |
+| 13 | **The active defect's issue is read only from a spec inside the session repo** (`activeDefectIssue` through `activeSpecFile`) — `TestDefectIssuesGrantCoversActiveTrackingIssue` | A spec pointer outside the repo could pick the issue a `defect-issues` grant writes to |
+| 14 | **`15-story-to-pr`'s `prepare` stops on any uncommitted or untracked file** — it runs `git status --porcelain --untracked-files=all` first and switches nothing if it prints anything; `prepare-gate` says so | An untracked file was carried across the branch switch |
 
 ### Known limits
 
@@ -429,7 +444,7 @@ neither.
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-256-graphs-keep-the-tracker-in-step | 14m | 2026-12-10 16:56 |
+| MUX-256-graphs-keep-the-tracker-in-step | 40m | 2026-12-14 11:03 |
 
 ## Status
 

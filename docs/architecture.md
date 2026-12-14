@@ -1053,7 +1053,8 @@ times, so the user's decision of 2026-12-10 is one consent per run: a `wait_huma
 | Audit rows are checked writes | `writeAuditRow` logs the row and reads it back. The grant, the inheritance row and the child hand-off row all fail closed when theirs is missing — evidence a later check depends on is never assumed written |
 | Lifetime | Not spent like a gate approval: it holds for the run's life, across loops and later gates |
 | Re-judged at every send | `trackerGrantDenial`: the grant names this run and a `tracker_consent` gate of its frozen graph with that gate's scope; the approver still holds the gate authority, or — for a grant given by `auto-approve` — the run's auto-approval still stands; and the audit row still matches. Anything unreadable refuses |
-| Tracker writes only | A consent gate is passed over by the commit road (`checkGraphGatedDispatch`), and `Validate` refuses a commit that only a consent gate stands before: "a tracker consent never releases a commit" |
+| Tracker writes only | A consent gate is passed over by the commit road (`checkGraphGatedDispatch`), and `Validate` refuses a commit that only a consent gate stands before: "a tracker consent never releases a commit". An ordinary gate's commit reach crosses a consent gate (`commitTerritory`): in gate → consent → commit the ordinary gate's approval releases the commit, its text must name it, and a retry from the commit re-arms that gate, leaving the consent behind it to be reached again |
+| Consent on every path | In a graph with a consent gate, `Validate` refuses a tracker write with a path that crosses no consent gate — only the grant releases it at the send, so an ordinary gate alone is not enough |
 
 **How a tracker write is judged in a graph with a consent gate** (`CheckTrackerWriteForMessage`).
 The first question is unchanged — the dispatch must be exactly its frozen node's work. The second
@@ -1069,7 +1070,7 @@ with no consent gate is judged on its ordinary gate, as before MUX-256.
 | Mentions, in prose, a bare Jira key of a project the grant holds an item of, which the grant does not list | Refused the same way — a granted project's uncovered key is held against the grant wherever it appears |
 | Mentions a Jira key of a project the grant holds no item of — a spec id in a PR title, say | Not held against the grant (`grantTouchesProject`) |
 | From a run with no grant, another run's grant copied in, or a grant with no audit row | Refused |
-| Under a `defect-issues` grant | `issue-write` only, naming **exactly** one target: the issue the active spec's `**Tracking:**` line names (`activeDefectIssue`). Any other action, a second target, or an active defect with no tracking issue is refused |
+| Under a `defect-issues` grant | `issue-write` only, naming **exactly** one target: the issue the active spec's `**Tracking:**` line names (`activeDefectIssue`; a spec pointer outside the session repo names no issue). Any other action, a second target, or an active defect with no tracking issue is refused |
 
 `trackerItemsDenial` (`bus/tracker_grant.go`) is the whole of this table.
 
@@ -1108,7 +1109,8 @@ for a person, with a `graph-tracker-grant-failed` row.
 **A child run inherits the grant for the same story** (follow-up decision B). At its own consent
 gate a run started by a `graph` node is given a grant referencing its parent's
 (`inherited_from`, `graph-tracker-grant-inherited`) when its `story=` is the parent's and the scope
-matches; the gate then passes without a person. The inherited grant is a reference — every send
+matches, and every target its gate shows is one the parent's grant names — a child that resolved a
+new subtask or another issue waits for a consent of its own; the gate then passes without a person. The inherited grant is a reference — every send
 re-judges the parent's grant, up to eight levels. A child for another story waits at its own gate,
 and nothing else of the parent's is inherited: not `auto_approve`, not another gate's approval.
 
