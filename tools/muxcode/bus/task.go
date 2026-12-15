@@ -322,11 +322,12 @@ func recoverStrandedConsuming(session, role string) error {
 }
 
 // queuedIDs returns the ids of the messages queued for role: its inbox, and a
-// `.consuming` file a consume renamed it to and never finished reading.
+// `.consuming` or `.consuming-id` file a consume renamed it to and never
+// finished reading.
 func queuedIDs(session, role string) (map[string]bool, error) {
 	ids := map[string]bool{}
 	inbox := InboxPath(session, role)
-	for _, path := range []string{inbox, inbox + ".consuming"} {
+	for _, path := range []string{inbox, inbox + ".consuming", inbox + ".consuming-id"} {
 		msgs, err := readMessages(path)
 		if err != nil {
 			return nil, err

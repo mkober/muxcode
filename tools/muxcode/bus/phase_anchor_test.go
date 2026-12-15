@@ -89,6 +89,71 @@ func TestPhaseCommitReadyAnchorsOnHEAD(t *testing.T) {
 	}
 }
 
+// A stage after the phase commit names the phase it shipped: once HEAD holds
+// Phase 2, ${completed_phase} no longer names it, but ${committed_phase} reads
+// what the phase-progress guard recorded as the commit dispatched. Negative
+// control: before the guard has passed, nothing is recorded to name.
+func TestCommittedPhaseSurvivesTheCommit(t *testing.T) {
+	commit := Node{ID: "commit", Type: NodeSend, Role: "plan", Action: "update-docs", Message: "commit", Guard: GuardPhaseProgress}
+	g := &Graph{Name: "g", Start: "commit", Nodes: []Node{commit}}
+	run := createTestRun(t, g)
+	shipped := "## Implementation\n### Phase 1: A\n- [x] a\n### Phase 2: B\n- [x] b\n"
+	writeSpecFixture(t, shipped)
+	stubSpecAtHEAD(t, "## Implementation\n### Phase 1: A\n- [x] a\n### Phase 2: B\n- [ ] b\n")
+
+	if got := interpolateGraphMessage(runTestSession, run, "${committed_phase}", ""); got != "(committed phase unrecorded)" {
+		t.Errorf("negative control: ${committed_phase} = %q before any commit was dispatched", got)
+	}
+	if !phaseProgressGuardAllows(runTestSession, run, &commit) {
+		t.Fatal("the guard declined a commit shipping Phase 2")
+	}
+	stubSpecAtHEAD(t, shipped)
+	if got := resolveCompletedPhaseText(runTestSession); strings.Contains(got, "Phase 2") {
+		t.Fatalf("fixture: ${completed_phase} = %q after the commit, want it no longer to name the phase", got)
+	}
+	if got := interpolateGraphMessage(runTestSession, run, "Stage PHASE COMMITTED for ${committed_phase}", ""); got != "Stage PHASE COMMITTED for Phase 2: B" {
+		t.Errorf("after the commit the stage reads %q, want it to name Phase 2: B", got)
+	}
+
+	if err := MutateNodeStatus(runTestSession, run.ID, "commit", func(st *GraphNodeStatus) { st.Visit++ }); err != nil {
+		t.Fatal(err)
+	}
+	if got := interpolateGraphMessage(runTestSession, run, "${committed_phase}", ""); got != "(committed phase unrecorded)" {
+		t.Errorf("a record from the commit's earlier visit still names %q on the next lap", got)
+	}
+}
+
+// A phase record that cannot be written withholds the commit: shipping it
+// would leave the stage after it naming an earlier lap's phase, or none.
+// Negative control: the same guard with a writable record path dispatches.
+func TestCommittedPhaseUnwritableWithholdsCommit(t *testing.T) {
+	commit := Node{ID: "commit", Type: NodeSend, Role: "plan", Action: "update-docs", Message: "commit", Guard: GuardPhaseProgress}
+	g := &Graph{Name: "g", Start: "commit", Nodes: []Node{commit}}
+	ok := createTestRun(t, g)
+	other := *g
+	other.Name = "blocked"
+	blocked, err := CreateGraphRun(runTestSession, &other, other.Name, "test intent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSpecFixture(t, "## Implementation\n### Phase 1: A\n- [x] a\n")
+	stubSpecAtHEAD(t, "## Implementation\n### Phase 1: A\n- [ ] a\n")
+
+	if !phaseProgressGuardAllows(runTestSession, ok, &commit) {
+		t.Fatal("negative control: the guard withheld a commit whose record could be written")
+	}
+
+	if err := os.MkdirAll(filepath.Join(committedPhasePath(runTestSession, blocked.ID), "occupied"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if phaseProgressGuardAllows(runTestSession, blocked, &commit) {
+		t.Fatal("the guard dispatched a commit whose phase record could not be written")
+	}
+	if st, err := ReadNodeStatus(runTestSession, blocked.ID, "commit"); err != nil || st.Outcome != OutcomeFailure {
+		t.Errorf("commit node %+v (err %v), want failed with the record error", st, err)
+	}
+}
+
 // gitRepo makes an isolated scratch repo and returns it with a git runner.
 func gitRepo(t *testing.T) (string, func(args ...string)) {
 	t.Helper()

@@ -124,8 +124,9 @@ func MarkResponded(session, originalID, responseID string) {
 // "sent" status is missing. A receipt never regresses a message already marked
 // responded (a reply already implies receipt). The receipt names the writing
 // process and whether its parent was alive, read as "not reparented to pid 1"
-// — a Linux subreaper adopting an orphan is not detected.
-func WriteReceipt(session, msgID, ackedBy, kind string) {
+// — a Linux subreaper adopting an orphan is not detected. The write's error is
+// returned: a consume keeps a message whose receipt failed (MessageReached).
+func WriteReceipt(session, msgID, ackedBy, kind string) error {
 	ds, err := ReadDeliveryStatus(session, msgID)
 	if err != nil {
 		ds = DeliveryStatus{ID: msgID}
@@ -143,7 +144,7 @@ func WriteReceipt(session, msgID, ackedBy, kind string) {
 			ds.Status = StatusDelivered
 		}
 	}
-	_ = writeDeliveryStatus(session, ds)
+	return writeDeliveryStatus(session, ds)
 }
 
 // writeConsumeReceipt writes m's receipt for a consume by role, but only when
@@ -153,11 +154,29 @@ func WriteReceipt(session, msgID, ackedBy, kind string) {
 // edit consuming its copy used to rewrite AckedBy, hiding a request test had
 // received from OpenRequestFor, and to mark a message the addressee had not yet
 // read as received (MUX-216).
-func writeConsumeReceipt(session string, m Message, role, kind string) {
+func writeConsumeReceipt(session string, m Message, role, kind string) error {
 	if WindowForRole(m.To) != WindowForRole(role) {
-		return
+		return nil
 	}
-	WriteReceipt(session, m.ID, role, kind)
+	return WriteReceipt(session, m.ID, role, kind)
+}
+
+// receiptConsume splits msgs, in order, into those whose consume receipt was
+// written and those whose receipt failed. Every consume keeps the failed ones
+// queued: a message gone from the queue with no receipt leaves no trace that
+// it was read, and a sender recovering an interrupted send would deliver it
+// again (MessageReached). Runs under role's inbox capacity lock.
+func receiptConsume(session, role, kind string, msgs []Message) (taken, kept []Message) {
+	for _, m := range msgs {
+		if err := writeConsumeReceipt(session, m, role, kind); err != nil {
+			LogLifecycle(session, "warn", "bus", "receipt-write-failed",
+				fmt.Sprintf("%s: %s left queued: %v", role, m.ID, err))
+			kept = append(kept, m)
+			continue
+		}
+		taken = append(taken, m)
+	}
+	return taken, kept
 }
 
 // hasReceipt is the single definition of "this message was received", shared by

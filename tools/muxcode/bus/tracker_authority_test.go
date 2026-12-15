@@ -2,6 +2,7 @@ package bus
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,9 @@ func TestGraphTrackerWriteReachesPlanThroughExecutor(t *testing.T) {
 // TestBuiltinTrackerWritesDispatchAfterGate reads every tracker-write send node
 // from the builtin templates: each one's real dispatch — interpolated and
 // seeded as the executor builds it — is refused before its gates are approved
-// and passes once a person approves them.
+// and passes once a person approves them. A tracker_consent gate releases its
+// writes through the grant its approval records (MUX-256), so for one the
+// grant is recorded as harvesting the approval would.
 func TestBuiltinTrackerWritesDispatchAfterGate(t *testing.T) {
 	pinCompiledAuthorities(t)
 	found := 0
@@ -259,7 +262,37 @@ func TestBuiltinTrackerWritesDispatchAfterGate(t *testing.T) {
 			continue
 		}
 		pinActor(t, "auto")
-		run := createTestRun(t, g)
+		useTempBusDir(t)
+		if err := os.MkdirAll(BusDir(runTestSession), 0755); err != nil {
+			t.Fatal(err)
+		}
+		repo := t.TempDir()
+		t.Setenv("MUXCODE_SESSION_REPO_DIR", repo)
+		spec := filepath.Join(repo, "PBP1-1-story.md")
+		if err := os.WriteFile(spec, []byte("# PBP1-1\n\n**Tracking:** #1\n\n## Implementation\n\n### Phase 1: Work\n- [ ] Do it\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteActiveSpec(runTestSession, spec); err != nil {
+			t.Fatal(err)
+		}
+		backlog := filepath.Join(repo, BacklogIndexPath)
+		if err := os.MkdirAll(filepath.Dir(backlog), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backlog, []byte("### Defects — prioritized\n\n| # | ID |\n|---|----|\n| 1 | MUX-001 |\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		run, err := CreateGraphRun(runTestSession, g, g.Name, "test intent")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if g.node("tracker-resolve") != nil {
+			if err := MutateNodeStatus(runTestSession, run.ID, "tracker-resolve", func(st *GraphNodeStatus) {
+				st.Output = "TRACKED story=PBP1-1 issue=#1"
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		frozen, err := ReadGraphRunGraph(runTestSession, run.ID)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -277,6 +310,12 @@ func TestBuiltinTrackerWritesDispatchAfterGate(t *testing.T) {
 		pinActor(t, "")
 		for _, gate := range frozen.Nodes {
 			if gate.Type != NodeWaitHuman {
+				continue
+			}
+			if gate.TrackerConsent {
+				if err := recordTrackerGrant(runTestSession, run, &gate, ActorUser, "TRACKED story=PBP1-1 issue=#1"); err != nil {
+					t.Fatalf("%s: recording the grant of %s: %v", name, gate.ID, err)
+				}
 				continue
 			}
 			for _, id := range writes {
