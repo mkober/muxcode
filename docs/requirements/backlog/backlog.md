@@ -27,7 +27,7 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
-
+| MUX-243 | [A Halt Request Does Not Stop an Agent's Work, and a Reload Brings It Back](../drafts/MUX-243-a-halt-that-halts.md) | 2026-12-10 | 2/34 — activated by `55-defect-backlog-loop`; nothing built yet |
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
 
@@ -140,7 +140,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 2 | 6 | [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
+| 2 | 6 | [`MUX-243`](../drafts/MUX-243-a-halt-that-halts.md) | A halt request does not stop an agent's work, and a reload brings it back | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 3 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 4 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 5 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
@@ -170,7 +170,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-243`](./MUX-243-a-halt-that-halts.md) | A Halt Request Does Not Stop an Agent's Work, and a Reload Brings It Back | Medium | — |
+| [`MUX-243`](../drafts/MUX-243-a-halt-that-halts.md) | A Halt Request Does Not Stop an Agent's Work, and a Reload Brings It Back | Medium | — |
 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or Inverting a Negative Control Leaves the Suite Green and Nothing Flags It | Medium | — |
 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing Says Whose Verdict Counts When a Worker Certifies Its Own Change | Medium | — |
 | [`MUX-199`](./MUX-199-remove-f2-mode-cycling.md) | Remove F2 Mode Cycling (modal windows behind a toggle replace it) | Medium | ⇄ [MUX-146](./MUX-146-remove-research-and-auto-agents.md) |

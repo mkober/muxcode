@@ -160,11 +160,20 @@ Rewritten 2026-12-04 to the user's decisions.
 - [ ] Coverage floor so a skipped section cannot report green
 - [ ] Run the script and record pass/fail counts in this spec
 
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| graph-gate-auto-approve | 3m | 2026-12-10 11:28 |
+
 ## Status
 
-**Backlog — unparked 2026-12-04** on the user's decisions relayed by edit: all five design
+In Progress — activated 2026-12-10 by `55-defect-backlog-loop`'s `select` node. Nothing is built
+yet: the two ticked boxes are the decisions themselves.
+
+Earlier: **unparked 2026-12-04** on the user's decisions relayed by edit: all five design
 questions are answered (see "Decisions"), and the criteria, Phase 2 and Phase 4 are rewritten to
-them. Nothing is built: the two ticked boxes are the decisions themselves.
+them.
 
 Earlier: **parked at filing 2026-11-24** by plan, under the rule that a spec holding an unrecorded
 design decision is not worked unattended. Filed as a split from MUX-157.
