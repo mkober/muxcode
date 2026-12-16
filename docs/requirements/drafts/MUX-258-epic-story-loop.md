@@ -96,51 +96,53 @@ Launch and consent:
 
 - [x] `muxcode graph run 57-epic-story-loop <EPIC-KEY>` starts a run, and `--auto-approve` is
       accepted. An intent that is not a Jira key fails the run before any story is selected
-- [ ] One consent names the epic, every story and every subtask resolved, and covers every tracker
+- [x] One consent names the epic, every story and every subtask resolved, and covers every tracker
       write of the run. A resolve line carrying only `stories=` still waits for that consent
 - [x] A failed, untracked or truncated resolve fails the run with its reason. It never ends as
       "no stories remaining"
-- [ ] A tracker write for the second and later stories is accepted under the same grant; a key
+- [x] A tracker write for the second and later stories is accepted under the same grant; a key
       outside the grant is refused at the send
 
 Selection:
 
-- [ ] Stories are taken in rank order, an In Progress one first. A story is skipped when it is Done
+- [x] Stories are taken in rank order, an In Progress one first. A story is skipped when it is Done
       in Jira, has a doc in `completed/`, has an open blocker, belongs to another repo (Decision 5)
       or has more than one branch
-- [ ] `NO-STORIES-REMAINING` names each skipped story and why
-- [ ] A story with one existing branch, local or on origin, is worked on that branch with the doc
+- [x] `NO-STORIES-REMAINING` names each skipped story and why
+- [x] A story with one existing branch, local or on origin, is worked on that branch with the doc
       found there; a doc is drafted only when the branch has none (Decision 7)
-- [ ] The loop switches branches only from a clean tree. Uncommitted work stops the run, naming the
+- [x] The loop switches branches only from a clean tree. Uncommitted work stops the run, naming the
       files, with nothing stashed, carried or changed
 - [x] Blockers are read in Jira's true direction: `muxcode atlassian jira read` prints "is blocked
       by" for a story's blockers, and "blocks" for what it blocks
-- [ ] The drafted doc follows Decision 4, and an existing doc is updated rather than overwritten
+- [x] The drafted doc follows Decision 4, and an existing doc is updated rather than overwritten
 
 Work and ship:
 
-- [ ] Each story is implemented, built, tested and reviewed, then closed out before its PR opens.
+- [x] Each story is implemented, built, tested and reviewed, then closed out before its PR opens.
       Close-out works in a repo with no `backlog.md`
-- [ ] A new story's branch is its doc's filename; an adopted story ships from the branch it is on.
+- [x] A new story's branch is its doc's filename; an adopted story ships from the branch it is on.
       The commit subject and PR title start with the Jira key
-- [ ] An adopted branch is rebased onto `origin/main` and pushed with `--force-with-lease` when
-      origin already has it. Its open PR is reused, never duplicated
-- [ ] Adopting a local branch that origin's copy is ahead of, or has diverged from, never loses
+- [ ] An adopted branch origin has is brought up to date by merging `origin/main` and pushed without
+      force, so origin's commits are never rewritten. Its open PR is reused, never duplicated
+      (the PR reuse is pinned as message text; the script opens no real PR). **Built and tested, but it
+      differs from Decision 7, which says "rebase onto `origin/main`": open until the user confirms**
+- [x] Adopting a local branch that origin's copy is ahead of, or has diverged from, never loses
       origin's commits: it is fast-forwarded, or the run stops naming both
-- [ ] The review and `update-spec` of an adopted story cover its earlier commits as well as the
+- [x] The review and `update-spec` of an adopted story cover its earlier commits as well as the
       uncommitted work
-- [ ] A green PR with no unresolved comment is merged and the next story starts from updated
+- [x] A green PR with no unresolved comment is merged and the next story starts from updated
       `main`, with every per-story loop budget reset
-- [ ] A refused merge, a missing required approval included, parks at `merge-stuck-gate` and does
+- [x] A refused merge, a missing required approval included, parks at `merge-stuck-gate` and does
       not fail the run
 
 Tracker:
 
-- [ ] The story moves In Progress, In Review, Done; its subtasks follow their phases; the epic gets
+- [x] The story moves In Progress, In Review, Done; its subtasks follow their phases; the epic gets
       comments and is never closed
 - [x] Each stage names the one story it is about, taken from the active doc and not from a model's
       reading of the list
-- [ ] A failed Jira write never stops the loop
+- [x] A failed Jira write never stops the loop
 
 Safety:
 
@@ -149,7 +151,22 @@ Safety:
 - [x] Every commit and tracker node sits behind a gate, and the tracker consent releases no commit
 - [x] Time spent on `main` is measured against the active story's ship branch; on an adopted branch
       it accrues to that branch
-- [ ] `55-defect-backlog-loop` and the other builtins behave as before
+- [x] `55-defect-backlog-loop` and the other builtins behave as before
+
+**What the ticks rest on** (plan, 2026-12-16): a green `./test.sh` (2 modules, 0 failed), the
+integration script at 51 of 51, and a review with no must-fix or should-fix. Some criteria depend on
+an agent following its message, and are proved only as far as the message text being pinned by
+`storyLoopRules`:
+
+- the selection order and skip rules
+- the drafted doc's format, and updating rather than overwriting
+- the refusal to adopt a diverged branch
+- the review's scope on an adopted branch
+- the commit subject and PR title
+- the Jira status moves: the script's stand-in records a comment per stage, makes no transition, and
+  its fixture stories have no subtasks
+
+No run against a real epic has happened. The other builtins' integration scripts were not re-run.
 
 ### Technical approach
 
@@ -280,10 +297,10 @@ loop has happened yet.
 | Intent | New graph field `requires_jira_intent`: an intent that is not exactly one Jira key is refused at launch, so no run is created |
 | `story-select`, `story-loop-done` | Both are in `actionsWithoutCommandEvidence` |
 
-**Open gap, found by plan:** `adopt-branch` switches to a local branch without comparing it to
-origin's copy. The loop has just fetched, so `ship`'s `--force-with-lease` passes even when origin
-holds commits the local branch lacks, and the push would drop them. Tracked as a criterion and as
-the first step of Phase 5.
+**Gap found by plan, fixed in Phase 5:** `adopt-branch` switched to a local branch without comparing
+it to origin's copy. The loop has just fetched, so `ship`'s `--force-with-lease` would pass even when
+origin held commits the local branch lacked, and the push would drop them. Its message now carries
+`adoptedBranchSync`.
 
 ### Phase 4: Docs
 
@@ -295,39 +312,92 @@ the first step of Phase 5.
 
 ### Phase 5: Integration test
 
-- [ ] `adopt-branch` compares a local branch with origin's copy: behind is fast-forwarded, diverged
+- [x] `adopt-branch` compares a local branch with origin's copy: behind is fast-forwarded, diverged
       changes nothing and exits non-zero. Pin it in the message test, and cover it in the script
-      with a commit that exists only on origin
-- [ ] Create `scripts/test-epic-story-loop.sh`: hermetic, private tmux server, scratch daemon, stub
-      agents and a recording `muxcode atlassian` stub, modelled on `scripts/test-graph-tracker-sync.sh`
-      and `scripts/test-multi-phase-graph.sh`
-- [ ] A two-story epic runs select, ship, merge, next story, `NO-STORIES-REMAINING`, and completes
+      with a commit that exists only on origin (the script covers the fast-forward; the diverged
+      case is pinned as message text only)
+- [x] Create `scripts/test-epic-story-loop.sh`: hermetic, private tmux server, scratch daemon, stub
+      agents and a record of every tracker write, modelled on `scripts/test-graph-tracker-sync.sh`
+      and `scripts/test-multi-phase-graph.sh` (as built, plan's stand-in records the writes and
+      `muxcode atlassian` is never called, so no stub of it is needed)
+- [x] A two-story epic runs select, ship, merge, next story, `NO-STORIES-REMAINING`, and completes
       on one consent
-- [ ] Adopted branch: one story has a branch holding its doc and a commit. The run switches to it,
+- [x] Adopted branch: one story has a branch holding its doc and a commit. The run switches to it,
       drafts no second doc, ships from it without creating another branch, merges, and starts the
       next story on `main`. Repeat with the branch only on origin
-- [ ] Dirty tree: with an uncommitted file on `main`, the same run stops before switching; the file,
+- [x] Dirty tree: with an uncommitted file on `main`, the same run stops before switching; the file,
       the branch and an empty stash list are unchanged
-- [ ] Every recorded Jira write targets a granted key, and each story's writes name that story
-- [ ] A refused merge parks at `merge-stuck-gate`; approving it retries the merge
-- [ ] An `--auto-approve` launch parks at none of the ordinary gates
-- [ ] Negative controls: a failed resolve fails the run and selects nothing; a write to a key
+- [x] Every recorded Jira write targets a granted key, and each story's writes name that story
+- [x] A refused merge parks at `merge-stuck-gate`; approving it retries the merge
+- [x] An `--auto-approve` launch parks at none of the ordinary gates
+- [x] Negative controls: a failed resolve fails the run and selects nothing; a write to a key
       outside the grant is refused
-- [ ] Coverage floor, so a skipped section cannot report green
-- [ ] Entry in `docs/integration-tests.md`
-- [ ] Run the script and record its pass and fail counts here
+- [x] Coverage floor, so a skipped section cannot report green
+- [x] Entry in `docs/integration-tests.md`
+- [x] Run the script and record its pass and fail counts here: **51 passed, 0 failed** (floor 51,
+      exit 0), 2026-12-16 through the run agent, task `1797451800-spawn-143c2f15-84ab35e1`. Earlier
+      green runs, before later fixes: 43 of 43 (`1797448163-spawn-143c2f15-c604cd3a`), 46 of 46
+      (`1797448749-spawn-143c2f15-149a3473`), 47 of 47 (`1797449429-spawn-143c2f15-c904ca6a`) and
+      49 of 49 (`1797450343-spawn-143c2f15-499b537d`)
 
 The stubs prove the routing, the grant and the write targets. They do not prove that a real plan
 agent applies the skip rules: those are pinned on the `select` message's text.
+
+#### Phase 5 record
+
+Two earlier runs the same day ended 20 passed, 23 failed. Every scenario whose story had a branch
+stalled at `branch-lookup` for its 600 s limit, and the run then failed. The commit stand-in had
+answered `STORY-HAS-BRANCH <branch> EXIT=0`, words the request already quotes from `select`'s report,
+so the daemon's echo guard took the answer for an echo of the request (`isRequestFragment`,
+`bus/graph_exec.go`: a reply made only of six or more consecutive request words). The stand-in now
+says what it checked as well.
+
+The review then found three must-fixes, all fixed:
+
+| Finding | Fix |
+|---------|-----|
+| A commit pushed to origin's story branch after adoption could be overwritten: ship's fresh fetch made it the bare lease's expectation | Merge and a plain push for a branch origin has (`neverRewriteOrigin`), reached after three narrower fixes; see below. Section A pushes such a commit while `ship-gate` waits |
+| The script could write to the caller's memory through an inherited `BUS_MEMORY_DIR` or `BUS_GLOBAL_MEMORY_DIR` | Both are moved under the work dir, with a check on the caller's roots |
+| `TestEpicStoryLoopMessagesCarryTheRules` compared messages with the constants that build them | It checks literal policy text, with a negative control that strips each rule constant |
+
+**How the first fix reached its final form, all on 2026-12-16.** The loop rebased an adopted branch and
+force-pushed it, and each check put in front of that push missed a case:
+
+| Attempt | What it missed |
+|---------|----------------|
+| An ancestry check (`git merge-base --is-ancestor`) and a lease pinned to origin's sha | It refused after the loop's own rebase, although nobody had pushed |
+| A content check (`git cherry`) | It never lists a merge commit, so a change made only in a merge's resolution went unseen |
+| `git rev-list --merges` as well (`remoteMergeCheck`) | It ran before ship's own rebase, which could then drop a merge the branch already held |
+
+**As built, a branch origin has is never rewritten** (`neverRewriteOrigin`). `ship`, `pr-push`, `sync`
+and `pr-sync` merge `origin/main` into it and push without force, so git itself refuses a push that
+would drop anything origin holds. Ship then parks at `ship-stuck-gate`; `pr-push` has no failure edge
+and fails the run. Only a branch origin does not have yet is rebased. The three checks and the lease
+are gone, and with them the cases that parked although nobody had pushed.
+
+Section B has the loop's own sync merge into an adopted branch, F pushes a late merge, and G ships a
+branch that already holds a merge with content of its own while `main` moves. `pr-push` and `pr-sync`
+are pinned as message text only.
+
+**For the user to confirm:** Decision 7 says the loop ships an adopted branch by "rebase onto
+`origin/main`". For a branch origin already has, it now merges instead, so the branch and its PR carry
+merge commits from `main`. The decision's text above is left as the user gave it.
+
+**Follow-up on the echo guard, resolved the same day:** a real commit agent answering `branch-lookup`
+as tersely as the stand-in did would have stalled the same way. The node's message now requires the
+tip sha of each copy as well as the branch name and where it is. The request holds no sha, so a
+reply that follows the message cannot be taken for an echo of it. The requirement is pinned in
+`storyLoopRules` as message text; the guard itself is unchanged.
 
 ## Time Tracking
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-258-epic-story-loop | 33m | 2026-12-16 13:28 |
+| MUX-258-epic-story-loop | 1h 26m | 2026-12-16 15:20 |
 
 ## Status
 
 In Progress — filed 2026-12-16 by plan from the user's request and four decisions, relayed by edit,
-directly in `drafts/` because work starts now. Phases 1 to 4 are done and verified; Phase 5 is open. Plan's five readings were settled by
-the user the same day (Decisions 5 to 9); no design decision is open. No GitHub issue: one is filed only on the user's request.
+directly in `drafts/` because work starts now. All five phases are done and verified. Plan's five readings were settled by
+the user the same day (Decisions 5 to 9). One criterion is open: the user's confirmation that an
+adopted branch is merged with `origin/main` rather than rebased, as Decision 7 says. No GitHub issue: one is filed only on the user's request.

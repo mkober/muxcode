@@ -2276,12 +2276,12 @@ re-measure edges capped at 3 — in front of its worker:
 |----------|-------|----------------------------------------|
 | `55-defect-backlog-loop` | `activated` → `refresh` → `implement`; `phases-left` re-enters through `refresh`, so every phase and every new defect is measured | `main` itself; its `sync` fast-forwards rather than rebases (see [`muxcode sync-main`](#muxcode-sync-main)) |
 | `55-defect-backlog-loop`, PR side | `ci-green` and `no-comments` fail into `pr-refresh` → `pr-fix`, with `pr-sync-gate`, `pr-sync`, `pr-sync-conflict` | The defect's PR branch |
-| `57-epic-story-loop` | `tracker-started` → `refresh` → `implement`; `phases-left` re-enters through `refresh`. Its PR side is wired as 55's | `main`, fast-forwarded, for a new story; the story's own branch, rebased, for an adopted one |
+| `57-epic-story-loop` | `tracker-started` → `refresh` → `implement`; `phases-left` re-enters through `refresh`. Its PR side is wired as 55's | `main`, fast-forwarded, for a new story; the story's own branch for an adopted one — `origin/main` is merged into it when origin has it, and it is rebased only when origin does not (`storyFreshnessNodes`) |
 | `60-integration-suite` | `suite-failed` → `refresh` → `fix` | The current branch |
 | `80-pr-review-fix`, `90-ci-fix` | `fix-gate` → `refresh` → `fix` | The PR branch |
 
-A sync that rebased a pushed branch needs a force push, so `push-fixes` (80, 90) and `pr-push` (55, 57)
-push with `--force-with-lease` in that case. 60, 80 and 90 hold no active spec, so
+A sync that rebased a pushed branch needs a force push, so `push-fixes` (80, 90) and `pr-push` (55)
+push with `--force-with-lease` in that case. 57 never force-pushes: its syncs merge instead. 60, 80 and 90 hold no active spec, so
 `upstream_touches_spec_files` measures the overlap against the files the branch itself changes
 since the merge base, and the gate text says "upstream touches files this branch changes". None of
 the added nodes sets `timeout_secs`; the sync sends run on the 600 s default.
@@ -2717,17 +2717,13 @@ replaced by story selection and the issue comments by Jira stages:
 | Preflight | `preflight` (commit, `pr-read`) → `on-main` → `main-gate` → `to-main` | Fetches origin. Any uncommitted or untracked file fails the run here, on `main` or not; `to-main` checks again before it switches. Nothing is ever stashed |
 | Select | `select` (plan, `story-select`) → `selected` | An In Progress story first, then board rank. Skips a story that is Done, has a doc in `completed/`, has an open blocker, belongs to another repo or to several, or has more than one branch. Clears the active spec and writes nothing else. Replies `STORY-SELECTED <key> <summary>`, with `STORY-HAS-BRANCH <branch>` when one exists, or `NO-STORIES-REMAINING` |
 | Finish | `finish` (plan, `story-loop-done`) | `NO-STORIES-REMAINING`, naming each skipped story and why, completes the run; any other report fails it |
-| Adopt | `branch-lookup` (commit, `pr-read`) → `has-branch` → `branch-gate` → `adopt-branch` (commit, `checkout`) | Confirms the branch exists, locally or on origin, then switches to it from a clean tree. No branch goes straight to `draft`; a failed switch fails the run. `branch-lookup` is there because a condition records no output, so `has-branch` could not read `select`'s report past `selected` |
+| Adopt | `branch-lookup` (commit, `pr-read`) → `has-branch` → `branch-gate` → `adopt-branch` (commit, `checkout`) | Confirms the branch exists, locally or on origin, reporting each copy's tip sha (words the request does not hold, so the reply cannot read as an echo of it), then switches to it from a clean tree. A local branch behind origin's copy is fast-forwarded; one that has diverged from it fails the run with nothing more changed, for a person to reconcile. No branch goes straight to `draft`; a failed switch fails the run. `branch-lookup` is there because a condition records no output, so `has-branch` could not read `select`'s report past `selected` |
 | Draft | `draft` (plan, `update-docs`) | Reuses the story's doc, or writes `drafts/<key>-<slug>.md`: one phase per subtask, then an integration-test phase, with a `Phase <n>: <subtask key>` line each under `## Tracker`. A story with no subtasks gets phases from its acceptance criteria; no subtask is ever created. The filename starts with the key on an adopted branch too, since `${active_story}` reads it |
 | Work | `tracker-started` → `refresh` → `implement` → `build` → `test` → `review` ⇄ `fix` → `update-spec` → `tracker-phases-done` → `phases-left` | One implementation pass covers every open phase. `fix` is capped at 10 per story. The review and `update-spec` cover an adopted branch's earlier commits as well as the uncommitted work |
 | Close-out | `close-spec` ⇄ `criteria` (cap 2) | As 55, but works in a repo with no `backlog.md` |
-| Ship | `ship-gate` → `ship` → `tracker-pr-opened` | On `main`, creates the branch named after the doc; on an adopted branch, stays on it. Commits, rebases onto `origin/main`, pushes (`--force-with-lease` when origin has the branch), and opens a PR titled `<KEY> <summary>` or reuses the open one. A failure parks at `ship-stuck-gate` (retry, cap 2) |
-| PR | `ci-watch` through `pr-reply` | As 55 |
+| Ship | `ship-gate` → `ship` → `tracker-pr-opened` | On `main`, creates the branch named after the doc; on an adopted branch, stays on it. Commits, then fetches. A branch origin does not have yet is rebased onto `origin/main` and pushed. A branch origin has is never rewritten (`neverRewriteOrigin`): `origin/main` is merged into it, a conflict aborting the merge and failing the step, and it is pushed without force, so git refuses the push when origin gained commits while the loop worked or waited at `ship-gate`. Then opens a PR titled `<KEY> <summary>` or reuses the open one. A failure parks at `ship-stuck-gate` (retry, cap 2) |
+| PR | `ci-watch` through `pr-reply` | As 55, except that `pr-sync` and `pr-push` merge `origin/main` and push without force, as ship does (`storyPRPush`). `pr-push` has no failure edge, so a refused push fails the run |
 | Merge | `merge` → `tracker-done` → `select` | A refused merge, a missing required approval included, parks at `merge-stuck-gate`, which retries `merge` (cap 2). The next story starts from updated `main` |
-
-**Known gap until MUX-258 Phase 5:** `adopt-branch` does not compare a local branch with origin's
-copy. If origin holds commits the local branch lacks, bring the local branch up to date before
-launching the loop, or the ship step's force push can drop them.
 
 #### Gate auto-approval (`--auto-approve`)
 

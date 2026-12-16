@@ -1509,6 +1509,15 @@ loop, close-out and PR side, and differs where a story differs from a defect:
 - **An existing branch is adopted, behind its own gate.** A tracker consent releases no commit-agent
   work, so `branch-gate` stands before `adopt-branch`. Every switch starts from a clean tree: git can
   carry uncommitted files across one, which would put one story's work on another's branch.
+- **A branch origin already has is never rewritten.** `adopt-branch` fast-forwards a local branch that
+  is behind origin's copy and stops on a diverged one. From then on `sync`, `ship`, `pr-sync` and
+  `pr-push` merge `origin/main` into it and push without force (`neverRewriteOrigin`), so git itself
+  refuses a push that would drop a commit someone pushed meanwhile; ship then parks at
+  `ship-stuck-gate`, and `pr-push` fails the run. The other templates rebase and use
+  `--force-with-lease`; here, after a fresh fetch, that lease takes a late commit as its expectation
+  and overwrites it, and a rebase drops what a merge's resolution alone holds. Checks placed before the
+  push each missed a case (MUX-258, Phase 5 record). Only a branch origin lacks is rebased. The cost is
+  merge commits from `main` on the story's branch.
 - **One story per tracker stage.** The grant lists the whole epic, so the grant alone would not stop
   a stage writing to the wrong story. Each stage names `story=${active_story}`, read from the active
   doc's filename, and never interpolates the resolve or selection report.

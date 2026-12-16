@@ -177,22 +177,69 @@ func TestEpicStoryLoopStagesNameOneStory(t *testing.T) {
 	}
 }
 
-// The skip rules and the clean-tree rule live only in message text, which the
-// stubbed integration test cannot exercise, so they are pinned here.
+// storyLoopRules is the text contract of the epic story loop's message-only
+// rules — skips, the clean tree, branch sync, never rewriting a pushed branch — written
+// out independently of the constants that build the messages, so emptying a
+// constant fails the check.
+var storyLoopRules = map[string][]string{
+	"select":              {"In Progress story first", "is blocked by", "names a repository other than this one", "more than one branch", "completed/", "STORY-HAS-BRANCH", "NO-STORIES-REMAINING", "Write no doc"},
+	"preflight":           {"tracked or untracked", "no stash", "exit non-zero"},
+	"to-main":             {"Never stash", "git status --porcelain --untracked-files=all", "exit non-zero"},
+	"adopt-branch":        {"Never stash", "git rev-list --left-right --count <branch>...origin/<branch>", "behind only, fast-forward it", "git merge --ff-only origin/<branch>", "diverged", "change nothing more, report both counts and exit non-zero"},
+	"draft":               {"one implementation phase per existing subtask", "Phase <n>: <subtask key>", "never create a subtask", "rather than overwrite"},
+	"close-spec":          {"a repo without that file needs nothing there"},
+	"ship":                {"stay on it", "reuse it", "no Closes line", "a subject of the story's Jira key", "titled exactly '<KEY> <story summary>'", "If origin does not have the branch yet, rebase it onto origin/main", "git push -u origin <branch>", "never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
+	"pr-push":             {"never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
+	"sync":                {"If origin has the current branch, never rewrite it — no rebase", "git merge --no-edit origin/main", "origin has no branch of that name, run muxcode sync-main"},
+	"pr-sync":             {"If origin has the current branch, never rewrite it — no rebase", "git merge --no-edit origin/main", "origin has no branch of that name, run muxcode sync-main"},
+	"branch-lookup":       {"tip sha of each copy"},
+	"finish":              {"naming each skipped story and why"},
+	"review":              {"git diff origin/main...HEAD", "uncommitted work"},
+	"update-spec":         {"git log origin/main..HEAD", "uncommitted work"},
+	"tracker-started":     {"move the story to In Progress", "Never move an epic to a done or closed status"},
+	"tracker-phases-done": {"Never move an epic to a done or closed status"},
+	"tracker-pr-opened":   {"move the story to In Review", "Never move an epic to a done or closed status"},
+	"tracker-done":        {"move the story to Done", "Never move an epic to a done or closed status"},
+}
+
+func missingRules(msg string, wants []string) []string {
+	var missing []string
+	for _, want := range wants {
+		if !strings.Contains(msg, want) {
+			missing = append(missing, want)
+		}
+	}
+	return missing
+}
+
+// The skip rules, the clean-tree rule, the adopted-branch sync and the
+// never-rewrite push live only in message text, which the stubbed integration test cannot
+// make a real agent follow, so they are pinned here. The negative control
+// strips each rule constant from its message and expects the check to fail.
 func TestEpicStoryLoopMessagesCarryTheRules(t *testing.T) {
 	_, byID := storyLoop(t)
-	for id, wants := range map[string][]string{
-		"select":       {"In Progress story first", "is blocked by", "names a repository other than this one", "more than one branch", "completed/", "STORY-HAS-BRANCH", "NO-STORIES-REMAINING", "Write no doc"},
-		"to-main":      {cleanTreeCheck},
-		"adopt-branch": {cleanTreeCheck},
-		"draft":        {"one implementation phase per existing subtask", "Phase <n>: <subtask key>", "never create a subtask", "rather than overwrite"},
-		"close-spec":   {"a repo without that file needs nothing there"},
-		"ship":         {"stay on it", "reuse it", "--force-with-lease", "no Closes line"},
+	for id, wants := range storyLoopRules {
+		if missing := missingRules(byID[id].Message, wants); len(missing) > 0 {
+			t.Errorf("%s lacks %q", id, missing)
+		}
+	}
+	for _, c := range []struct{ id, rule string }{
+		{"preflight", dirtyTreeStops},
+		{"to-main", cleanTreeCheck},
+		{"adopt-branch", cleanTreeCheck},
+		{"adopt-branch", adoptedBranchSync},
+		{"ship", storyShipPush},
+		{"pr-push", storyPRPush},
+		{"ship", neverRewriteOrigin},
+		{"pr-push", neverRewriteOrigin},
+		{"sync", storySyncSteps},
+		{"pr-sync", storySyncSteps},
 	} {
-		for _, want := range wants {
-			if !strings.Contains(byID[id].Message, want) {
-				t.Errorf("%s lacks %q", id, want)
-			}
+		stripped := strings.Replace(byID[c.id].Message, c.rule, "", 1)
+		if stripped == byID[c.id].Message {
+			t.Errorf("%s no longer carries its rule constant", c.id)
+		} else if len(missingRules(stripped, storyLoopRules[c.id])) == 0 {
+			t.Errorf("%s passes the rule check with a rule constant removed — the check does not pin it", c.id)
 		}
 	}
 }
@@ -266,9 +313,6 @@ func TestEpicStoryLoopDirtyMainStopsBeforeSelect(t *testing.T) {
 				t.Errorf("run %q, want %q", r.State, tc.state)
 			}
 		})
-	}
-	if !strings.Contains(mustTemplate(t, EpicStoryLoopTemplate).node("preflight").Message, dirtyTreeStops) {
-		t.Error("preflight no longer tells the commit agent to fail on a dirty tree")
 	}
 }
 
