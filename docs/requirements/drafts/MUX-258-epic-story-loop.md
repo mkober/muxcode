@@ -287,11 +287,11 @@ the first step of Phase 5.
 
 ### Phase 4: Docs
 
-- [ ] `docs/agent-bus.md`: the template list, the shape table, the tracker stage table,
+- [x] `docs/agent-bus.md`: the template list, the shape table, the tracker stage table,
       `${active_story}`, and the "only 55 is `auto_approvable`" statements
-- [ ] `docs/architecture.md`: the template table, auto-approval, and branch time, which still names
+- [x] `docs/architecture.md`: the template table, auto-approval, and branch time, which named
       `DefectLoopShipBranch` (now `LoopShipBranch`, covering 55 and 57)
-- [ ] `CLAUDE.md`: one line under "Graphs and specs" (edit's)
+- [x] `CLAUDE.md`: one line under "Graphs and specs" (edit's)
 
 ### Phase 5: Integration test
 
@@ -324,10 +324,10 @@ agent applies the skip rules: those are pinned on the `select` message's text.
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-258-epic-story-loop | 30m | 2026-12-16 13:23 |
+| MUX-258-epic-story-loop | 33m | 2026-12-16 13:28 |
 
 ## Status
 
 In Progress — filed 2026-12-16 by plan from the user's request and four decisions, relayed by edit,
-directly in `drafts/` because work starts now. Phases 1 to 3 are built and verified. Plan's five readings were settled by
+directly in `drafts/` because work starts now. Phases 1 to 4 are done and verified; Phase 5 is open. Plan's five readings were settled by
 the user the same day (Decisions 5 to 9); no design decision is open. No GitHub issue: one is filed only on the user's request.
