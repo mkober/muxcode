@@ -233,7 +233,7 @@ It is omitted when the repo directory cannot be resolved, and on an ignored bran
 | A hand close-out arriving as `update-docs`, which commit follows with a `git mv` | The branch named, else `muxcode branch-time show --json`: `accruesTo` when set, else `branch` unless `ignored` |
 | A close-out refused for open items | Records nothing and changes nothing in the spec |
 
-**A 55 or 57 run's time on `main` is measured.** While a `55-defect-backlog-loop` or `57-epic-story-loop` run is `running` and a spec is active, time on `main` accrues to the spec's ship branch — the spec's filename without `.md`, the `<id>-<slug>` the loop's ship node later creates — so accrual carries on across the switch. A story 57 works on its adopted branch needs none of this: that branch is tracked, so its time accrues to it directly.
+**A 55 or 57 run's time on `main` is measured.** While a `55-defect-backlog-loop` or `57-epic-story-loop` run is `running` and a spec is active, time on `main` accrues to the spec's ship branch — the spec's filename without `.md`, the `<id>-<slug>` the loop's ship node later creates — so accrual carries on across the switch. A story 57 works needs none of this from its draft on: its branch, adopted or created, is checked out before the doc is written, so its time accrues to it directly.
 
 | Piece | What it is |
 |-------|------------|
@@ -1323,7 +1323,7 @@ request:
 | 40 | `40-sync-main` | Gated rebase onto `origin/main`, build and test on the new base, `push --force-with-lease`; a conflict or red build withholds the push |
 | 50 | `50-spec-to-pr` | Take the run's tracker consent (`tracker-resolve` → `tracker-consent`, then `tracker-started` and `tracker-subtasks`; `tracker-phase-done` after each phase commit and `tracker-pr-opened` after the PR — MUX-256), check the checkout is on the spec's `<id>-<slug>` branch (gated create if not), then walk the active spec phase by phase: implement, build/test, review (findings route to fix), update-spec, gated per-phase commit, close-out, final gate, push and PR |
 | 55 | `55-defect-backlog-loop` | Work the backlog's prioritized defects one after another on `main`'s working tree: plan activates the best-ranked open defect, implement/build/test/review phase by phase, close-out, then one gate per defect ships it — branch, commit, rebase, push, PR, CI and review-comment fixes, merge — and the loop takes the next; completes when none remain, capped at the backlog's defect count. Starts at one `tracker-consent` gate scoped `defect-issues` (MUX-256): it covers a comment on each defect's tracking issue when the defect starts (`issue-started`) and when its PR opens (`issue-pr-opened`) |
-| 57 | `57-epic-story-loop <EPIC-KEY>` | Work an epic's assigned, open stories one after another, from story to merged PR ([MUX-258](requirements/completed/MUX-258-epic-story-loop.md)): one `tracker-consent` for the whole epic, then per story — select it (In Progress first, then board rank), adopt its existing branch or work on `main`, draft or reuse its doc with one phase per subtask, implement, build/test/review, close-out, one gate to ship, merge — keeping the story, its subtasks and the epic in step. Completes when no story remains, capped at 30. A dirty tree stops it at launch; nothing is stashed |
+| 57 | `57-epic-story-loop <EPIC-KEY>` | Work an epic's assigned, open stories one after another, from story to merged PR ([MUX-258](requirements/completed/MUX-258-epic-story-loop.md)): one `tracker-consent` and one `run-gate` for the whole epic, then per story, with no further gate — select it (In Progress first, then board rank), adopt its existing branch or create one off `main`, draft or reuse its doc with one phase per subtask, implement, build/test/review, close-out, ship, merge — keeping the story, its subtasks and the epic in step. Completes when no story remains, capped at 30. A dirty tree stops it at launch; nothing is stashed |
 | 60 | `60-integration-suite` | Run the integration scripts one at a time through the run agent; failures go to a fix worker, rebuild, re-run, capped |
 | 70 | `70-pr-local-review` | Prompt for a PR id, gated checkout of main+rebase and the PR branch, local diff, review, branch restore (also on a failed review) |
 | 80 | `80-pr-review-fix` | Find the branch's PR, read its review comments, gated fix loop, push the fixes, reply to every comment, then `tracker-review-fixed` comments on the story and issue under the run's tracker consent |
@@ -1506,8 +1506,12 @@ loop, close-out and PR side, and differs where a story differs from a defect:
 - **Choosing and drafting are separate nodes.** An adopted story's doc may exist only on its branch,
   so it cannot be read until after the switch, and a doc written on `main` first would itself be the
   uncommitted work that stops the switch. `select` therefore only chooses; `draft` writes.
-- **An existing branch is adopted, behind its own gate.** A tracker consent releases no commit-agent
-  work, so `branch-gate` stands before `adopt-branch`. Every switch starts from a clean tree: git can
+- **One gate releases all the git work.** A tracker consent releases no commit-agent work, so
+  `run-gate` follows it and stands above every commit node; the loop edge re-enters at `select`, past
+  both. There is no per-story gate and no `sync-gate` (user request, 2026-12-16): only a failed sync,
+  ship or merge parks. The first version had `main-gate`, `branch-gate` and `ship-gate`.
+- **Every story has its own branch before its doc.** An existing branch is adopted; otherwise
+  `create-branch` makes one off `main`, and `ship` refuses to run on `main`. Every switch starts from a clean tree: git can
   carry uncommitted files across one, which would put one story's work on another's branch.
 - **A branch origin already has is never rewritten.** `adopt-branch` fast-forwards a local branch that
   is behind origin's copy and stops on a diverged one. From then on `sync`, `ship`, `pr-sync` and

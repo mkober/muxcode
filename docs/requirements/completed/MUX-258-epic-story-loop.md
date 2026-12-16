@@ -79,6 +79,7 @@ C, which would have skipped a story already on its own branch, was overridden.
 | 7 | C, overridden | A story that already has a branch | **Adopt the branch**, local or on origin. The loop switches to it, works the story there with its existing doc, ships from it (rebase onto `origin/main`, push, the existing PR or a new one), merges, and returns to `main`. If `main` has uncommitted work the loop **stops and does not stash**. **Amended by the user, 2026-12-16:** a branch origin already has is brought up to date by merging `origin/main` and pushed without force, never rebased; only a branch origin lacks is rebased |
 | 8 | D | Subtask timing | One implementation pass per story. Subtasks move in a group after `update-spec`, each through In Progress to Done once its phase is verified; only the first open phase's subtask shows In Progress during the work |
 | 9 | E | Loop cap | Fixed at 30; `NO-STORIES-REMAINING` is the real end |
+| 10 | New | Approvals | **Every story runs unattended** (user, later on 2026-12-16, relayed by edit). One `run-gate` after `tracker-consent` releases all of the run's git work; there is no per-story gate. A story with no branch gets one off `main` before its doc is drafted. See [the amendment record](#amendment-record-unattended-stories) |
 
 What Decision 7 means in practice, as plan reads it:
 
@@ -165,6 +166,9 @@ an agent following its message, and are proved only as far as the message text b
 - the Jira status moves: the script's stand-in records a comment per stage, makes no transition, and
   its fixture stories have no subtasks
 
+Decision 10 changed the template after these ticks; its own evidence is in the
+[amendment record](#amendment-record-unattended-stories).
+
 No run against a real epic has happened. The other builtins' integration scripts were not re-run.
 
 ### Technical approach
@@ -172,14 +176,16 @@ No run against a real epic has happened. The other builtins' integration scripts
 | Stage | Nodes | Notes |
 |-------|-------|-------|
 | Resolve | `tracker-resolve` (plan, `story-read`) → `tracker-consent` | Replies `TRACKED epic=<key> stories=<keys,> subtasks=<keys,>`. Only success reaches the consent; failure and unknown fail the run |
-| Preflight | `preflight` → `on-main` → `main-gate` → `to-main` | As 55, except that `to-main` stops on any uncommitted or untracked file before it switches |
+| Run approval | `run-gate` | One approval for all of the run's git work (Decision 10) |
+| Preflight | `preflight` → `on-main` → `to-main` | As 55 without its `main-gate`, except that `to-main` stops on any uncommitted or untracked file before it switches |
 | Select | `select` (plan, `story-select`) → `selected` | Chooses only; writes nothing. Replies `STORY-SELECTED <key> <title>`, adding `STORY-HAS-BRANCH <branch>` when one exists, or `NO-STORIES-REMAINING` |
-| Adopt | `has-branch` → `branch-gate` → `adopt-branch` (commit, `checkout`) | Only with `STORY-HAS-BRANCH`; otherwise straight to `draft`. Checks the tree is clean, then switches. A failure stops the run |
+| Adopt | `branch-lookup` → `has-branch` → `adopt-branch` (commit, `checkout`) | Only with `STORY-HAS-BRANCH`; otherwise `create-branch`. Checks the tree is clean, then switches. A failure stops the run |
+| Create | `has-branch` → `create-branch` (commit, `checkout`) | A story with no branch gets `<key>-<slug>` off updated `main`, from a clean tree. A failure stops the run |
 | Draft | `draft` (plan, `update-docs`) | On the branch now checked out: reuse, or write, the doc and set it active |
 | Start | `tracker-started` → `refresh` | Story In Progress with a comment, epic comment, first open phase's subtask In Progress |
 | Work | `implement` → `build` → `test` → `review` ⇄ `fix` → `update-spec` → `tracker-phases-done` → `phases-left` | `fix` capped at 10; `phases-left` by `max_iterations_from_active_spec` |
 | Close out | `close-spec` ⇄ `criteria` | `spec-complete` guard; `criteria` capped at 2; does not touch the Defects table |
-| Ship | `ship-gate` → `ship` → `tracker-pr-opened` | On `main`, create the branch; on an adopted branch, stay on it. Title `<KEY> <story summary>`, no `Closes #n`. Failure parks at `ship-stuck-gate` |
+| Ship | `ship` → `tracker-pr-opened` | From the story's branch; refuses on `main`. Title `<KEY> <story summary>`, no `Closes #n`. Failure parks at `ship-stuck-gate` |
 | PR | `ci-watch` through `pr-reply` | As 55 |
 | Merge | `merge` → `tracker-done` → `select` | Failure parks at `merge-stuck-gate`, which retries `merge`, capped |
 | Finish | `finish` (plan, `story-loop-done`) | `NO-STORIES-REMAINING` completes the run; anything else fails it |
@@ -188,9 +194,10 @@ No run against a real epic has happened. The other builtins' integration scripts
 may exist only on its branch, so it cannot be read until after the switch, and a doc drafted on
 `main` first would itself be the uncommitted work that stops the switch.
 
-**The adopt step needs its own gate.** Every commit-agent action but `pr-read` must sit behind a
-`wait_human` gate (`nodeRequiresGate`), and a tracker consent releases no commit. `branch-gate` is
-an ordinary gate, so `--auto-approve` releases it.
+**The git work needs a gate of its own.** Every commit-agent action but `pr-read` must sit behind a
+`wait_human` gate (`nodeRequiresGate`), and a tracker consent releases no commit. `run-gate` stands
+above all of them; it is an ordinary gate, so `--auto-approve` releases it. As first built, the loop
+had `main-gate`, `branch-gate`, `ship-gate` and the freshness `sync-gate`s instead.
 
 **The loop edge.** An advisory stage routes onward on three outcomes, so `tracker-done → select` is
 three edges. Each needs the cap, 55's `resets_iterations` list plus `merge-stuck-gate->merge`, and
@@ -389,6 +396,24 @@ as tersely as the stand-in did would have stalled the same way. The node's messa
 tip sha of each copy as well as the branch name and where it is. The request holds no sha, so a
 reply that follows the message cannot be taken for an echo of it. The requirement is pinned in
 `storyLoopRules` as message text; the guard itself is unchanged.
+
+#### Amendment record: unattended stories
+
+The user asked on 2026-12-16, after close-out, that the loop run every story unattended (Decision 10).
+The phase steps and records above describe the template as first built; this is what changed:
+
+| Subject | Before | Now |
+|---------|--------|-----|
+| Approvals | `tracker-consent`, then `main-gate`, `branch-gate`, `ship-gate` and the `sync-gate`s as each was reached | `tracker-consent`, then one `run-gate`, both before `preflight`; the loop edge re-enters past them |
+| A story with no branch | Worked on `main`; `ship` created the branch | `create-branch` makes it off `main` before `draft` |
+| `ship` on `main` | Created the branch | Changes nothing and fails |
+| A stale branch | Waited at `sync-gate` | Syncs at once (`storyFreshnessEdges`) |
+| What still parks | `sync-conflict`, `pr-sync-conflict`, `ship-stuck-gate`, `merge-stuck-gate`, and the gates above | Those four alone |
+
+Evidence, 2026-12-16: `scripts/test-epic-story-loop.sh` **50 passed, 0 failed** (floor 50, lowered
+from 51 with the gate checks it replaced), `./test.sh` green (2 modules, 0 failed), and a review with
+no must-fix, whose one should-fix was these docs. With no `ship-gate` to wait at, the script's
+`hold_ship` makes the close-out stand-in hold its reply while a scenario changes the repos.
 
 ## Time Tracking
 

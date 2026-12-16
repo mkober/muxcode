@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Integration test for MUX-258: 57-epic-story-loop works an epic's stories one
-# after another under one tracker consent — select, adopt a story's branch or
-# work on main, draft, implement, ship, merge, next story — and stops on a dirty
-# tree.
+# after another under one tracker consent and one run-gate — select, adopt a
+# story's branch or create one off main, draft, implement, ship, merge, next
+# story, with no per-story gate — and stops on a dirty tree.
+#
+# With no ship-gate to park at, a scenario that acts between close-out and ship
+# arms hold_ship: plan's close-out stand-in waits until release_ship.
 #
 # Hermetic: muxcode built from the tree (MUXCODE_EPIC_STORY_LOOP_BIN overrides
 # the binary under test), scratch HOME, state, lifecycle log and bus, one
@@ -28,16 +31,17 @@
 #
 #   0  the builtin and its spawn-free copy validate; a launch whose intent is
 #      not one Jira key is refused
-#   A  gated, two stories: the In Progress one has a local branch holding its
-#      doc and a commit, and origin's copy one commit ahead. One consent; the
-#      branch is adopted and fast-forwarded, no second doc is drafted; a commit
-#      pushed to origin's branch while ship-gate waits refuses the ship at
-#      ship-stuck-gate with that commit intact, and once a person pulls it the
-#      story ships from that branch; its first merge is refused and parks at
-#      merge-stuck-gate, whose approval retries it; the next story starts on
-#      main, ships on a branch named after its doc and merges; selection then
-#      finds none left and the run completes. Every tracker write names a
-#      granted key, and each stage names the story it is about
+#   A  two stories: the In Progress one has a local branch holding its doc and
+#      a commit, and origin's copy one commit ahead. One consent and one
+#      run-gate; the branch is adopted and fast-forwarded with no gate, no
+#      second doc is drafted; a commit pushed to origin's branch before ship
+#      refuses the ship at ship-stuck-gate with that commit intact, and once a
+#      person pulls it the story ships from that branch; its first merge is
+#      refused and parks at merge-stuck-gate, whose approval retries it; the
+#      next story, with no branch, gets one created off main with no gate,
+#      ships from it and merges; selection then finds none left and the run
+#      completes. Every tracker write names a granted key, and each stage names
+#      the story it is about
 #   B  --auto-approve as the user, one story whose branch is only on origin,
 #      with main one commit ahead and the freshness threshold at 1: the run
 #      parks at no ordinary gate, adopts the branch, its own sync merges
@@ -49,12 +53,12 @@
 #      an UNTRACKED resolve fails it through resolve-failed with no grant
 #   E  negative control: a stage naming a story outside the grant is refused
 #      at the send and never reaches plan
-#   F  a merge pushed to origin's story branch while ship-gate waits, whose
+#   F  a merge pushed to origin's story branch before ship, whose
 #      parents the branch already holds and whose one change lives only in the
 #      merge's tree — git cherry's blind spot — is refused by ship's plain push
 #      and parks at ship-stuck-gate with the merge intact on origin
 #   G  an adopted branch that already holds such a merge, with main moving
-#      while ship-gate waits: ship merges origin/main instead of rebasing, so
+#      before ship: ship merges origin/main instead of rebasing, so
 #      the held merge and its merge-only content reach origin's main
 #
 # Usage: bash scripts/test-epic-story-loop.sh
@@ -63,7 +67,7 @@ export MUXCODE_CONSUMER_GUARD=0 # agents are played by reading their inboxes, wh
 
 PASS=0
 FAIL=0
-EXPECTED_PASS=51
+EXPECTED_PASS=50
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq is required"; exit 2; }
 command -v go >/dev/null 2>&1 || { echo "SKIP: go is required"; exit 2; }
@@ -257,6 +261,21 @@ approve_at() {
   wait_until 20 node_isnt "$1" "$2" waiting
 }
 
+# The loop has no ship-gate to park at (user request 2026-12-16: no per-story
+# gate), so a scenario that must act between close-out and ship arms a hold:
+# plan's stand-in finishes the close-out, then waits before replying until
+# release_ship. One arm holds one close-out.
+hold_ship()    { rm -f "$S/at-ship" "$S/go-ship"; touch "$S/hold-ship"; }
+at_ship()      { [ -f "$S/at-ship" ]; }
+release_ship() { touch "$S/go-ship"; }
+ship_hold() {
+  [ -f "$S/hold-ship" ] || return 0
+  rm -f "$S/hold-ship"
+  touch "$S/at-ship"
+  while [ ! -f "$S/go-ship" ]; do sleep 0.2; done
+  rm -f "$S/go-ship" "$S/at-ship"
+}
+
 # stage_keys NODE — the story keys plan's stand-in wrote to at a tracker stage,
 # in order.
 stage_keys() { awk -v n="$1" '$3 == n && $2 != "'"$EPIC"'" {print $2}' "$S/calls" | tr '\n' ' ' | sed 's/ $//'; }
@@ -307,6 +326,7 @@ act_plan() {
       mv "$S_REPO/$spec" "$S_REPO/$doc"
       perl -pi -e 's/^Draft$/Complete/' "$S_REPO/$doc"
       in_repo "$MUX" spec set "$doc" >/dev/null 2>&1
+      ship_hold
       reply "Closed out at $doc. EXIT=0" ;;
     tracker-*|"~tracker-notice")
       story=$(printf '%s' "$CONTENT" | grep -o 'story=[A-Z][A-Z0-9]*-[0-9][0-9]*' | head -1 | cut -d= -f2)
@@ -352,6 +372,16 @@ act_commit() {
         [ "$behind" -gt 0 ] && git -C "$S_REPO" merge -q --ff-only "origin/$b"
       fi
       reply "Adopted $b at $(git -C "$S_REPO" rev-parse HEAD). EXIT=0" ;;
+    create-branch)
+      st=$(dirty)
+      [ -n "$st" ] && { reply "Dirty: $st EXIT=1"; return; }
+      br=$(git -C "$S_REPO" branch --show-current)
+      [ "$br" = main ] || { reply "On $br, not main. EXIT=1"; return; }
+      git -C "$S_REPO" pull -q --rebase origin main
+      b="$(cat "$S/cur-story")-fixture-story"
+      git -C "$S_REPO" switch -q -c "$b" 2>/dev/null || { reply "git switch -c $b failed EXIT=1"; return; }
+      git -C "$S_REPO" rev-parse main >"$S/created-from"
+      reply "Created $b off main at $(git -C "$S_REPO" rev-parse HEAD). EXIT=0" ;;
     sync|pr-sync)
       git -C "$S_REPO" fetch -q origin
       br=$(git -C "$S_REPO" branch --show-current)
@@ -371,7 +401,7 @@ act_commit() {
     ship)
       br=$(git -C "$S_REPO" branch --show-current)
       spec=$(active_spec)
-      if [ "$br" = main ]; then br=$(basename "$spec" .md); git -C "$S_REPO" switch -q -c "$br"; fi
+      [ "$br" = main ] && { reply "On main — the story's work belongs on its branch. EXIT=1"; return; }
       git -C "$S_REPO" add -A
       git -C "$S_REPO" commit -q -m "$(basename "$spec" .md) ship"
       git -C "$S_REPO" fetch -q origin
@@ -479,18 +509,19 @@ git -C "$S_UP" switch -q main
 stand_in "TRACKED epic=$EPIC stories=PBP1-5367,PBP1-5368 subtasks=none EXIT=0" "PBP1-5368 PBP1-5367"
 touch "$S/refuse-merge"
 use_bus a
+hold_ship
 RID="$(start_run "$EPIC")"
 if [ -n "$RID" ] && approve_at "$RID" tracker-consent 60; then
   ok "A: the run waited at its one consent and the user approved it"
   GRANT="$BD/graphs/$RID/tracker-grant.json"
   jq -e '(.items | index("PBP1-5367")) and (.items | index("PBP1-5368")) and (.items | index("'"$EPIC"'"))' "$GRANT" >/dev/null 2>&1 \
     && ok "A: the grant names the epic and both stories" || fail "A: grant: $(cat "$GRANT" 2>/dev/null)"
-  if approve_at "$RID" branch-gate 90; then
-    ok "A: the selected story's existing branch waited at branch-gate"
+  if approve_at "$RID" run-gate 60; then
+    ok "A: the run waited at its one run-gate and the user approved it"
   else
-    fail "A: branch-gate is $(node_field "$RID" branch-gate state); select said $(node_field "$RID" select output | head -c 200)"
+    fail "A: run-gate is $(node_field "$RID" run-gate state)"
   fi
-  if wait_until 120 node_is "$RID" ship-gate waiting; then
+  if wait_until 120 at_ship; then
     [ "$(git -C "$S_REPO" branch --show-current)" = feature-PBP1-5368-auth ] && ok "A: the run works on the adopted branch" \
       || fail "A: on $(git -C "$S_REPO" branch --show-current), want feature-PBP1-5368-auth"
     git -C "$S_REPO" merge-base --is-ancestor "$UPSTREAM_SHA" HEAD && ok "A: the adopted branch was fast-forwarded to origin's commit" \
@@ -499,12 +530,14 @@ if [ -n "$RID" ] && approve_at "$RID" tracker-consent 60; then
       || fail "A: docs for PBP1-5368: $(ls "$S_REPO"/docs/requirements/*/PBP1-5368* 2>/dev/null | tr '\n' ' ')"
     echo late >"$S_UP/late-origin.txt"
     git -C "$S_UP" switch -q feature-PBP1-5368-auth && git -C "$S_UP" pull -q --ff-only origin feature-PBP1-5368-auth
-    git -C "$S_UP" add -A && git -C "$S_UP" commit -q -m "pushed while ship-gate waits" && git -C "$S_UP" push -q origin feature-PBP1-5368-auth
+    git -C "$S_UP" add -A && git -C "$S_UP" commit -q -m "pushed before ship" && git -C "$S_UP" push -q origin feature-PBP1-5368-auth
     LATE_SHA=$(git -C "$S_UP" rev-parse HEAD)
     git -C "$S_UP" switch -q main
-    as_user graph approve "$RID" ship-gate && ok "A: the user approved shipping the first story" || fail "A: ship-gate approval refused"
+    [ "$(log_count graph-gate-approved "$RID")" = 2 ] && ok "A: no gate stood between the run-gate and the first story's ship" \
+      || fail "A: gate approvals before ship: $(log_count graph-gate-approved "$RID")"
+    release_ship
   else
-    fail "A: ship-gate never waited (draft=$(node_field "$RID" draft state), implement=$(node_field "$RID" implement state))"; skip_n A 3
+    fail "A: the first story never reached close-out (draft=$(node_field "$RID" draft state), implement=$(node_field "$RID" implement state))"; release_ship; skip_n A 3
   fi
   if wait_until 90 node_is "$RID" ship-stuck-gate waiting; then
     [ "$(git -C "$S/origin.git" rev-parse feature-PBP1-5368-auth)" = "$LATE_SHA" ] \
@@ -519,20 +552,24 @@ if [ -n "$RID" ] && approve_at "$RID" tracker-consent 60; then
     ok "A: the refused merge parked at merge-stuck-gate"
     [ "$(sed -n 1p "$S/shipped")" = feature-PBP1-5368-auth ] && [ -z "$(git -C "$S_REPO" branch --list 'PBP1-5368*')" ] \
       && ok "A: the first story shipped from its own branch, no new branch made" || fail "A: shipped $(cat "$S/shipped" | tr '\n' ' ')"
+    hold_ship
     as_user graph approve "$RID" merge-stuck-gate
     wait_until 60 node_is "$RID" merge done && [ "$(node_field "$RID" merge outcome)" = success ] \
       && ok "A: approving merge-stuck-gate retried the merge, which succeeded" || fail "A: merge is $(node_field "$RID" merge state)/$(node_field "$RID" merge outcome)"
   else
     fail "A: merge-stuck-gate is $(node_field "$RID" merge-stuck-gate state)"; skip_n A 2
   fi
-  if wait_until 120 node_is "$RID" ship-gate waiting; then
-    [ "$(git -C "$S_REPO" branch --show-current)" = main ] && ok "A: the next story started on main" \
-      || fail "A: the next story is on $(git -C "$S_REPO" branch --show-current)"
-    node_isnt "$RID" branch-gate waiting && [ "$(log_count graph-gate-approved "$(gate_row branch-gate)")" = 1 ] \
-      && ok "A: the next story, with no branch, asked no branch-gate" || fail "A: branch-gate approvals $(log_count graph-gate-approved "$(gate_row branch-gate)")"
-    as_user graph approve "$RID" ship-gate && ok "A: the user approved shipping the second story" || fail "A: second ship-gate approval refused"
+  if wait_until 120 at_ship; then
+    [ "$(git -C "$S_REPO" branch --show-current)" = PBP1-5367-fixture-story ] \
+      && git -C "$S_REPO" merge-base --is-ancestor "$(cat "$S/created-from")" HEAD \
+      && ok "A: the next story, with no branch, is worked on a branch created off main" \
+      || fail "A: the next story is on $(git -C "$S_REPO" branch --show-current), create-branch said $(node_field "$RID" create-branch output | head -c 160)"
+    [ "$(log_count graph-gate-approved "$RID")" = 4 ] \
+      && ok "A: the next story asked no gate — only consent, run-gate and the two stuck holds were approved" \
+      || fail "A: gate approvals $(log_count graph-gate-approved "$RID")"
+    release_ship
   else
-    fail "A: the second ship-gate never waited"; skip_n A 2
+    fail "A: the second story never reached close-out"; release_ship; skip_n A 1
   fi
   if wait_until 120 run_ended "$RID" && run_is "$RID" complete; then
     ok "A: the run completed"
@@ -541,7 +578,7 @@ if [ -n "$RID" ] && approve_at "$RID" tracker-consent 60; then
   fi
   [ "$(node_field "$RID" finish state)" = done ] && node_field "$RID" select output | grep -q NO-STORIES-REMAINING \
     && ok "A: selection found no story left and finish completed the run" || fail "A: finish is $(node_field "$RID" finish state)"
-  [ "$(sed -n 2p "$S/shipped")" = PBP1-5367-fixture-story ] && ok "A: the story worked on main shipped on a branch named after its doc" \
+  [ "$(sed -n 2p "$S/shipped")" = PBP1-5367-fixture-story ] && ok "A: the story with no branch shipped from the branch created at its start" \
     || fail "A: second ship was $(sed -n 2p "$S/shipped")"
   git -C "$S/origin.git" cat-file -e main:src/PBP1-5368.txt 2>/dev/null && git -C "$S/origin.git" cat-file -e main:src/PBP1-5367.txt 2>/dev/null \
     && git -C "$S/origin.git" cat-file -e main:upstream-only.txt 2>/dev/null && git -C "$S/origin.git" cat-file -e main:late-origin.txt 2>/dev/null \
@@ -555,7 +592,7 @@ if [ -n "$RID" ] && approve_at "$RID" tracker-consent 60; then
   [ "$(stage_keys tracker-pr-opened)" = "PBP1-5368 PBP1-5367" ] && ok "A: each PR OPENED stage named its own story" || fail "A: PR OPENED wrote to '$(stage_keys tracker-pr-opened)'"
   [ "$(stage_keys tracker-done)" = "PBP1-5368 PBP1-5367" ] && ok "A: each MERGED stage named its own story" || fail "A: MERGED wrote to '$(stage_keys tracker-done)'"
 else
-  fail "A: the run never reached its consent (run ${RID:-none}: $(run_state "${RID:-x}"))"; skip_n A 20
+  fail "A: the run never reached its consent (run ${RID:-none}: $(run_state "${RID:-x}"))"; release_ship; skip_n A 19
 fi
 
 # --- B. --auto-approve, a branch only on origin --------------------------------
@@ -579,8 +616,8 @@ if [ -n "$RIDB" ]; then
     || fail "B: the run is $(run_state "$RIDB") (waiting: $(grep -l '"waiting"' "$BD/graphs/$RIDB/nodes/"*.json 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' '))"
   [ "$(jq -r .granted_by "$BD/graphs/$RIDB/tracker-grant.json" 2>/dev/null)" = auto-approve ] && ok "B: the consent's grant is attributed auto-approve" \
     || fail "B: grant: $(cat "$BD/graphs/$RIDB/tracker-grant.json" 2>/dev/null)"
-  logged graph-gate-approved "$(gate_row branch-gate) approved by auto-approve" && logged graph-gate-approved "$(gate_row ship-gate) approved by auto-approve" \
-    && ok "B: branch-gate and ship-gate were approved by auto-approve" || fail "B: no auto-approve rows for branch-gate and ship-gate"
+  logged graph-gate-approved "$(gate_row run-gate) approved by auto-approve" \
+    && ok "B: the run-gate was approved by auto-approve" || fail "B: no auto-approve row for run-gate"
   [ "$(cat "$S/shipped")" = PBP1-5370-remote ] && ok "B: the story shipped from the origin branch it adopted" || fail "B: shipped '$(cat "$S/shipped" | tr '\n' ' ')'"
   [ "$(node_field "$RIDB" sync outcome)" = success ] && [ "$(node_field "$RIDB" ship outcome)" = success ] \
     && grep -qx PBP1-5370-remote "$S/merge-synced" 2>/dev/null && git -C "$S/origin.git" merge-base --is-ancestor "$B_TIP" main \
@@ -601,7 +638,7 @@ SUM=$(cksum <"$S_REPO/stray.txt")
 stand_in "TRACKED epic=$EPIC stories=PBP1-5367 subtasks=none EXIT=0" "PBP1-5367"
 use_bus c
 RIDC="$(start_run "$EPIC")"
-if [ -n "$RIDC" ] && approve_at "$RIDC" tracker-consent 60; then
+if [ -n "$RIDC" ] && approve_at "$RIDC" tracker-consent 60 && approve_at "$RIDC" run-gate 60; then
   wait_until 60 run_ended "$RIDC" && run_is "$RIDC" failed && [ "$(node_field "$RIDC" preflight outcome)" = failure ] \
     && ok "C: the run failed at preflight" || fail "C: run $(run_state "$RIDC"), preflight $(node_field "$RIDC" preflight outcome)"
   never_dispatched "$RIDC" select && never_dispatched "$RIDC" draft && never_dispatched "$RIDC" ship \
@@ -610,7 +647,7 @@ if [ -n "$RIDC" ] && approve_at "$RIDC" tracker-consent 60; then
     && [ -z "$(git -C "$S_REPO" stash list)" ] && [ "$(dirty)" = "?? stray.txt " ] \
     && ok "C: the file, the branch and an empty stash are unchanged" || fail "C: branch $(git -C "$S_REPO" branch --show-current), status '$(dirty)', stash '$(git -C "$S_REPO" stash list)'"
 else
-  fail "C: the run never reached its consent"; skip_n C 2
+  fail "C: the run never passed its consent and run-gate"; skip_n C 2
 fi
 
 # --- D. Failed resolves -----------------------------------------------------------
@@ -641,13 +678,13 @@ new_repos e
 stand_in "TRACKED epic=$EPIC stories=PBP1-5367 subtasks=none EXIT=0" "PBP1-9999"
 use_bus e
 RIDE="$(start_run "$EPIC")"
-if [ -n "$RIDE" ] && approve_at "$RIDE" tracker-consent 60; then
+if [ -n "$RIDE" ] && approve_at "$RIDE" tracker-consent 60 && approve_at "$RIDE" run-gate 60; then
   wait_until 90 logged tracker-write-refused "PBP1-9999" && ok "E: the STARTED stage naming PBP1-9999 was refused at the send" \
     || fail "E: no tracker-write-refused row naming PBP1-9999 (tracker-started $(node_field "$RIDE" tracker-started state))"
   ! grep -q PBP1-9999 "$S/calls" && ok "E: no write to PBP1-9999 reached plan" || fail "E: plan wrote to PBP1-9999"
   as_user graph cancel "$RIDE"
 else
-  fail "E: the run never reached its consent"; skip_n E 1
+  fail "E: the run never passed its consent and run-gate"; skip_n E 1
 fi
 
 # --- F. A late merge with merge-only content -------------------------------------------
@@ -657,9 +694,10 @@ story_branch PBP1-5371-remote PBP1-5371
 git -C "$S_REPO" fetch -q origin
 stand_in "TRACKED epic=$EPIC stories=PBP1-5371 subtasks=none EXIT=0" "PBP1-5371"
 use_bus f
+hold_ship
 RIDF="$(start_run "$EPIC")"
-if [ -n "$RIDF" ] && approve_at "$RIDF" tracker-consent 60 && approve_at "$RIDF" branch-gate 90 \
-  && wait_until 120 node_is "$RIDF" ship-gate waiting; then
+if [ -n "$RIDF" ] && approve_at "$RIDF" tracker-consent 60 && approve_at "$RIDF" run-gate 60 \
+  && wait_until 120 at_ship; then
   # The merge's parents are the branch tip and its parent, both already in the
   # work clone, so git cherry lists nothing; its one change exists only in the
   # merge's own tree.
@@ -674,7 +712,7 @@ if [ -n "$RIDF" ] && approve_at "$RIDF" tracker-consent 60 && approve_at "$RIDF"
   git -C "$S_UP" switch -q main
   [ -z "$(git -C "$S_REPO" fetch -q origin && git -C "$S_REPO" cherry HEAD origin/PBP1-5371-remote | grep '^+')" ] \
     && ok "F: git cherry alone sees nothing missing — the merge is cherry's blind spot" || fail "F: the fixture merge carries a commit cherry lists"
-  as_user graph approve "$RIDF" ship-gate
+  release_ship
   if wait_until 90 node_is "$RIDF" ship-stuck-gate waiting; then
     [ "$(git -C "$S/origin.git" rev-parse PBP1-5371-remote)" = "$MERGE_SHA" ] && git -C "$S/origin.git" cat-file -e "PBP1-5371-remote:merge-only.txt" 2>/dev/null \
       && ok "F: the ship was refused at ship-stuck-gate and the merge's content is intact on origin" \
@@ -684,7 +722,7 @@ if [ -n "$RIDF" ] && approve_at "$RIDF" tracker-consent 60 && approve_at "$RIDF"
   fi
   as_user graph cancel "$RIDF"
 else
-  fail "F: the run never reached ship-gate (run ${RIDF:-none}: $(run_state "${RIDF:-x}"))"; skip_n F 1
+  fail "F: the run never reached ship (run ${RIDF:-none}: $(run_state "${RIDF:-x}"))"; release_ship; skip_n F 1
 fi
 
 # --- G. A merge the branch already holds survives ship ---------------------------------
@@ -701,14 +739,15 @@ git -C "$S_UP" switch -q main
 git -C "$S_REPO" fetch -q origin
 stand_in "TRACKED epic=$EPIC stories=PBP1-5372 subtasks=none EXIT=0" "PBP1-5372"
 use_bus g
+hold_ship
 RIDG="$(start_run "$EPIC")"
-if [ -n "$RIDG" ] && approve_at "$RIDG" tracker-consent 60 && approve_at "$RIDG" branch-gate 90 \
-  && wait_until 120 node_is "$RIDG" ship-gate waiting; then
+if [ -n "$RIDG" ] && approve_at "$RIDG" tracker-consent 60 && approve_at "$RIDG" run-gate 60 \
+  && wait_until 120 at_ship; then
   git -C "$S_REPO" cat-file -e HEAD:merge-only.txt 2>/dev/null && [ -z "$(git -C "$S_REPO" rev-list --merges "HEAD..$HELD_MERGE")" ] \
     && ok "G: the adopted branch holds the merge and its merge-only content" || fail "G: the adopted branch lacks the held merge"
   echo moved >"$S_UP/main-moved.txt"
-  git -C "$S_UP" add -A && git -C "$S_UP" commit -q -m "main moves while ship-gate waits" && git -C "$S_UP" push -q origin main
-  as_user graph approve "$RIDG" ship-gate
+  git -C "$S_UP" add -A && git -C "$S_UP" commit -q -m "main moves before ship" && git -C "$S_UP" push -q origin main
+  release_ship
   if wait_until 120 node_is "$RIDG" merge done && [ "$(node_field "$RIDG" ship outcome)" = success ]; then
     git -C "$S/origin.git" merge-base --is-ancestor "$HELD_MERGE" main && git -C "$S/origin.git" cat-file -e main:merge-only.txt 2>/dev/null \
       && git -C "$S/origin.git" cat-file -e main:main-moved.txt 2>/dev/null \
@@ -719,7 +758,7 @@ if [ -n "$RIDG" ] && approve_at "$RIDG" tracker-consent 60 && approve_at "$RIDG"
   fi
   run_ended "$RIDG" || as_user graph cancel "$RIDG"
 else
-  fail "G: the run never reached ship-gate (run ${RIDG:-none}: $(run_state "${RIDG:-x}"))"; skip_n G 1
+  fail "G: the run never reached ship (run ${RIDG:-none}: $(run_state "${RIDG:-x}"))"; release_ship; skip_n G 1
 fi
 
 # --- Isolation ------------------------------------------------------------------------

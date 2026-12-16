@@ -105,6 +105,7 @@ func TestEpicStoryLoopFailuresStopTheLoop(t *testing.T) {
 		{"tracker-resolve", "unknown", "select"},
 		{"tracked", OutcomeFailure, "select"},
 		{"adopt-branch", OutcomeFailure, "draft"},
+		{"create-branch", OutcomeFailure, "draft"},
 		{"to-main", OutcomeFailure, "select"},
 	} {
 		if reachedFrom(g, tc.from, tc.outcome)[tc.target] {
@@ -112,12 +113,46 @@ func TestEpicStoryLoopFailuresStopTheLoop(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ from, target string }{
-		{"tracked", "select"}, {"adopt-branch", "draft"}, {"to-main", "select"},
+		{"tracked", "select"}, {"adopt-branch", "draft"}, {"create-branch", "draft"}, {"to-main", "select"},
 	} {
 		if !reachedFrom(g, tc.from, OutcomeSuccess)[tc.target] {
 			t.Errorf("control: a %s success does not reach %s", tc.from, tc.target)
 		}
 	}
+}
+
+// A story with no branch gets one off main before draft writes anything (user
+// request 2026-12-16: the loop worked new stories on main and branched only at
+// ship). Draft is reached only through a branch step — never straight from the
+// lookup.
+func TestEpicStoryLoopNewStoryBranchesOffMain(t *testing.T) {
+	g, _ := storyLoop(t)
+	onlyReachedFrom(t, g, "create-branch", "has-branch", OutcomeFailure)
+	onlyReachedFrom(t, g, "adopt-branch", "has-branch", OutcomeSuccess)
+	for _, e := range g.Edges {
+		if e.To == "draft" && e.From != "adopt-branch" && e.From != "create-branch" {
+			t.Errorf("draft reachable from %s (%s) without a branch step", e.From, edgeOutcome(e))
+		}
+	}
+}
+
+// The loop works every story unattended after one consent and one run-gate
+// (user request 2026-12-16: no per-story approval). Every other human stop is
+// a resolve-by-hand hold that auto-approve never passes; the run-gate is the
+// negative control — it must exist and stand before the first git step.
+func TestEpicStoryLoopHasNoPerStoryGate(t *testing.T) {
+	g, byID := storyLoop(t)
+	for _, n := range g.Nodes {
+		if n.Type != NodeWaitHuman || n.TrackerConsent || n.ID == "run-gate" || n.NeverAutoApprove {
+			continue
+		}
+		t.Errorf("%s is a per-story gate a person must approve", n.ID)
+	}
+	if rg := byID["run-gate"]; rg == nil || rg.Type != NodeWaitHuman {
+		t.Fatal("run-gate must be the run's one approval of its git work")
+	}
+	onlyReachedFrom(t, g, "run-gate", "tracker-consent", OutcomeSuccess)
+	onlyReachedFrom(t, g, "preflight", "run-gate", OutcomeSuccess)
 }
 
 // Every outcome of the advisory tracker-done stage loops to select, capped,
@@ -185,10 +220,11 @@ var storyLoopRules = map[string][]string{
 	"select":              {"In Progress story first", "is blocked by", "names a repository other than this one", "more than one branch", "completed/", "STORY-HAS-BRANCH", "NO-STORIES-REMAINING", "Write no doc"},
 	"preflight":           {"tracked or untracked", "no stash", "exit non-zero"},
 	"to-main":             {"Never stash", "git status --porcelain --untracked-files=all", "exit non-zero"},
+	"create-branch":       {"Never stash", "if it is not main, change nothing", "git pull --rebase origin main", "<key>-<kebab-case slug of the summary>", "git switch -c <name>", "exists locally or on origin", "Never commit and never push"},
 	"adopt-branch":        {"Never stash", "git rev-list --left-right --count <branch>...origin/<branch>", "behind only, fast-forward it", "git merge --ff-only origin/<branch>", "diverged", "change nothing more, report both counts and exit non-zero"},
 	"draft":               {"one implementation phase per existing subtask", "Phase <n>: <subtask key>", "never create a subtask", "rather than overwrite"},
 	"close-spec":          {"a repo without that file needs nothing there"},
-	"ship":                {"stay on it", "reuse it", "no Closes line", "a subject of the story's Jira key", "titled exactly '<KEY> <story summary>'", "If origin does not have the branch yet, rebase it onto origin/main", "git push -u origin <branch>", "never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
+	"ship":                {"If the current branch is main, change nothing", "stay on it", "reuse it", "no Closes line", "a subject of the story's Jira key", "titled exactly '<KEY> <story summary>'", "If origin does not have the branch yet, rebase it onto origin/main", "git push -u origin <branch>", "never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
 	"pr-push":             {"never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
 	"sync":                {"If origin has the current branch, never rewrite it — no rebase", "git merge --no-edit origin/main", "origin has no branch of that name, run muxcode sync-main"},
 	"pr-sync":             {"If origin has the current branch, never rewrite it — no rebase", "git merge --no-edit origin/main", "origin has no branch of that name, run muxcode sync-main"},
@@ -228,6 +264,7 @@ func TestEpicStoryLoopMessagesCarryTheRules(t *testing.T) {
 		{"to-main", cleanTreeCheck},
 		{"adopt-branch", cleanTreeCheck},
 		{"adopt-branch", adoptedBranchSync},
+		{"create-branch", cleanTreeCheck},
 		{"ship", storyShipPush},
 		{"pr-push", storyPRPush},
 		{"ship", neverRewriteOrigin},
@@ -260,7 +297,8 @@ func TestEpicStoryLoopRequiresAJiraKey(t *testing.T) {
 }
 
 // driveStoryLoopToPreflight starts a run, resolves one story, has a person
-// approve the consent and steps until preflight is dispatched.
+// approve the consent and the run-gate, and steps until preflight is
+// dispatched.
 func driveStoryLoopToPreflight(t *testing.T) *GraphRun {
 	t.Helper()
 	pinCompiledAuthorities(t)
@@ -273,12 +311,14 @@ func driveStoryLoopToPreflight(t *testing.T) *GraphRun {
 	}
 	step(t, runTestSession, run.ID)
 	completeSendNodeWithReply(t, runTestSession, run.ID, "tracker-resolve", "plan", "TRACKED epic=PBP1-5337 stories=PBP1-5367 subtasks=none\nEXIT=0")
-	for i := 0; i < 3 && nodeState(t, runTestSession, run.ID, "tracker-consent") != GraphNodeWaiting; i++ {
-		step(t, runTestSession, run.ID)
-	}
-	pinActor(t, "")
-	if err := ApproveGraphGate(runTestSession, run.ID, "tracker-consent"); err != nil {
-		t.Fatalf("approving the consent: %v", err)
+	for _, gate := range []string{"tracker-consent", "run-gate"} {
+		for i := 0; i < 3 && nodeState(t, runTestSession, run.ID, gate) != GraphNodeWaiting; i++ {
+			step(t, runTestSession, run.ID)
+		}
+		pinActor(t, "")
+		if err := ApproveGraphGate(runTestSession, run.ID, gate); err != nil {
+			t.Fatalf("approving %s: %v", gate, err)
+		}
 	}
 	for i := 0; i < 3 && nodeState(t, runTestSession, run.ID, "preflight") != GraphNodeRunning; i++ {
 		step(t, runTestSession, run.ID)
@@ -323,7 +363,7 @@ func TestEpicStoryLoopDirtyMainStopsBeforeSelect(t *testing.T) {
 func TestEpicStoryLoopAdoptedBranchKeepsStoryIdentity(t *testing.T) {
 	g, byID := storyLoop(t)
 	draft := byID["draft"].Message
-	for _, want := range []string{"<key>-<kebab-case slug of the summary>.md, on main and on an adopted branch alike", "the filename must start with the key"} {
+	for _, want := range []string{"<key>-<kebab-case slug of the summary>.md, on a created and an adopted branch alike", "the filename must start with the key"} {
 		if !strings.Contains(draft, want) {
 			t.Errorf("draft lacks %q", want)
 		}
