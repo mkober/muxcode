@@ -371,20 +371,55 @@ const (
 	rowPitch    = 2 // one blank row between stacked nodes for edge routing
 )
 
+// GraphLayout is how a run's DAG view is drawn. LayoutFlow is the grid, its
+// wrap, or — for a graph too tall for the pane — the wrapped flow scrolled
+// with the selection. LayoutFlat is the list ordered by state, failed and
+// waiting first, for any graph, whether or not the flow would fit: v is a
+// choice, and a toggle that only acts on tall graphs did nothing visible on
+// the ones that fit (user catch 2026-12-16). Flow is the default (user request
+// 2026-12-16: the flat list hid the pipeline's order on the 52-node epic loop).
+type GraphLayout int
+
+const (
+	LayoutFlow GraphLayout = iota
+	LayoutFlat
+)
+
+// flowMinRows is the fewest rows a scrolled flow needs: its notice, the two
+// "more" markers and one line of the flow. A shorter budget keeps the flat
+// list, which can still show one row.
+const flowMinRows = 4
+
+// flatChosenNotice heads the flat list the user picked with v, which — unlike
+// the height fallback — says nothing about the graph's size.
+const flatChosenNotice = "(flat view — v for flow)"
+
 // RenderGraphFrame renders a run's layered DAG view: header, node grid
 // with box-drawing edges, and loop badges. Pure — every input including
 // the clock is a parameter. A grid wider than width wraps its layers in step
-// order; a graph too tall for height — grid or wrap — falls back to the flat
-// list ordered by state. Every line, header included, fits width.
+// order; a graph too tall for height — grid or wrap — scrolls the wrapped
+// flow around the selection, or falls back to the flat list ordered by state
+// when the pane is too short to scroll it. Every line, header included, fits
+// width.
 func RenderGraphFrame(snap GraphSnapshot, width, height int, selection string, now time.Time) string {
-	return RenderGraphFrameH(snap, width, height, selection, now, 0)
+	return RenderGraphFrameH(snap, width, height, selection, now, 0, LayoutFlow)
 }
 
-// RenderGraphFrameH is RenderGraphFrame with a vertical scroll offset for
-// the node-detail panel — long results wrap to the pane width and the
-// panel windows vertically (user request 2026-08-28: wrap + scroll, the
-// tail of a result must be readable without a wider pane).
-func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, now time.Time, scroll int) string {
+// toggled is the other layout.
+func (l GraphLayout) toggled() GraphLayout {
+	if l == LayoutFlow {
+		return LayoutFlat
+	}
+	return LayoutFlow
+}
+
+// RenderGraphFrameH is RenderGraphFrame with a vertical scroll offset — for
+// the node-detail panel, a tall graph's flow, or the flat list — and a layout:
+// LayoutFlat gives the flat list for any graph, LayoutFlow the behaviour above.
+// Long results wrap to the pane width and the panel windows vertically (user
+// request 2026-08-28: wrap + scroll, the tail of a result must be readable
+// without a wider pane).
+func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, now time.Time, scroll int, layout GraphLayout) string {
 	grid := LayoutGraph(snap.Graph)
 
 	labels := make(map[string]string, len(snap.Graph.Nodes))
@@ -443,7 +478,10 @@ func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, 
 	if snap.Run.Intent != "" {
 		headerLines++
 	}
-	// Width overflow wraps; the flat list is for height overflow — see renderWrappedLayers.
+	if layout == LayoutFlat {
+		return renderGraphHeader(snap, now, width) + renderFlatList(snap, width, height-headerLines, selection, scroll, flatChosenNotice)
+	}
+	// Width overflow wraps; height overflow scrolls the flow — see renderWrappedLayers.
 	if gridW > width && headerLines+4 <= height {
 		wrapped := renderWrappedLayers(grid.Layers, labels, types, snap, selection, width)
 		if strings.Count(wrapped, "\n") <= height-headerLines {
@@ -452,6 +490,9 @@ func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, 
 		}
 	}
 	if gridW > width || gridH+skipLanes+headerLines > height {
+		if budget := height - headerLines; budget >= flowMinRows {
+			return renderGraphHeader(snap, now, width) + renderFlowWindow(grid.Layers, labels, types, snap, selection, width, budget, scroll)
+		}
 		return renderGraphHeader(snap, now, width) + renderGraphFallback(snap, width, height-headerLines, selection, scroll)
 	}
 
@@ -486,7 +527,7 @@ func RenderGraphFrameH(snap GraphSnapshot, width, height int, selection string, 
 		for _, id := range layerIDs {
 			_, color := nodeGlyph(types[id], snap.nodeState(id), snap.nodeOutcome(id), snap.isHeld(id))
 			if id == selection {
-				color = Yellow + Bold
+				color = Yellow + Bold + SelBG
 			}
 			writeCursorAndLabel(c, colX[i], nodeY(id), id == selection, labels[id], color)
 		}
@@ -503,7 +544,7 @@ func frameWithDetails(top string, snap GraphSnapshot, width, height int, now tim
 	top = strings.TrimRight(top, "\n") + "\n"
 	detailBudget := height - strings.Count(top, "\n") - 3 // separator + ↑/↓ markers
 	if detailBudget >= 3 {
-		top += RenderNodeDetails(snap, width, detailBudget, now, scroll)
+		top += RenderNodeDetails(snap, width, detailBudget, now, max(0, scroll))
 	}
 	return top
 }
@@ -534,9 +575,47 @@ func clampLabel(label string, max int) string {
 // vertically under their column, and the arrow is drawn on the spine row.
 //
 // Wrapping trades width for height, so the caller measures the result and
-// keeps the flat list for a wrap that would not fit: the one thing worse than
-// an urgency-sorted list is a pipeline running off the bottom of the pane.
+// scrolls a wrap that would not fit (renderFlowWindow), keeping the flat list
+// only for a pane too short to scroll: a pipeline must never run off the
+// bottom of the pane.
 func renderWrappedLayers(layers [][]string, labels map[string]string, types map[string]string, snap GraphSnapshot, selection string, width int) string {
+	lines, _ := wrappedLayerLines(layers, labels, types, snap, selection, width)
+	if len(lines) == 0 {
+		return "\n"
+	}
+	return "\n" + strings.Join(lines, "\n") + "\n"
+}
+
+// flowNotice heads a scrolled flow; it names the key that switches to the
+// flat list and fits a 30-cell pane whole.
+const flowNotice = "(flow view — v for flat list)"
+
+// renderFlowWindow is the wrapped flow of a graph too tall for the pane,
+// windowed to budget rows — its notice and "more" markers included — around
+// the selection at a scroll offset, so the run order stays readable however
+// many nodes the graph has.
+func renderFlowWindow(layers [][]string, labels map[string]string, types map[string]string, snap GraphSnapshot, selection string, width, budget, scroll int) string {
+	lines, sel := wrappedLayerLines(layers, labels, types, snap, selection, width)
+	start, end, above, below := lineWindow(len(lines), budget-1, scroll, sel)
+
+	var b strings.Builder
+	b.WriteString(fitWidth("  "+Comment+flowNotice+RST, width) + "\n")
+	if above > 0 {
+		fmt.Fprintf(&b, "  %s↑ +%d more lines%s\n", Comment, above, RST)
+	}
+	for _, ln := range lines[start:end] {
+		b.WriteString(fitWidth(ln, width) + "\n")
+	}
+	if below > 0 {
+		fmt.Fprintf(&b, "  %s↓ +%d more lines%s\n", Comment, below, RST)
+	}
+	return b.String()
+}
+
+// wrappedLayerLines is renderWrappedLayers' body as lines, with the index of
+// the line holding the selection (-1 when nothing is selected), so a flow too
+// tall for the pane can be windowed around it.
+func wrappedLayerLines(layers [][]string, labels map[string]string, types map[string]string, snap GraphSnapshot, selection string, width int) ([]string, int) {
 	const arrow = " ─→ "
 	const indent = "  "
 	const contArrow = " ─→"
@@ -583,8 +662,8 @@ func renderWrappedLayers(layers [][]string, labels map[string]string, types map[
 		bands = append(bands, cur)
 	}
 
-	var b strings.Builder
-	b.WriteString("\n")
+	var lines []string
+	selLine := -1
 	for bi, band := range bands {
 		rows := 0
 		for _, li := range band {
@@ -608,7 +687,8 @@ func renderWrappedLayers(layers [][]string, labels map[string]string, types map[
 					_, color := nodeGlyph(types[id], snap.nodeState(id), snap.nodeOutcome(id), snap.isHeld(id))
 					lbl := clampLabel(labels[id], colW[li]-2)
 					if id == selection {
-						cell, plain = Yellow+Bold+"▶ "+lbl+RST, VisibleWidth(lbl)+2
+						cell, plain = Highlight(Yellow+Bold+"▶ "+lbl, 0), VisibleWidth(lbl)+2
+						selLine = len(lines)
 					} else {
 						cell, plain = color+lbl+RST, VisibleWidth(lbl)
 					}
@@ -621,10 +701,10 @@ func renderWrappedLayers(layers [][]string, labels map[string]string, types map[
 			if r == 0 && bi < len(bands)-1 {
 				line += Comment + " ─→" + RST
 			}
-			b.WriteString(strings.TrimRight(line, " ") + "\n")
+			lines = append(lines, strings.TrimRight(line, " "))
 		}
 	}
-	return b.String()
+	return lines, selLine
 }
 
 // RenderNodeDetails lists every node with who runs it, its timing, and
@@ -761,10 +841,12 @@ func maxInt(a, b int) int {
 	return b
 }
 
-// writeCursorAndLabel places the selection cursor and the node label.
+// writeCursorAndLabel places the selection cursor and the node label; a
+// selected node's color carries the selection background, which the space
+// between cursor and label inherits.
 func writeCursorAndLabel(c *canvas, x, y int, selected bool, label, color string) {
 	if selected {
-		c.writeText(x, y, "▶", Yellow+Bold)
+		c.writeText(x, y, "▶ ", color)
 	}
 	c.writeText(x+2, y, label, color)
 }
@@ -1999,18 +2081,25 @@ func RenderNodeDetailFrame(snap GraphSnapshot, nodeID string, width int) string 
 	return b.String()
 }
 
-// renderGraphFallback renders the flat node list used when the graph is
-// taller than the pane: one row per node, failed/waiting/held first.
+// renderGraphFallback renders the flat node list for a graph taller than a
+// pane too short to scroll its flow (fewer than flowMinRows below the header).
 //
 // Height is the only cause that reaches it — a grid wider than the pane is
-// wrapped (renderWrappedLayers), and falls back here only when the pane is too
-// short for the wrap — so the notice says "too tall", never "wider" (MUX-210),
+// wrapped (renderWrappedLayers) and a tall one scrolled (renderFlowWindow) —
+// so the notice says "too tall", never "wider" (MUX-210),
 // and is short enough to fit a 30-cell pane whole.
+func renderGraphFallback(snap GraphSnapshot, width, budget int, selection string, scroll int) string {
+	return renderFlatList(snap, width, budget, selection, scroll, "(graph too tall — flat view)")
+}
+
+// renderFlatList renders one row per node, failed/waiting/held first, under
+// notice — the fallback's height notice, or flatChosenNotice when the user
+// picked the flat layout.
 //
 // budget is the rows available below the header; <= 0 means unbudgeted. The
 // list is truncated from the bottom because it is sorted by what needs eyes,
 // so an overflow drops the least urgent rows and never the blocker.
-func renderGraphFallback(snap GraphSnapshot, width, budget int, selection string, scroll int) string {
+func renderFlatList(snap GraphSnapshot, width, budget int, selection string, scroll int, notice string) string {
 	rows := make([]fallbackRow, 0, len(snap.Graph.Nodes))
 	for i := range snap.Graph.Nodes {
 		n := &snap.Graph.Nodes[i]
@@ -2031,7 +2120,7 @@ func renderGraphFallback(snap GraphSnapshot, width, budget int, selection string
 	}
 
 	var b strings.Builder
-	b.WriteString(fitWidth("  "+Comment+"(graph too tall — flat view)"+RST, width) + "\n")
+	b.WriteString(fitWidth("  "+Comment+notice+RST, width) + "\n")
 	if above > 0 {
 		fmt.Fprintf(&b, "  %s↑ +%d more%s\n", Comment, above, RST)
 	}
@@ -2043,14 +2132,18 @@ func renderGraphFallback(snap GraphSnapshot, width, budget int, selection string
 		}
 		cursor, name := " ", color
 		if r.id == selection {
-			cursor, name = Yellow+"▸"+RST, Cyan+Bold
+			cursor, name = Yellow+Bold+"▶"+RST, Cyan+Bold
 		}
 		line := fmt.Sprintf("%s %s%s%s %s%-24s%s %s%-10s %s%s", cursor, color, glyph, RST,
 			name, r.id, RST, Comment, state, r.typ, RST)
 		if st := snap.Statuses[r.id]; st != nil && st.Outcome != "" {
 			line += fmt.Sprintf("  %soutcome=%s%s", Comment, st.Outcome, RST)
 		}
-		b.WriteString(fitWidth(line, width) + "\n")
+		line = fitWidth(line, width)
+		if r.id == selection {
+			line = Highlight(line, width)
+		}
+		b.WriteString(line + "\n")
 	}
 	if below > 0 {
 		fmt.Fprintf(&b, "  %s↓ +%d more%s\n", Comment, below, RST)
@@ -2063,51 +2156,58 @@ func renderGraphFallback(snap GraphSnapshot, width, budget int, selection string
 //
 // The list used to keep the top rows by rank and drop the rest, so
 // completed nodes fell off with no way to reach them — scrolling was
-// wired to the detail panel only. A selection outside the window pulls
-// it back into view, so moving the cursor still follows it.
+// wired to the detail panel only. The window is anchored on the selection
+// and scroll offsets it (windowBounds), so moving the cursor still follows it.
 func flatWindow(rows []fallbackRow, capacity, scroll int, selection string) (window []fallbackRow, above, below int) {
-	if capacity < 1 || len(rows) == 0 {
-		return nil, 0, len(rows)
+	start, end, above, below := lineWindow(len(rows), capacity, scroll, rowIndexOf(rows, selection))
+	if start == end {
+		return nil, above, below
+	}
+	return rows[start:end], above, below
+}
+
+// lineWindow is the [start, end) range of n lines visible in capacity rows
+// at a scroll offset from the selected line sel (-1 for none), with
+// the counts hidden above and below; each "more" notice costs a row. When one
+// row is left and the notices will not fit beside it, the selected line wins
+// over a count of lines you cannot see.
+func lineWindow(n, capacity, scroll, sel int) (start, end, above, below int) {
+	if capacity < 1 || n == 0 {
+		return 0, 0, 0, n
 	}
 	for avail := capacity; avail >= 1; avail-- {
-		start, end := windowBounds(rows, avail, scroll, selection)
-		a, b := start, len(rows)-end
+		start, end = windowBounds(n, avail, scroll, sel)
+		above, below = start, n-end
 		need := avail
-		if a > 0 {
+		if above > 0 {
 			need++
 		}
-		if b > 0 {
+		if below > 0 {
 			need++
 		}
 		if need <= capacity {
-			return rows[start:end], a, b
+			return start, end, above, below
 		}
 		if avail == 1 {
-			// One line left and notices will not fit beside it: the row the
-			// cursor is on beats a count of rows you cannot see.
-			return rows[start:end], 0, 0
+			return start, end, 0, 0
 		}
 	}
-	return nil, 0, len(rows)
+	return 0, 0, 0, n
 }
 
-// windowBounds is the row range shown for a given size, pulled to keep the
-// selection inside it and clamped to the ends of the list.
-func windowBounds(rows []fallbackRow, avail, scroll int, selection string) (start, end int) {
-	start = clamp(scroll, 0, len(rows)-1)
-	if sel := rowIndexOf(rows, selection); sel >= 0 {
-		if sel < start {
-			start = sel
-		} else if sel >= start+avail {
-			start = sel - avail + 1
-		}
+// windowBounds is the line range shown for a given size, clamped to the ends
+// of the list. scroll is an offset — negative scrolls up — from the anchor:
+// the top, or the first window holding the selected line. Applying scroll
+// after the anchor rather than pulling the window back over the selection is
+// what lets , and . move a flow whose selection is always set (review
+// 2026-12-16: with s00 selected the window could never leave the top).
+func windowBounds(n, avail, scroll, sel int) (start, end int) {
+	anchor := 0
+	if sel >= avail {
+		anchor = sel - avail + 1
 	}
-	end = start + avail
-	if end > len(rows) {
-		end = len(rows)
-		start = max(0, end-avail)
-	}
-	return start, end
+	start = clamp(anchor+scroll, 0, n-avail)
+	return start, min(start+avail, n)
 }
 
 // rowIndexOf is the position of id in rows, or -1.

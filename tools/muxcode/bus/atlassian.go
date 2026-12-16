@@ -145,7 +145,11 @@ func validatePageID(id string) error {
 
 // --- Jira API ---
 
-// JiraRead fetches a Jira issue and returns formatted output.
+// JiraRead fetches a Jira issue and returns formatted output. Each link reads
+// from the issue's side: the linked issue under outwardIssue takes the type's
+// outward label ("blocks"), under inwardIssue its inward one ("is blocked
+// by") — see JiraLinkIssues. Swapped, a story's blockers printed as what it
+// blocks (MUX-258).
 func JiraRead(cfg *AtlassianConfig, issueKey string) (string, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return "", fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")
@@ -270,17 +274,13 @@ func JiraRead(cfg *AtlassianConfig, issueKey string) (string, error) {
 		sb.WriteString("\n--- Links ---\n")
 		for _, link := range issue.Fields.IssueLinks {
 			if link.OutwardIssue != nil {
-				// OutwardIssue present → current issue is the inward side
-				// Show inward label (e.g. "is blocked by") toward the outward issue
 				fmt.Fprintf(&sb, "  %s %s [%s] — %s\n",
-					link.Type.Inward, link.OutwardIssue.Key,
+					link.Type.Outward, link.OutwardIssue.Key,
 					link.OutwardIssue.Fields.Status.Name, link.OutwardIssue.Fields.Summary)
 			}
 			if link.InwardIssue != nil {
-				// InwardIssue present → current issue is the outward side
-				// Show outward label (e.g. "blocks") toward the inward issue
 				fmt.Fprintf(&sb, "  %s %s [%s] — %s\n",
-					link.Type.Outward, link.InwardIssue.Key,
+					link.Type.Inward, link.InwardIssue.Key,
 					link.InwardIssue.Fields.Status.Name, link.InwardIssue.Fields.Summary)
 			}
 		}
@@ -473,25 +473,24 @@ func FormatLinkTypes(types []JiraLinkType) string {
 	return sb.String()
 }
 
-// JiraLinkIssues creates a link between two Jira issues.
-// linkTypeName is the link type name (e.g. "Blocks", "Dependency").
-// inwardKey is the inward issue (e.g. "is blocked by" side).
-// outwardKey is the outward issue (e.g. "blocks" side).
+// JiraLinkIssues links sourceKey to targetKey so that sourceKey performs the
+// link type's outward verb: JiraLinkIssues(cfg, "Blocks", "PROJ-1", "PROJ-2")
+// means "PROJ-1 blocks PROJ-2".
 //
-// Note: the CLI swaps args so users write "link Blocks A B" (A blocks B).
-// Internally, inwardKey=B (is blocked by), outwardKey=A (blocks).
-//
-// Example: JiraLinkIssues(cfg, "Blocks", "PROJ-2", "PROJ-1")
-// means "PROJ-1 blocks PROJ-2" / "PROJ-2 is blocked by PROJ-1".
-func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, inwardKey, outwardKey string) (string, error) {
+// Jira's IssueLink names its ends against intuition: the inwardIssue is the
+// one the outward verb belongs to: PBP1-5367, which Jira's JQL says blocks
+// PBP1-5368, sits under inwardIssue in 5368's links. This function had posted
+// the two ends swapped — asked on 2026-11-09 for "PBP1-5312 blocks PBP1-5308",
+// it created "PBP1-5308 blocks PBP1-5312" (MUX-258).
+func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, sourceKey, targetKey string) (string, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return "", fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")
 	}
-	if err := validateJiraKey(inwardKey); err != nil {
-		return "", fmt.Errorf("inward issue: %w", err)
+	if err := validateJiraKey(sourceKey); err != nil {
+		return "", fmt.Errorf("source issue: %w", err)
 	}
-	if err := validateJiraKey(outwardKey); err != nil {
-		return "", fmt.Errorf("outward issue: %w", err)
+	if err := validateJiraKey(targetKey); err != nil {
+		return "", fmt.Errorf("target issue: %w", err)
 	}
 	if linkTypeName == "" {
 		return "", fmt.Errorf("link type name is required")
@@ -502,10 +501,10 @@ func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, inwardKey, outwardKey st
 			"name": linkTypeName,
 		},
 		"inwardIssue": map[string]string{
-			"key": inwardKey,
+			"key": sourceKey,
 		},
 		"outwardIssue": map[string]string{
-			"key": outwardKey,
+			"key": targetKey,
 		},
 	}
 
@@ -531,7 +530,7 @@ func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, inwardKey, outwardKey st
 		return "", fmt.Errorf("Jira API returned HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
-	return fmt.Sprintf("Linked %s -[%s]-> %s", outwardKey, linkTypeName, inwardKey), nil
+	return fmt.Sprintf("Linked %s -[%s]-> %s", sourceKey, linkTypeName, targetKey), nil
 }
 
 // --- Jira Transitions ---
@@ -646,47 +645,82 @@ type JiraSearchResult struct {
 	Priority string `json:"priority"`
 }
 
-// JiraSearch executes a JQL query and returns matching issues.
-func JiraSearch(cfg *AtlassianConfig, jql string, maxResults int) ([]JiraSearchResult, int, error) {
+// jiraSearchMaxPages bounds JiraSearch's paging. A query matching more is
+// refused rather than returned in part: a caller reading the list as complete
+// — the epic story loop's resolve — would take a cut-off list for the whole.
+const jiraSearchMaxPages = 20
+
+// JiraSearch executes a JQL query and returns every matching issue, following
+// the /search/jql cursor pageSize issues at a time. It never returns a partial
+// list: a page that is not the last but gives no cursor, or a result longer
+// than jiraSearchMaxPages pages, is an error. The int is the issue count.
+func JiraSearch(cfg *AtlassianConfig, jql string, pageSize int) ([]JiraSearchResult, int, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return nil, 0, fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")
 	}
 	if jql == "" {
 		return nil, 0, fmt.Errorf("JQL query is required")
 	}
-	if maxResults <= 0 {
-		maxResults = 50
-	}
-
-	reqBody := map[string]interface{}{
-		"jql":        jql,
-		"fields":     []string{"summary", "status", "issuetype", "priority"},
-		"maxResults": maxResults,
-	}
-	reqJSON, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, 0, fmt.Errorf("encoding search request: %w", err)
+	if pageSize <= 0 {
+		pageSize = 50
 	}
 	apiURL := fmt.Sprintf("%s/rest/api/3/search/jql",
 		strings.TrimRight(cfg.JiraBaseURL, "/"))
 
+	var issues []JiraSearchResult
+	token := ""
+	for page := 1; page <= jiraSearchMaxPages; page++ {
+		batch, next, last, err := jiraSearchPage(cfg, apiURL, jql, pageSize, token)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues = append(issues, batch...)
+		if last {
+			return issues, len(issues), nil
+		}
+		if next == "" {
+			return nil, 0, fmt.Errorf("Jira search page %d is not the last but gives no nextPageToken — refusing a partial result", page)
+		}
+		token = next
+	}
+	return nil, 0, fmt.Errorf("JQL matched more than %d issues (%d pages of %d) — narrow the query; a partial result is not returned",
+		jiraSearchMaxPages*pageSize, jiraSearchMaxPages, pageSize)
+}
+
+// jiraSearchPage fetches one page of a /search/jql query. last is the page's
+// isLast, or — when Jira omits it — whether it gave no further cursor.
+func jiraSearchPage(cfg *AtlassianConfig, apiURL, jql string, pageSize int, token string) (issues []JiraSearchResult, next string, last bool, err error) {
+	reqBody := map[string]interface{}{
+		"jql":        jql,
+		"fields":     []string{"summary", "status", "issuetype", "priority"},
+		"maxResults": pageSize,
+	}
+	if token != "" {
+		reqBody["nextPageToken"] = token
+	}
+	reqJSON, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("encoding search request: %w", err)
+	}
+
 	resp, err := atlassianRequest("POST", apiURL, bytes.NewReader(reqJSON), cfg)
 	if err != nil {
-		return nil, 0, fmt.Errorf("Jira API request failed: %w", err)
+		return nil, "", false, fmt.Errorf("Jira API request failed: %w", err)
 	}
 
 	body, err := readResponseBody(resp)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading response: %w", err)
+		return nil, "", false, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, 0, fmt.Errorf("Jira API returned HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, "", false, fmt.Errorf("Jira API returned HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
 	var result struct {
-		IsLast bool `json:"isLast"`
-		Issues []struct {
+		IsLast        *bool  `json:"isLast"`
+		NextPageToken string `json:"nextPageToken"`
+		Issues        []struct {
 			Key    string `json:"key"`
 			Fields struct {
 				Summary string `json:"summary"`
@@ -704,10 +738,9 @@ func JiraSearch(cfg *AtlassianConfig, jql string, maxResults int) ([]JiraSearchR
 	}
 
 	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, 0, fmt.Errorf("parsing search results: %w", err)
+		return nil, "", false, fmt.Errorf("parsing search results: %w", err)
 	}
 
-	var issues []JiraSearchResult
 	for _, i := range result.Issues {
 		issues = append(issues, JiraSearchResult{
 			Key:      i.Key,
@@ -717,9 +750,11 @@ func JiraSearch(cfg *AtlassianConfig, jql string, maxResults int) ([]JiraSearchR
 			Priority: i.Fields.Priority.Name,
 		})
 	}
-
-	// New /search/jql API uses cursor pagination; total count not available.
-	return issues, len(issues), nil
+	last = result.NextPageToken == ""
+	if result.IsLast != nil {
+		last = *result.IsLast
+	}
+	return issues, result.NextPageToken, last, nil
 }
 
 // FormatJiraSearch returns a human-readable listing of search results.

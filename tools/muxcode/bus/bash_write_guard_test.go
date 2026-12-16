@@ -74,6 +74,31 @@ func TestCheckBashFileWriteGuard_AllowsNonFileWrites(t *testing.T) {
 	}
 }
 
+// A scratch write is allowed by absolute path only; a relative one is a repo
+// write even after `cd <scratch> &&`. An exception for that shape (2026-12-16,
+// after a plan agent's tracker-resolve loop was blocked) was reverted: quoted
+// (`"cd" /repo`) and escaped (`c\d`) second cds slipped past it, and no text
+// check proves the working directory. The absolute-path loop is the control.
+// dir must exist: the reverted exception refused a missing one, so a made-up
+// path would pass against it and prove nothing.
+func TestCheckBashFileWriteGuard_ScratchWritesNeedAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	blocked := map[string]string{
+		"incident verbatim": "cd " + dir + ` && for n in 5368 5369; do muxcode atlassian jira read PBP1-$n > r$n.txt 2>&1; echo "== $n rc=$? lines=$(wc -l < r$n.txt)"; done`,
+		"quoted second cd":  "cd " + dir + ` && "cd" /Users/me/repo && echo x > r.txt`,
+		"escaped second cd": "cd " + dir + ` && c\d /Users/me/repo && echo x > r.txt`,
+	}
+	for name, cmd := range blocked {
+		if d := CheckBashFileWriteGuard("plan", cmd); d == nil || !d.Blocked {
+			t.Errorf("%s: %q allowed, want blocked — a relative write's directory is unproven", name, cmd)
+		}
+	}
+	absolute := "for n in 5368 5369; do muxcode atlassian jira read PBP1-$n > " + dir + "/r$n.txt 2>&1; done"
+	if d := CheckBashFileWriteGuard("plan", absolute); d != nil && d.Blocked {
+		t.Errorf("%q blocked, want allowed — an absolute scratch path is the sanctioned form", absolute)
+	}
+}
+
 // Talking about a bash write is not performing one. This fired on the guard's
 // very first real use: a `muxcode memory write` whose payload documented the
 // rule ("blocks sed -i, perl -pi") was rejected as if it were editing a file.

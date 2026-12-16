@@ -762,6 +762,8 @@ func DefaultConfig() *MuxcodeConfig {
 					"Write", "Edit",
 					"Bash(git diff*)", "Bash(git log*)", "Bash(git status*)",
 					"Bash(git rev-parse*)",
+					"Bash(git branch --show-current*)", "Bash(git branch --list*)",
+					"Bash(git branch --all --list*)", "Bash(git branch -a --list*)",
 					"Bash(python3*)", "Bash(jq*)",
 					"Bash(tree *)",
 					"Bash(mv docs/*)",

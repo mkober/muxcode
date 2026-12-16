@@ -302,8 +302,9 @@ type GraphUI struct {
 	// live at park time — completes, never while they inspect a node
 	// that was already settled.
 	nodeFollow  bool
-	parkedState string // selected node's state at the moment of a manual move
-	dagScroll   int    // vertical offset of the wrapped detail panel (, . keys)
+	parkedState string      // selected node's state at the moment of a manual move
+	dagScroll   int         // scroll offset of the detail panel, flow or flat list (, . keys) — see scrollDAG
+	dagLayout   GraphLayout // flow or flat list for the DAG view (v toggles)
 
 	// Template launcher
 	templates       []bus.GraphTemplateInfo
@@ -699,21 +700,59 @@ func (ui *GraphUI) handleKey(key byte) string {
 		ui.requestRetry()
 	case 'R':
 		ui.refresh()
+	case 'v':
+		if ui.view == viewGraphDAG {
+			ui.dagLayout = ui.dagLayout.toggled()
+			ui.dagScroll = 0
+		}
 	case '>', '.':
 		if ui.view == viewGraphDAG {
-			ui.dagScroll += dagScrollStep
+			ui.scrollDAG(dagScrollStep)
 		}
 	case '<', ',':
 		if ui.view == viewGraphDAG {
-			ui.dagScroll = max(0, ui.dagScroll-dagScrollStep)
+			ui.scrollDAG(-dagScrollStep)
 		}
 	}
 	return ""
 }
 
 // dagScrollStep is how many wrapped lines one , or . press scrolls the
-// detail panel. The renderer clamps overscroll to the panel tail.
+// detail panel, flow or flat list. The renderer clamps overscroll.
 const dagScrollStep = 3
+
+// scrollDAG moves the DAG view's scroll offset by up to delta lines, stopping
+// where the frame stops changing. The offset is relative to the window
+// anchored on the selection (windowBounds), so it may go negative to reveal
+// lines above it. Stopping at the frame's real edge — detail panel, flow or
+// flat list alike — means a press past the end is not banked, so the first
+// press back always moves (review 2026-12-16). The renderer is pure, so the
+// probe is a few extra renders per keypress.
+func (ui *GraphUI) scrollDAG(delta int) {
+	if ui.snap == nil || delta == 0 {
+		return
+	}
+	W, H := ui.paneSize()
+	now := ui.now()
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	cur := ui.dagFrame(W, H, now, ui.dagScroll)
+	for i := 0; i != delta; i += step {
+		next := ui.dagFrame(W, H, now, ui.dagScroll+step)
+		if next == cur {
+			return
+		}
+		ui.dagScroll += step
+		cur = next
+	}
+}
+
+// dagFrame renders the DAG view's frame at a scroll offset.
+func (ui *GraphUI) dagFrame(W, H int, now time.Time, scroll int) string {
+	return RenderGraphFrameH(*ui.snap, W, frameRows(H), ui.selectedNode(), now, scroll, ui.dagLayout)
+}
 
 // promptSuggestion computes the ghost completion for the prompt input:
 // only at the end of the input, against template names then verbs.
@@ -787,13 +826,13 @@ func (ui *GraphUI) handleEscapeSequence() string {
 				switch b2 {
 				case 'A': // Up — in the DAG view the panel scrolls (user-requested, 2026-08-28)
 					if ui.view == viewGraphDAG {
-						ui.dagScroll = max(0, ui.dagScroll-dagScrollStep)
+						ui.scrollDAG(-dagScrollStep)
 					} else {
 						ui.moveSelection(-1)
 					}
 				case 'B': // Down
 					if ui.view == viewGraphDAG {
-						ui.dagScroll += dagScrollStep
+						ui.scrollDAG(dagScrollStep)
 					} else {
 						ui.moveSelection(1)
 					}
@@ -1513,6 +1552,7 @@ func (ui *GraphUI) moveSelection(delta int) {
 		ui.runIdx = clamp(ui.runIdx+delta, 0, len(ui.rows)-1)
 	case viewGraphDAG:
 		ui.nodeIdx = clamp(ui.nodeIdx+delta, 0, len(ui.order)-1)
+		ui.dagScroll = 0 // the window follows the new selection
 		ui.nodeFollow = false
 		ui.parkedState = ui.nodeState(ui.selectedNode())
 	case viewGraphTemplates:
@@ -1595,10 +1635,10 @@ func (ui *GraphUI) render() string {
 		if ui.snap == nil {
 			frame = fmt.Sprintf("\n  %sCannot load run %s: %v%s\n", Red, ui.runID, ui.loadErr, RST)
 		} else {
-			frame = RenderGraphFrameH(*ui.snap, W, H, ui.selectedNode(), ui.now(), ui.dagScroll)
+			frame = ui.dagFrame(W, H, ui.now(), ui.dagScroll)
 		}
-		footer = fmt.Sprintf("  %s←→/jk%s Select  %s↑↓%s Scroll  %sEnter%s Detail  %sa%s Approve gate  %sc%s Cancel  %sr%s Retry  %sq/Esc%s Back",
-			Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST)
+		footer = fmt.Sprintf("  %s←→/jk%s Select  %s↑↓%s Scroll  %sEnter%s Detail  %sv%s Flow/Flat Layout  %sa%s Approve Gate  %sc%s Cancel  %sr%s Retry  %sq/Esc%s Back",
+			Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST, Yellow, RST)
 	case viewGraphNode:
 		if ui.snap == nil {
 			frame = fmt.Sprintf("\n  %sCannot load run %s: %v%s\n", Red, ui.runID, ui.loadErr, RST)
@@ -1660,8 +1700,16 @@ func (ui *GraphUI) render() string {
 	if ui.notice != "" {
 		frame += "\n  " + Green + ui.notice + RST + "\n"
 	}
-	frame = padLines(frame, H-3)
+	frame = padLines(frame, frameRows(H))
 	return frame + "\n" + Comment + HLine('─', W) + RST + "\n" + footer + "\n"
+}
+
+// frameRows is the rows a view's frame gets in an H-row pane: the separator,
+// footer and trailing newline take three. A renderer that windows its content
+// must be laid out for this, not H — padLines cuts the excess, and a flow laid
+// out for H lost its last lines, the selection among them (review 2026-12-16).
+func frameRows(H int) int {
+	return H - 3
 }
 
 // Run starts the interactive loop. Blocks until the user quits.

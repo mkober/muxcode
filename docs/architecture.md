@@ -202,7 +202,7 @@ Ownership is the request's stamp, never whether some run happens to be live. Bef
 
 | Case | Owned | Lifecycle row |
 |------|-------|---------------|
-| `50-spec-to-pr`, `55-defect-backlog-loop` | Yes — the run's `update-spec` is reachable | `plan-verify-graph-owned`, naming run, node and the verify node |
+| `50-spec-to-pr`, `55-defect-backlog-loop`, `57-epic-story-loop` | Yes — the run's `update-spec` is reachable | `plan-verify-graph-owned`, naming run, node and the verify node |
 | `30-build-test-review`, `70-pr-local-review`, `80-pr-review-fix`, `90-ci-fix` | No — no plan `verify-spec` node | `plan-verify-graph-unowned`, naming run, node and the reason; the daemon `verify-spec` then follows the review's verdict |
 | A run whose state cannot be read | No | `plan-verify-graph-unowned`, the reason naming the read error |
 | A user template with a review and no plan node | No | `plan-verify-graph-unowned` |
@@ -233,16 +233,16 @@ It is omitted when the repo directory cannot be resolved, and on an ignored bran
 | A hand close-out arriving as `update-docs`, which commit follows with a `git mv` | The branch named, else `muxcode branch-time show --json`: `accruesTo` when set, else `branch` unless `ignored` |
 | A close-out refused for open items | Records nothing and changes nothing in the spec |
 
-**A 55 run's time on `main` is measured.** While a `55-defect-backlog-loop` run is `running` and a spec is active, time on `main` accrues to the spec's ship branch — the spec's filename without `.md`, the `<id>-<slug>` the loop's ship node later creates — so accrual carries on across the switch.
+**A 55 or 57 run's time on `main` is measured.** While a `55-defect-backlog-loop` or `57-epic-story-loop` run is `running` and a spec is active, time on `main` accrues to the spec's ship branch — the spec's filename without `.md`, the `<id>-<slug>` the loop's ship node later creates — so accrual carries on across the switch. A story 57 works needs none of this from its draft on: its branch, adopted or created, is checked out before the doc is written, so its time accrues to it directly.
 
 | Piece | What it is |
 |-------|------------|
 | `bus.BranchTimeTarget` (`bus/branch_time_target.go`) | The one answer to which ledger row a session's time accrues to; a tracked branch is its own row |
 | The accrual road | `checkBranchTime` (`daemon/daemon.go`) asks it; `BranchTimeInstruction` names the same row, so the loop's `verify-spec` and `close-spec` on `main` name the ship branch |
-| `muxcode branch-time show` on `main` | Prints the row time is accruing to and the run; `--json` carries `accruesTo` |
+| `muxcode branch-time show` on `main` | Prints the row time is accruing to, the running template and the run; `--json` carries `accruesTo` |
 | What stops it | A failed, canceled or completed run, or no active spec — on the next tick. A run parked on a gate is still running |
 | What stays ignored | Other graphs' runs and hand work on `main` |
-| The ship-branch name | `bus.DefectLoopShipBranch` derives `<id>-<slug>` from the active spec's filename |
+| The ship-branch name | `bus.LoopShipBranch` (`DefectLoopShipBranch` before MUX-258) derives it from the active spec's filename, and returns the run's id and template; `mainLoopTemplates` lists the loops it covers, 55 and 57 |
 
 Before this, a 55-shipped defect's implementation time was never measured at all.
 
@@ -276,7 +276,7 @@ found for a branch is an error that refuses the PR.
 |------|------------------------|
 | By hand | `CheckPRSpecGuard` (`bus/pr_spec_guard.go`) runs from `hook guard` on every Bash call. Each `gh pr create` statement is judged in the directory its `cd` statements reach, on the checkout's branch, read from the checkout's tree. A `--head` naming another branch (or any `--head` on a detached HEAD) is refused, as is a `git switch`, `git checkout` or `gh pr checkout` earlier in the call and a `gh pr create` inside a command substitution; line continuations are joined first. A draft is refused with the spec path, the open-item count, the first open items and the close-out remedy (`muxcode send plan update-docs "Close out <path>"`), and writes a `pr-spec-refused` row. It also refuses when it cannot read the call with certainty (a `cd` or `--head` holding an expansion, a missing target) or cannot read the spec |
 | `110-pr-merge` | A `spec-closed` condition (`spec_closed_out`) between `ci-green` and `merge-gate`. A draft routes to the `wait_human` gate `spec-gate`, which the user's approval releases. A closed or absent spec reaches the merge with no added gate. `spec_closed_out` fails on a detached HEAD or an unknown branch, so that run parks at `spec-gate` too |
-| `50-spec-to-pr`, `55-defect-backlog-loop` | They open their PR only after `close-spec`, so the check passes them with no prompt |
+| `50-spec-to-pr`, `55-defect-backlog-loop`, `57-epic-story-loop` | They open their PR only after `close-spec`, so the check passes them with no prompt |
 | The report | `muxcode spec stale` lists what slipped through anyway. See [Agent Bus](agent-bus.md#muxcode-spec) |
 
 **The override.** `muxcode pr-override <branch>` (`GrantPROverride`) lets one `gh pr create` through
@@ -904,7 +904,7 @@ when launching the run, and the daemon then releases each gate on that run under
 | Who consents | The user, standing, in a config file | The user, per run, at the launch |
 | Who launches the run | The opted-in agent | **The user only** — an agent's launch is refused, edit's included |
 | Who approves each gate | The agent that launched the run | The daemon, as `auto-approve` |
-| Scope | Every run that role launches, of any template | One run, of a graph declaring `auto_approvable` (`55-defect-backlog-loop` among the builtins) |
+| Scope | Every run that role launches, of any template | One run, of a graph declaring `auto_approvable` (`55-defect-backlog-loop` and `57-epic-story-loop` among the builtins) |
 | Gates that still wait | None | Those marked `never_auto_approve` |
 | Unverified holds | Released by the role, on any run | Released by the daemon, on that run only |
 | Revoked by | Deleting the config line and restarting the daemon | Cancelling the run, or narrowing the gate authority so the user no longer holds it |
@@ -917,14 +917,14 @@ when launching the run, and the daemon then releases each gate on that run under
 | The release | The gate parks first (`graph-gate-pending`), then `autoReleaseGate` writes the approval through `writeGateApproval` — the same audit row and marker, on one clock reading, as a person's. It is logged `graph-gate-approved` and announced to edit as an event; no `graph-approval` request is sent. A failed write logs `graph-auto-approve-failed` and edit is asked instead |
 | One check for both roads | `approvalDenial` judges an `auto-approve` marker by `autoApproveDenial` in place of `CheckGateApprovalAuthority`, then requires the matching `graph-gate-approved` row as for anyone. The commit and tracker-write backstop (`checkGraphGatedDispatch`) reads the same function, so it accepts these approvals and nothing looser |
 | Nobody can be `auto-approve` | `CheckGateApprovalAuthority` refuses that actor whatever `MUXCODE_GATE_AUTHORITY_ROLES` lists — an agent launched with `AGENT_ROLE=auto-approve` does not pass for the daemon |
-| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": 55's `ship-stuck-gate` and the shared freshness gates `sync-conflict` and `pr-sync-conflict` |
+| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": `ship-stuck-gate` (55, 57), 57's `merge-stuck-gate` and `<step>-unverified` holds, and the shared freshness gates `sync-conflict` and `pr-sync-conflict` |
 | Unverified holds | `holdReleaseAllowed` adds the daemon on an auto-approved run to the user and the opted-in roles; the hold is still raised, logged (`graph-unverified-hold`) and audited on release |
 
 What it removes is what the user asked to remove: on such a run the commit, push, PR and merge
 behind `ship-gate` proceed with no person reading the gate, and a node whose result nothing
 authoritative backs is passed on the daemon's release. Every gate not marked `never_auto_approve`
-is released, a gate above a tracker write included — `55-defect-backlog-loop` has no tracker-write
-node, and a template that sets `auto_approvable` owns marking the gates a person must read. Each
+is released, a gate above a tracker write included — on 55 and 57 that is the `tracker_consent`
+gate, so the launch is also the consent to their tracker writes, and a template that sets `auto_approvable` owns marking the gates a person must read. Each
 release stays attributable (`approved_by: auto-approve`, one `graph-gate-approved` row), single-use,
 and traceable to the launch through the grant row. As with the keys above, the gate authority it
 leans on is read from agent-writable config files.
@@ -1049,7 +1049,8 @@ times, so the user's decision of 2026-12-10 is one consent per run: a `wait_huma
 | The resolve step | A plan `story-read` node (`tracker-resolve`) replies `TRACKED story=<key> epic=<key> subtasks=<keys> issue=#<n>`, or the single word `UNTRACKED`. The consent gate's message interpolates that reply, so the person sees the items they are approving |
 | The grant | Approving the gate writes `tracker-grant.json` in the run's directory — `run`, `gate`, `granted_by`, `granted_at`, `scope`, `story`, `items`, `inherited_from` — and a `graph-tracker-grant` lifecycle row from the same clock reading (`recordTrackerGrant`). The row is an audit row, kept through log rotation. A grant whose row does not read back is removed and the gate stays shut (`graph-tracker-grant-failed`) |
 | Consent covers only what was shown | The grant is recorded from the gate's **pending marker** — the prompt the person saw when the gate parked — not from a fresh interpolation at approval time. If the marker cannot be read back the approval is discarded and the gate shown again, with a `graph-tracker-grant-failed` row |
-| Items | The explicit target fields of the gate's text — `story=`, `epic=`, `subtasks=` (comma-separated) and `issue=#<n>` — and nothing else (`parseTrackerTargets`, the one reading shared by the grant, the dispatch check and the notice). A value that is not a Jira key, or for `issue=` an issue number, is no target; a key mentioned in prose is not granted |
+| A report too long to show whole | A consent gate whose `${output:<id>}` report exceeds 2,000 bytes (`maxInterpolatedOutput`) is refused and fails, never offered or granted in part: a cut list can end inside a key and grant a shorter one (`consentReportCut`, MUX-258) |
+| Items | The explicit target fields of the gate's text — `story=`, `epic=`, `stories=` and `subtasks=` (comma-separated) and `issue=#<n>` — and nothing else (`parseTrackerTargets`, the one reading shared by the grant, the dispatch check and the notice). A value that is not a Jira key, or for `issue=` an issue number, is no target; a key mentioned in prose is not granted |
 | Audit rows are checked writes | `writeAuditRow` logs the row and reads it back. The grant, the inheritance row and the child hand-off row all fail closed when theirs is missing — evidence a later check depends on is never assumed written |
 | Lifetime | Not spent like a gate approval: it holds for the run's life, across loops and later gates |
 | Re-judged at every send | `trackerGrantDenial`: the grant names this run and a `tracker_consent` gate of its frozen graph with that gate's scope; the approver still holds the gate authority, or — for a grant given by `auto-approve` — the run's auto-approval still stands; and the audit row still matches. Anything unreadable refuses |
@@ -1065,7 +1066,7 @@ with no consent gate is judged on its ordinary gate, as before MUX-256.
 | Dispatch | Outcome |
 |----------|---------|
 | Names at least one target field, and every target it names is in the grant | Delivered |
-| Names no target field at all (`story=`, `epic=`, `subtasks=`, `issue=`) | Refused: "it names no tracker target … for the grant to cover". A write must say what it writes to |
+| Names no target field at all (`story=`, `stories=`, `epic=`, `subtasks=`, `issue=`) | Refused: "it names no tracker target … for the grant to cover". A write must say what it writes to |
 | Names a target the grant does not list | Refused: "it names …, which the run's tracker grant does not cover" |
 | Mentions, in prose, a bare Jira key of a project the grant holds an item of, which the grant does not list | Refused the same way — a granted project's uncovered key is held against the grant wherever it appears |
 | Mentions a Jira key of a project the grant holds no item of — a spec id in a PR title, say | Not held against the grant (`grantTouchesProject`) |
@@ -1307,7 +1308,7 @@ restart; `--render-once` emits a single frame for scripts and tests. Gate approv
 calls `bus.ApproveGraphGate` directly — the same path as the CLI, with no bus-message route into
 it, preserving the rule that a human at the keyboard is the only thing that releases a gate.
 
-Templates resolve `project > user > builtin`, like agent files. Thirteen ship built in, every one
+Templates resolve `project > user > builtin`, like agent files. Fifteen ship built in, every one
 carrying a workflow-stage number in tens so a listing (sorted by stage, then name, unnumbered last —
 `graphTemplateLess`) reads top-down as the workflow and a stage can be added without renumbering;
 the typeahead matches with or without the number. Renamed and extended 2026-09-24 on the user's
@@ -1322,6 +1323,7 @@ request:
 | 40 | `40-sync-main` | Gated rebase onto `origin/main`, build and test on the new base, `push --force-with-lease`; a conflict or red build withholds the push |
 | 50 | `50-spec-to-pr` | Take the run's tracker consent (`tracker-resolve` → `tracker-consent`, then `tracker-started` and `tracker-subtasks`; `tracker-phase-done` after each phase commit and `tracker-pr-opened` after the PR — MUX-256), check the checkout is on the spec's `<id>-<slug>` branch (gated create if not), then walk the active spec phase by phase: implement, build/test, review (findings route to fix), update-spec, gated per-phase commit, close-out, final gate, push and PR |
 | 55 | `55-defect-backlog-loop` | Work the backlog's prioritized defects one after another on `main`'s working tree: plan activates the best-ranked open defect, implement/build/test/review phase by phase, close-out, then one gate per defect ships it — branch, commit, rebase, push, PR, CI and review-comment fixes, merge — and the loop takes the next; completes when none remain, capped at the backlog's defect count. Starts at one `tracker-consent` gate scoped `defect-issues` (MUX-256): it covers a comment on each defect's tracking issue when the defect starts (`issue-started`) and when its PR opens (`issue-pr-opened`) |
+| 57 | `57-epic-story-loop <EPIC-KEY>` | Work an epic's assigned, open stories one after another, from story to merged PR ([MUX-258](requirements/completed/MUX-258-epic-story-loop.md)): one `tracker-consent` and one `run-gate` for the whole epic, then per story, with no further gate — select it (In Progress first, then board rank), adopt its existing branch or create one off `main`, draft or reuse its doc with one phase per subtask, implement, build/test/review, close-out, ship, merge — keeping the story, its subtasks and the epic in step. Completes when no story remains, capped at 30. A dirty tree stops it at launch; nothing is stashed |
 | 60 | `60-integration-suite` | Run the integration scripts one at a time through the run agent; failures go to a fix worker, rebuild, re-run, capped |
 | 70 | `70-pr-local-review` | Prompt for a PR id, gated checkout of main+rebase and the PR branch, local diff, review, branch restore (also on a failed review) |
 | 80 | `80-pr-review-fix` | Find the branch's PR, read its review comments, gated fix loop, push the fixes, reply to every comment, then `tracker-review-fixed` comments on the story and issue under the run's tracker consent |
@@ -1497,6 +1499,42 @@ phase that never completes repeats until the active-spec cap is exhausted, and t
 loudly. The earlier shape asked plan for a literal `PHASE-COMPLETE` token and parked at `stuck-gate`
 without it — on 2026-11-13 a finished Phase 1 parked there, because its steps were ticked before the
 verify node ran, the node was labelled with the next phase, and plan correctly withheld the token.
+
+**The epic loop: the same shape, for stories.** `57-epic-story-loop` (MUX-258) reuses 55's phase
+loop, close-out and PR side, and differs where a story differs from a defect:
+
+- **Choosing and drafting are separate nodes.** An adopted story's doc may exist only on its branch,
+  so it cannot be read until after the switch, and a doc written on `main` first would itself be the
+  uncommitted work that stops the switch. `select` therefore only chooses; `draft` writes.
+- **One gate releases all the git work.** A tracker consent releases no commit-agent work, so
+  `run-gate` follows it and stands above every commit node; the loop edge re-enters at `select`, past
+  both. There is no per-story gate and no `sync-gate` (user request, 2026-12-16): only a git step that
+  failed, or finished with nothing proving what it did, parks. The first version had `main-gate`, `branch-gate` and `ship-gate`.
+- **Every story has its own branch before its doc.** An existing branch is adopted; otherwise
+  `create-branch` makes one off `main`, and `ship` refuses to run on `main`. Every switch starts from a clean tree: git can
+  carry uncommitted files across one, which would put one story's work on another's branch.
+- **A branch origin already has is never rewritten.** `adopt-branch` fast-forwards a local branch that
+  is behind origin's copy and stops on a diverged one. From then on `sync`, `ship`, `pr-sync` and
+  `pr-push` merge `origin/main` into it and push without force (`neverRewriteOrigin`), so git itself
+  refuses a push that would drop a commit someone pushed meanwhile; ship then parks at
+  `ship-stuck-gate`, and `pr-push` fails the run. The other templates rebase and use
+  `--force-with-lease`; here, after a fresh fetch, that lease takes a late commit as its expectation
+  and overwrites it, and a rebase drops what a merge's resolution alone holds. Checks placed before the
+  push each missed a case (MUX-258, Phase 5 record). Only a branch origin lacks is rebased. The cost is
+  merge commits from `main` on the story's branch.
+- **An unknown outcome never counts as success.** A git step with no authoritative result would
+  otherwise take an unverified hold, which `--auto-approve` releases onto the success road. Each of
+  57's git steps therefore routes `unknown` to a `never_auto_approve` hold of its own; the list is in
+  [Agent Bus CLI](agent-bus.md#muxcode-graph).
+- **One story per tracker stage.** The grant lists the whole epic, so the grant alone would not stop
+  a stage writing to the wrong story. Each stage names `story=${active_story}`, read from the active
+  doc's filename, and never interpolates the resolve or selection report. It names
+  `subtasks=${active_subtasks}` too, so a reused doc mapping a subtask outside the grant is refused at
+  the send.
+- **A failed resolve fails the run.** In the other templates it leaves the run untracked and working;
+  here it would select nothing and read as a finished epic.
+- **A refused merge waits.** `merge-stuck-gate` parks for a person, since a required approval may be
+  missing, and then retries the merge.
 
 The run ends through `finish`, not by running out of edges: when `select` activates nothing, plan
 confirms `NO-DEFECTS-REMAINING` and exits zero (run completes), and any other report exits non-zero

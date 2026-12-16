@@ -15,8 +15,8 @@ import (
 // BranchSpecCloseout is the one answer; this file applies it on the hand road
 // (CheckPRSpecGuard, run by `hook guard` on every `gh pr create`), carries the
 // user's single-use override, and gives 110-pr-merge its spec_closed_out
-// condition. 50-spec-to-pr and 55-defect-backlog-loop open their PR only after
-// close-spec, so the check passes them untouched.
+// condition. 50-spec-to-pr, 55-defect-backlog-loop and 57-epic-story-loop open
+// their PR only after close-spec, so the check passes them untouched.
 
 // CondSpecClosedOut is the condition type 110-pr-merge branches on: true
 // passes when the session repo's current branch has no spec, or one outside

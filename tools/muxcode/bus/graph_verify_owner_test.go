@@ -10,6 +10,7 @@ func TestVerifyNodeReachable_Builtins(t *testing.T) {
 		"30-build-test-review":   {"review": ""},
 		"50-spec-to-pr":          {"review": "update-spec", "close-review": "close-verify"},
 		"55-defect-backlog-loop": {"review": "update-spec", "pr-review": "update-spec"},
+		"57-epic-story-loop":     {"review": "update-spec", "pr-review": "update-spec"},
 		"70-pr-local-review":     {"review": ""},
 		"80-pr-review-fix":       {"review": ""},
 		"90-ci-fix":              {"review": ""},
@@ -36,8 +37,8 @@ func TestVerifyNodeReachable_Builtins(t *testing.T) {
 			}
 		}
 	}
-	if seen != 8 {
-		t.Errorf("classified %d builtin review nodes, want 8 — a template lost one", seen)
+	if seen != 10 {
+		t.Errorf("classified %d builtin review nodes, want 10 — a template lost one", seen)
 	}
 }
 

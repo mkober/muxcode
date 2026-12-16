@@ -633,8 +633,9 @@ func TestRenderGraphFrame_NarrowPaneFallsBack(t *testing.T) {
 	}
 }
 
-// A graph deeper than the pane (tall fan-out) must also degrade to the
-// flat list — the grid has no scroll, so height overflow would clip.
+// A graph deeper than the pane (tall fan-out) must not render the grid — it
+// has no scroll, so height overflow would clip. It scrolls the flow, and falls
+// back to the flat list only when the pane is too short to scroll it.
 func TestRenderGraphFrame_DeepGraphFallsBack(t *testing.T) {
 	g := &bus.Graph{Name: "deep", Start: "start"}
 	g.Nodes = append(g.Nodes, bus.Node{ID: "start", Type: bus.NodeSend, Role: "build", Action: "build", Message: "m"})
@@ -645,8 +646,13 @@ func TestRenderGraphFrame_DeepGraphFallsBack(t *testing.T) {
 	snap := snapshot(g, nil)
 
 	frame := StripAnsi(RenderGraphFrame(snap, 200, 12, "", frameClock))
+	if !strings.Contains(frame, flowNotice) || !strings.Contains(frame, "↓ +") {
+		t.Fatalf("expected the flow to scroll on a short pane:\n%s", frame)
+	}
+
+	frame = StripAnsi(RenderGraphFrame(snap, 200, 6+flowMinRows-1, "", frameClock))
 	if !strings.Contains(frame, "flat view") {
-		t.Fatalf("expected fallback on a short pane:\n%s", frame)
+		t.Fatalf("expected fallback on a pane too short to scroll the flow:\n%s", frame)
 	}
 
 	frame = StripAnsi(RenderGraphFrame(snap, 200, 40, "", frameClock))

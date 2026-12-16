@@ -54,8 +54,8 @@ func (r SyncResult) Report() string {
 // Only a clean rebase with a settled tree is OK. The caller's authority
 // (CheckSyncMainAuthority) is checked before anything runs, fetch included.
 //
-// On main itself — 55-defect-backlog-loop, which implements uncommitted on
-// main — the sync is fastForwardMain instead: main is moved, never rebased.
+// On main itself — a loop that implements uncommitted on main (55, 57) — the
+// sync is fastForwardMain instead: main is moved, never rebased.
 func SyncOntoMain(repo string) SyncResult {
 	if deny := CheckSyncMainAuthority(); deny != "" {
 		return SyncResult{Detail: deny}

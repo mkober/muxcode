@@ -28,7 +28,7 @@ func TestBuiltinTemplatesListInWorkflowOrder(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool { return graphTemplateLess(names[i], names[j]) })
-	want := []string{"10-story-to-spec", "15-story-to-pr", "20-defect-to-spec", "30-build-test-review", "40-sync-main", "50-spec-to-pr", "55-defect-backlog-loop",
+	want := []string{"10-story-to-spec", "15-story-to-pr", "20-defect-to-spec", "30-build-test-review", "40-sync-main", "50-spec-to-pr", "55-defect-backlog-loop", "57-epic-story-loop",
 		"60-integration-suite", "70-pr-local-review", "80-pr-review-fix", "90-ci-fix", "100-docs-sync", "110-pr-merge", "120-deploy-verify"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("builtins = %v, want %v", names, want)
@@ -878,6 +878,7 @@ var boundedSendDelegations = map[string]bool{
 	"commit:checkout": true, "commit:commit": true, "commit:pr-read": true, "commit:comment": true,
 	"commit:pr-checkout": true, "commit:pr-diff": true, "commit:rebase": true, "commit:push": true,
 	"plan:verify-spec": true, "plan:close-spec": true, "plan:defect-select": true, "plan:defect-loop-done": true,
+	"plan:story-select": true, "plan:story-loop-done": true,
 	"plan:story-read": true, "plan:issue-read": true, "plan:update-docs": true,
 	"plan:jira-write": true, "plan:issue-write": true,
 	"deploy:deploy": true, "run:run": true, "watch:watch": true,

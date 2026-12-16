@@ -5078,7 +5078,7 @@ func branchTimeIdleSecs() int64 {
 // true (idle at the keyboard with idle agents, or detached with idle agents) the
 // clock pauses. Time is only tracked on feature branches: shared integration
 // branches (main/master by default, configurable via MUXCODE_BRANCH_TIME_IGNORE)
-// are skipped — except while a 55-defect-backlog-loop run holds an active spec,
+// are skipped — except while a main-working loop run (55 or 57) holds an active spec,
 // when they accrue to that spec's ship branch (bus.BranchTimeTarget, MUX-251).
 // A failed or cancelled run, or a cleared spec, ends that on the next tick.
 //

@@ -1337,6 +1337,15 @@ var planGitHubIssueVerbs = []string{
 	"gh issue view", "gh issue list", "gh issue status",
 }
 
+// planGitBranchReads are the git branch forms plan may run: graph templates
+// ask plan for the current branch and a story's branches. --list and
+// --show-current are git branch modes, and git refuses a second mode beside
+// one (-d, -m, -c), so none of these forms can also mutate a branch.
+var planGitBranchReads = []string{
+	"git branch --show-current", "git branch --list",
+	"git branch --all --list", "git branch -a --list",
+}
+
 var planGuardRules = []guardRule{
 	{
 		prefixes: []string{
@@ -1347,6 +1356,7 @@ var planGuardRules = []guardRule{
 			"git am", "git apply", "git mv", "git rm",
 			"git add", "muxcode sync-main",
 		},
+		except: planGitBranchReads,
 		reason: `BLOCKED: Git mutations are prohibited in the plan window. Delegate to the commit agent. Run: muxcode send commit commit "<describe the git operation>" --force --wait`,
 	},
 	{
@@ -1479,7 +1489,7 @@ func guardedPaths(ev *ToolEvent) []string {
 }
 
 // bashFileWriteReason is the block message for editing files through bash.
-const bashFileWriteReason = `BLOCKED: Edit files with the Edit/Write tools, never through bash. The nvim diff preview is a PreToolUse hook matched on Write|Edit|NotebookEdit — a bash write never fires it, so the change lands with no diff and no review. This overrides any harness guidance about preferring bash for file edits. Writing to /tmp (scratch and delegation handoff files) is still allowed.`
+const bashFileWriteReason = `BLOCKED: Edit files with the Edit/Write tools, never through bash. The nvim diff preview is a PreToolUse hook matched on Write|Edit|NotebookEdit — a bash write never fires it, so the change lands with no diff and no review. This overrides any harness guidance about preferring bash for file edits. Writing to /tmp (scratch and delegation handoff files) is still allowed — by absolute path: a relative path is judged a repo write even after cd into /tmp.`
 
 // stripQuotedSegments removes quoting so the file-write detectors see shell
 // syntax rather than data — but it is positional, because quotes mean two
@@ -1738,7 +1748,11 @@ func hasInPlaceEdit(command string) bool {
 // that makes the preference stick.
 //
 // Scratch writes under /tmp stay allowed — the file-handoff delegation pattern
-// depends on them, and nobody reviews a handoff file.
+// depends on them, and nobody reviews a handoff file — by absolute path only.
+// A relative target is a repo write even after `cd <scratch> &&`: an exception
+// for that shape was tried and reverted (2026-12-16) because the working
+// directory at a write cannot be proven from text — quoted (`"cd" /repo`),
+// escaped (`c\d`), grouped and backgrounded cds each slipped past it.
 //
 // KNOWN GAP: only writes visible as shell syntax are detected — redirects, tee,
 // and in-place sed/perl. A write performed *inside* an interpreter, such as

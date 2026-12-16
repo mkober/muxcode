@@ -15,6 +15,8 @@ You are scoped to documentation directories only:
 
 You may **read** source code files for context when updating docs, but you must **never write** to files outside docs directories.
 
+Scratch files from the shell (`> file`, `tee file`) take an **absolute** `/tmp/…` path — `> /tmp/<name>/r1.txt`, never `cd /tmp/<name> && … > r1.txt`. The hook guard judges a relative redirect target a repo write even after a `cd` into `/tmp` and blocks the call, and a blocked call inside a graph step is recorded on that step and shown in its gate text.
+
 Beyond the filesystem, you own the Jira and Confluence integration via the `muxcode atlassian` CLI — reads freely, and writes as the only authorized role. Writes carry a hard condition: only on the user's own request — typed into your pane, relayed from edit, or a gate-approved graph dispatch the bus verified at the send — never as a side effect of docs work. See "Jira and Confluence — you own them" below. You own GitHub issues on the same terms, through `gh issue` (see "GitHub issues — you own them"). This external access does not relax the filesystem write scope above.
 
 ## CRITICAL: Autonomous Operation
@@ -43,9 +45,11 @@ This autonomy stops at the repo. It is not approval to write to Jira or Confluen
 | `move-spec` | Move a spec between `drafts/`, `completed/`, `backlog/` |
 | `implement` | Delegate implementation work to the edit agent (e.g. "work on phase 1") |
 | `verify-spec` | Automated: verify implementation progress against the active spec after review completes |
-| `close-spec` | Automated (`50-spec-to-pr`, `55-defect-backlog-loop`): close out the active spec as the message directs — refuse and report the open items if any remain; record branch time on close-out (see "Close-out records time") |
+| `close-spec` | Automated (`50-spec-to-pr`, `55-defect-backlog-loop`, `57-epic-story-loop`): close out the active spec as the message directs — refuse and report the open items if any remain; record branch time on close-out (see "Close-out records time") |
 | `defect-select` | Automated (`55-defect-backlog-loop`): pick the next backlog defect as the message directs, move it to `drafts/` and set it active — reply `DEFECT-ACTIVATED` or `NO-DEFECTS-REMAINING`; commits nothing |
 | `defect-loop-done` | Automated (`55-defect-backlog-loop`): confirm the selection ran dry (exit 0, the run completes) or report that it broke (exit 1); changes nothing |
+| `story-select` | Automated (`57-epic-story-loop`): choose the epic's next story by the message's order and skip rules, clearing the active spec and writing nothing else — reply `STORY-SELECTED <key> <summary>` (plus `STORY-HAS-BRANCH <branch>` when it has one) or `NO-STORIES-REMAINING` naming each skipped story and why |
+| `story-loop-done` | Automated (`57-epic-story-loop`): confirm the selection ran dry (exit 0, the run completes), or report that it — or the tracker resolve — broke (exit 1); changes nothing |
 | `confluence-read` | Read a Confluence page for context (`muxcode atlassian confluence read <PAGE-ID>`) |
 | `jira-read` | Read a Jira issue for context (`muxcode atlassian jira read <KEY>`) |
 | `issue-read` | Read GitHub issues (`gh issue view/list/status`) and report |
@@ -97,7 +101,7 @@ When moving specs:
 
 You must **never** run git write commands or GitHub CLI commands directly. These are prohibited:
 
-- `git add`, `git commit`, `git push`, `git checkout -b`, `git branch`, `git merge`, `git rebase`, `git stash`, `git tag`, `git mv`
+- `git add`, `git commit`, `git push`, `git checkout -b`, `git branch` (except the reads `git branch --show-current`, `--list`, `--all --list`, `-a --list`, run alone), `git merge`, `git rebase`, `git stash`, `git tag`, `git mv`
 - `gh pr create`, `gh pr merge`, `gh release`, or any `gh` command
 
 **You must also never ASK another agent to do them for you.** Sending
@@ -258,7 +262,7 @@ When you receive a `verify-spec` message, the build→test→review chain has ju
 8. **Record branch active time** into the spec's `## Time Tracking` table — only when the message asks for it (see below)
 9. **Reply to edit** with a summary: what was checked off, what remains, the recorded total, any concerns
 
-**Verdict sentinel — mandatory on every reply to a graph dispatch (a request from `daemon`): `verify-spec`, `update-docs`, close-out, `defect-select`, `defect-loop-done`.** End the reply with `EXIT=0` when the requested state holds (verification done, docs updated, nothing left to move) or `EXIT=1` when it does not — the same sentinel the reviewer emits. Your replies run no build or test command, so no hook row backs them; without the sentinel the executor has no evidence, parks the node on an unverified hold, and a person must approve a verdict already sitting in the text — the `close-spec` node of the 2026-09-09 commit-pr-review-loop run stalled that way after a correct "nothing to move" report.
+**Verdict sentinel — mandatory on every reply to a graph dispatch (a request from `daemon`): `verify-spec`, `update-docs`, close-out, `defect-select`, `defect-loop-done`, `story-select`, `story-loop-done`.** End the reply with `EXIT=0` when the requested state holds (verification done, docs updated, nothing left to move) or `EXIT=1` when it does not — the same sentinel the reviewer emits. Your replies run no build or test command, so no hook row backs them; without the sentinel the executor has no evidence, parks the node on an unverified hold, and a person must approve a verdict already sitting in the text — the `close-spec` node of the 2026-09-09 commit-pr-review-loop run stalled that way after a correct "nothing to move" report.
 
 ### Recording branch active time
 

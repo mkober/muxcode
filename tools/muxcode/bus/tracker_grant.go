@@ -57,9 +57,10 @@ const maxGrantInheritance = 8
 var (
 	jiraKeyRe       = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-[0-9]+\b`)
 	issueFieldRe    = regexp.MustCompile(`\bissue=#?([0-9]+)\b`)
-	storyFieldRe    = regexp.MustCompile(`\bstory=([A-Z][A-Z0-9]+-[0-9]+)\b`)
+	storyFieldRe    = regexp.MustCompile(`\b(?:story|stories)=([A-Z][A-Z0-9]+-[0-9]+)\b`)
 	trackingIssueRe = regexp.MustCompile(`\*\*Tracking:\*\*[^\n#]*#([0-9]+)`)
-	targetFieldRe   = regexp.MustCompile(`\b(story|epic|subtasks|issue)=([A-Za-z0-9#,-]+)`)
+	targetFieldRe   = regexp.MustCompile(`\b(story|stories|epic|subtasks|issue)=([A-Za-z0-9#,-]+)`)
+	storyFileKeyRe  = regexp.MustCompile(`^([A-Z][A-Z0-9]+-[0-9]+)(?:[-.]|$)`)
 	jiraKeyOnlyRe   = regexp.MustCompile(`^[A-Z][A-Z0-9]+-[0-9]+$`)
 	issueOnlyRe     = regexp.MustCompile(`^#?([0-9]+)$`)
 )
@@ -83,11 +84,13 @@ func trackerGrantPath(session, runID string) string {
 }
 
 // parseTrackerTargets reads the explicit tracker targets a text names — the
-// story=, epic=, subtasks= and issue= fields of the resolve step's reply — and
-// the story= key. It is the one reading of targets shared by the grant, the
-// dispatch check and the notice; a value that is not a Jira key (or, for
-// issue=, an issue number) is no target. A key mentioned in prose is not a
-// target: trackerItemsDenial judges those separately.
+// story=, stories=, epic=, subtasks= and issue= fields of the resolve step's
+// reply — and the story= key. It is the one reading of targets shared by the
+// grant, the dispatch check and the notice; a value that is not a Jira key
+// (or, for issue=, an issue number) is no target. A key mentioned in prose is
+// not a target: trackerItemsDenial judges those separately. stories= (an
+// epic's loop, MUX-258) sets no story: a grant's Story is the one story a
+// child run may inherit it for.
 func parseTrackerTargets(text string) (story string, targets []string) {
 	add := func(t string) {
 		if !slices.Contains(targets, t) {
@@ -299,7 +302,7 @@ func trackerItemsDenial(session string, gr *TrackerGrant, action, payload string
 		}
 	}
 	if len(targets) == 0 {
-		return "it names no tracker target (story=, epic=, subtasks= or issue=) for the grant to cover"
+		return "it names no tracker target (story=, stories=, epic=, subtasks= or issue=) for the grant to cover"
 	}
 	for _, t := range targets {
 		if !slices.Contains(gr.Items, t) {
@@ -345,6 +348,52 @@ func activeDefectIssue(session string) string {
 	return ""
 }
 
+// activeStory returns the Jira key the active doc's filename starts with, or ""
+// — ${active_story}, the one story a loop's stage is about (MUX-258), read
+// from the doc rather than from a worker's report naming the epic's others.
+func activeStory(session string) string {
+	spec, ok, _, _ := activeSpecFile(session)
+	if !ok {
+		return ""
+	}
+	if m := storyFileKeyRe.FindStringSubmatch(filepath.Base(spec)); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// activeSubtasks returns the Jira keys the active doc's ## Tracker section
+// maps to its phases, comma-joined, or "" — ${active_subtasks}. Named in a
+// stage's payload, each is judged by trackerItemsDenial at the send, so a
+// reused doc mapping a subtask outside the run's grant refuses the stage.
+func activeSubtasks(session string) string {
+	spec, ok, _, _ := activeSpecFile(session)
+	if !ok {
+		return ""
+	}
+	data, err := os.ReadFile(spec)
+	if err != nil {
+		return ""
+	}
+	var keys []string
+	inTracker := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			inTracker = strings.TrimSpace(line) == "## Tracker"
+			continue
+		}
+		if !inTracker {
+			continue
+		}
+		for _, k := range jiraKeyRe.FindAllString(line, -1) {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	return strings.Join(keys, ",")
+}
+
 // graphHasTrackerConsent reports whether g has a tracker_consent gate.
 func graphHasTrackerConsent(g *Graph) bool {
 	for i := range g.Nodes {
@@ -385,8 +434,30 @@ func recordUntracked(session string, run *GraphRun, gate *Node, reason string) e
 		map[string]any{"gate": gate.ID, "reason": reason, "at": time.Now().Unix()})
 }
 
+// consentReportCut names the report a consent gate's text would cut at
+// maxInterpolatedOutput, or says why the reports cannot be read; "" when the
+// gate shows every report whole. A cut item list can end inside a key and
+// grant a shorter one, so such a gate is refused, never offered in part.
+func consentReportCut(session string, run *GraphRun, gate *Node) string {
+	refs := nodeOutputRefRe.FindAllStringSubmatch(nodeMessage(session, gate), -1)
+	if len(refs) == 0 {
+		return ""
+	}
+	statuses, err := ReadAllNodeStatuses(session, run.ID)
+	if err != nil {
+		return fmt.Sprintf("tracker consent refused: the reports it shows cannot be read: %v", err)
+	}
+	for _, m := range refs {
+		if st, ok := statuses[m[1]]; ok && len(st.Output) > maxInterpolatedOutput {
+			return fmt.Sprintf("tracker consent refused: node %q's report is %d bytes, past the %d a gate shows — its item list would be granted in part",
+				m[1], len(st.Output), maxInterpolatedOutput)
+		}
+	}
+	return ""
+}
+
 // trackerConsentPassed says why a consent gate need not wait for a person, or
-// "" when it must. An untracked run — its gate names no story= and no issue=,
+// "" when it must. An untracked run — its gate names no story=, stories= and no issue=,
 // the resolve step having found neither — passes with no grant, so every later
 // tracker write is skipped (trackerWriteUntracked); keeping the gate on every
 // path keeps the validator's gate rule whole. A child working its parent's

@@ -282,7 +282,11 @@ func TestBuiltinTrackerWritesDispatchAfterGate(t *testing.T) {
 		if err := os.WriteFile(backlog, []byte("### Defects — prioritized\n\n| # | ID |\n|---|----|\n| 1 | MUX-001 |\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		run, err := CreateGraphRun(runTestSession, g, g.Name, "test intent")
+		intent := "test intent"
+		if g.RequiresJiraIntent {
+			intent = "PBP1-2"
+		}
+		run, err := CreateGraphRun(runTestSession, g, g.Name, intent)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -313,7 +317,7 @@ func TestBuiltinTrackerWritesDispatchAfterGate(t *testing.T) {
 				continue
 			}
 			if gate.TrackerConsent {
-				if err := recordTrackerGrant(runTestSession, run, &gate, ActorUser, "TRACKED story=PBP1-1 issue=#1"); err != nil {
+				if err := recordTrackerGrant(runTestSession, run, &gate, ActorUser, "TRACKED story=PBP1-1 epic=PBP1-2 issue=#1"); err != nil {
 					t.Fatalf("%s: recording the grant of %s: %v", name, gate.ID, err)
 				}
 				continue

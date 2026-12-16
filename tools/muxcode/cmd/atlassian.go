@@ -140,9 +140,7 @@ func atlassianJira(cfg *bus.AtlassianConfig, action string, args []string) {
 			fmt.Fprintln(os.Stderr, "Usage: muxcode atlassian jira link <TYPE> <SOURCE-KEY> <TARGET-KEY>")
 			os.Exit(1)
 		}
-		// SOURCE performs the outward action on TARGET (inward).
-		// e.g. link "Blocks" A B → A blocks B (A=outward, B=inward)
-		result, err := bus.JiraLinkIssues(cfg, args[0], args[2], args[1])
+		result, err := bus.JiraLinkIssues(cfg, args[0], args[1], args[2])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 			os.Exit(1)
