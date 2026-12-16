@@ -145,6 +145,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | 3 | 6 | [`MUX-244`](./MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or inverting a negative control leaves the suite green | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 4 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
 | 5 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 6 | 6 | [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A git step with no proven outcome passes as success in the 50 and 55 graphs | Medium | ⇄ [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) |
 
 ### Reliability & observability
 
@@ -162,6 +163,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A Git Step With No Proven Outcome Passes as Success in the 50 and 55 Graphs | Medium | — |
 | [`MUX-257`](./MUX-257-tracker-sync-end-to-end-coverage.md) | Tracker Sync Is Not Exercised End to End Through the Builtin Templates | Medium | [MUX-256](../completed/MUX-256-graphs-keep-the-tracker-in-step.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
