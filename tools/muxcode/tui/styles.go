@@ -23,6 +23,7 @@ const (
 	Red     = "\033[38;5;203m"
 	Comment = "\033[38;5;103m"
 	BG      = "\033[48;5;236m"
+	SelBG   = "\033[48;5;239m" // Dracula selection — the row under the cursor
 
 	// Reverse / NoReverse bracket a single glyph in reverse-video — the
 	// in-text cursor for line editors. Both are m-terminated, so
@@ -66,6 +67,17 @@ func Pad(s string, width int) string {
 		return t + strings.Repeat(" ", max(width-VisibleWidth(t), 0))
 	}
 	return s + strings.Repeat(" ", width-vlen)
+}
+
+// Highlight paints s on the selection background, padded to width cells
+// when width > 0. Each reset inside s re-applies the background, so the
+// colors s carries keep the highlight instead of ending it mid-row.
+func Highlight(s string, width int) string {
+	s = strings.ReplaceAll(s, RST, RST+SelBG)
+	if width > 0 {
+		s = Pad(s, width)
+	}
+	return SelBG + s + RST
 }
 
 // HLine repeats ch width times.

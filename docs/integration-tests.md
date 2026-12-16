@@ -173,7 +173,7 @@ MUX-256; muxcode built from the tree — `MUXCODE_GRAPH_TRACKER_SYNC_BIN` overri
 
 ### `test-graph-tui`
 
-builds muxcode from the tree, `MUXCODE_GRAPH_TUI_BIN` overrides; section 4, MUX-210 — width overflow wraps in step order with every line, header included, within 60 cells, height overflow gives the flat list naming its cause, each after a precondition that its fixture overflows; floor 42
+builds muxcode from the tree, `MUXCODE_GRAPH_TUI_BIN` overrides; section 4, MUX-210 — width overflow wraps in step order with every line, header included, within 60 cells, height overflow scrolls that flow within the pane, and a pane too short to scroll it gives the flat list, failed first, naming its cause; each overflow after a precondition that its fixture overflows; floor 46
 
 ### `test-graph-tui-controls`
 

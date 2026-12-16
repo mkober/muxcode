@@ -84,6 +84,8 @@ Every full-screen surface renders in the same four bands, top to bottom:
 | `R` | Force refresh | Capital — lowercase `r` is retry |
 | `Tab` / `Shift-Tab` | Cycle surfaces | Inert in drill-ins and confirms |
 | `y` / `n` | Confirm / cancel | Confirm views swallow all other keys |
+| `v` | Flow/Flat Layout | Graph DAG view only, for any graph; see [rule 2](#2-clamp-to-the-pane-fall-back-rather-than-overflow) |
+| `,` / `.` | Scroll up / down | Graph DAG view only, where `↑`/`↓` scroll too and `←→`/`jk` move the selection |
 
 A key that mutates state is **always** confirm-gated. A key means the same thing in every surface, or it gets a different key.
 
@@ -95,9 +97,9 @@ panes 0 and 1 so `AgentPane()`'s hardcoded `"1"` delivery contract holds.
 
 Two consequences for anything rendered there:
 
-- **The height is small and fixed** (14 rows by default). A surface that needs more must degrade,
-  not scroll off — this is rule 2 with teeth, and it is why the graph DAG shows its flat-list
-  fallback in the pane far more often than in a full-screen popup.
+- **The height is small and fixed** (14 rows by default). A surface that needs more must degrade
+  or window its content, never run off the edge — this is rule 2 with teeth, and it is why the
+  graph DAG shows a scrolled flow in the pane far more often than in a full-screen popup.
 - **The pane is ambient, not summoned.** It is on screen whether or not anyone asked, so a surface
   must be readable at a glance and must not demand attention it has not earned. The graph popups
   it replaced could afford to be busy because you opened them deliberately; a permanent pane
@@ -126,14 +128,19 @@ A renderer receives width **and height** and must honor both. Content that canno
 
 The fix at the time: `gridW > width || gridH+skipLanes+headerLines > height` → flat list.
 
-**What each overflow does now** ([MUX-210](requirements/completed/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md), the user's decision of 2026-11-24). The line above is history: width overflow no longer gives the flat list.
+**What each overflow does now** ([MUX-210](requirements/completed/MUX-210-graph-tui-script-narrow-pane-flat-fallback-and-failed-first-order-fail.md), the user's decision of 2026-11-24; height overflow changed by the user's request of 2026-12-16). The line above is history: neither overflow gives the flat list on its own any more.
 
 | The graph is | The renderer draws | Why |
 |--------------|--------------------|-----|
 | Wider than the pane | The layers **wrapped, in step order** (`renderWrappedLayers`) | The flat list sorts by urgency, which destroys the one thing a reader needs from a pipeline — the order the steps run in |
-| Too tall for the pane — the grid, or a wrap that does not fit | The **flat list**, failed nodes first, under the notice `(graph too tall — flat view)` | Nothing simpler than the wrap fits, and urgency is the right order for a list that may be cut |
+| Too tall for the pane — the grid, or a wrap that does not fit | The wrapped flow, **scrolled around the selection** (`renderFlowWindow`), under the notice `(flow view — v for flat list)`, with `↑ +N more lines` / `↓ +N more lines` for what is hidden | The flat list hid the pipeline's order on the 52-node epic loop |
+| Too tall, in a pane too short to scroll — fewer than `flowMinRows` (4) rows below the header | The **flat list**, failed nodes first, under the notice `(graph too tall — flat view)` | A scrolled flow needs its notice, two markers and one line; the list can still show one row, and urgency is the right order for a list that may be cut |
 
-The notice names the cause it was taken for. It used to read `(graph wider than pane — flat view)`, a cause that no longer reaches it.
+The fallback's notice names the cause it was taken for. It used to read `(graph wider than pane — flat view)`, a cause that no longer reaches it.
+
+**The layout is also a choice.** `v` toggles Flow/Flat Layout for **any** graph, whether or not its flow would fit: a toggle that acted only on tall graphs did nothing visible on the rest. Flow is the default. A chosen flat list reads `(flat view — v for flow)`, which says nothing about the graph's size.
+
+**Scrolling is relative to the selection.** `,` and `.` move the window from where the selection anchors it, so the selected node may scroll out of view; moving the selection or pressing `v` resets the offset. A press stops at the frame's edge (`scrollDAG`) and is not banked, so the first press back always moves. A frame that windows its content is laid out for `frameRows(H)`, not `H`: the separator and footer take three rows, and a flow laid out for `H` lost its last lines.
 
 **Every line of the frame is clamped, the header included.** The clamp is not only for the body: the run header's run line — id, state, graph path, progress — overflowed a 60-cell pane at 89 cells while the nodes below it wrapped correctly. `clampRunLine` fits it, giving up the least identifying part first:
 

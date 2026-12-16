@@ -10,8 +10,9 @@
 # script tests the renderer it ships with; MUXCODE_GRAPH_TUI_BIN names another
 # (an installed muxcode, or a control build). Section 4 (MUX-210): width
 # overflow wraps the layers in step order with every line, header included,
-# within the pane; height overflow gives the flat list, failed first, naming
-# its cause; each asserts first that its fixture overflows the dimension.
+# within the pane; height overflow scrolls that flow within the pane, and a
+# pane too short to scroll it gives the flat list, failed first, naming its
+# cause; each asserts first that its fixture overflows the dimension.
 set -euo pipefail
 
 PASS=0
@@ -224,14 +225,14 @@ assert_contains "commit-downstream gate is flagged" "$gate_line" "⚠ mutates"
 benign_line=$(printf '%s' "$queue" | grep -F "verify-gate" | head -1 || true)
 assert_not_contains "benign gate is not flagged" "$benign_line" "⚠ mutates"
 
-# ── 4. Wide graph: width wraps, height flattens (MUX-210) ────
+# ── 4. Wide graph: width wraps, height scrolls the flow, a tiny pane flattens (MUX-210) ────
 
 # widest FRAME [REGEX] — the widest line, or the widest matching REGEX, in
 # cells: code points, since every glyph this fixture draws is one cell wide.
 widest() { printf '%s\n' "$1" | RX="${2:-}" perl -CSD -ne 'chomp; next if length $ENV{RX} && !/$ENV{RX}/; $m = length if length > $m; END { print $m + 0 }'; }
 line_of() { printf '%s\n' "$1" | grep -nF -- "$2" | head -1 | cut -d: -f1 || true; }
 
-echo "-- wide graph: width overflow wraps, height overflow flattens"
+echo "-- wide graph: width overflow wraps, height overflow scrolls the flow, a tiny pane flattens"
 WIDE_RUN=$(start_run "$WORK/wide.json")
 set_node "$WIDE_RUN" stage-alpha-preflight done success
 set_node "$WIDE_RUN" stage-bravo-compile failed failure
@@ -263,12 +264,20 @@ wrap_h=$(printf '%s\n' "$wide" | wc -l | tr -d ' ')
 if [ "$wrap_h" -gt 11 ]; then ok "precondition: the wrapped frame is $wrap_h lines, taller than an 11-line pane"
 else fail "precondition: the wrapped frame is $wrap_h lines — it would fit an 11-line pane"; fi
 tall=$(muxcode graph ui "$WIDE_RUN" --render-once --width 60 --height 11 | plain)
-assert_contains "a pane too short for the wrap renders the flat fallback" "$tall" "flat view"
-assert_contains "the fallback notice names height" "$tall" "too tall"
-assert_not_contains "the fallback notice does not claim the pane was too narrow" "$tall" "wider than pane"
-first_row=$(printf '%s\n' "$tall" | awk 'f { print; exit } /flat view/ { f = 1 }')
-done_ln=$(line_of "$tall" "stage-alpha-preflight")
-failed_ln=$(line_of "$tall" "stage-bravo-compile")
+assert_contains "a pane too short for the wrap scrolls the flow" "$tall" "flow view"
+assert_not_contains "the scrolled flow is not the flat list" "$tall" "flat view"
+assert_not_contains "the flow notice does not claim the pane was too narrow" "$tall" "wider than pane"
+assert_contains "the scrolled flow announces the lines below it" "$tall" "↓ +"
+w=$(widest "$tall")
+if [ "$w" -le 60 ]; then ok "no line of the scrolled flow is wider than 60 cells (widest $w)"
+else fail "the scrolled flow's widest line is $w cells"; fi
+
+short=$(muxcode graph ui "$WIDE_RUN" --render-once --width 60 --height 9 | plain)
+assert_contains "a pane too short to scroll the flow renders the flat fallback" "$short" "flat view"
+assert_contains "the fallback notice names height" "$short" "too tall"
+first_row=$(printf '%s\n' "$short" | awk 'f { print; exit } /flat view/ { f = 1 }')
+done_ln=$(line_of "$short" "stage-alpha-preflight")
+failed_ln=$(line_of "$short" "stage-bravo-compile")
 if printf '%s' "$first_row" | grep -qF stage-bravo-compile && { [ -z "$done_ln" ] || [ "$failed_ln" -lt "$done_ln" ]; }; then
   ok "the flat fallback lists the failed node first, before the done one"
 else
@@ -332,6 +341,6 @@ done
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
-[ "$PASS" -ge 42 ] || { echo "FAIL: coverage floor not met ($PASS < 42) — checks did not run"; exit 1; }
+[ "$PASS" -ge 46 ] || { echo "FAIL: coverage floor not met ($PASS < 46) — checks did not run"; exit 1; }
 [ "$FAIL" -eq 0 ] || exit 1
 echo "OK"

@@ -74,6 +74,38 @@ func TestCheckBashFileWriteGuard_AllowsNonFileWrites(t *testing.T) {
 	}
 }
 
+// A relative write after `cd <scratch dir> &&` lands in scratch. The plan
+// agent's tracker-resolve command (2026-12-16) was blocked as a repo write and
+// the denial leaked into a 57 run's tracker-consent gate. Every way out of the
+// scratch dir is the negative control and stays blocked.
+func TestCheckBashFileWriteGuard_RelativeWritesAfterCdIntoScratch(t *testing.T) {
+	dir := t.TempDir()
+	allowed := map[string]string{
+		"incident shape": "cd " + dir + " && for n in 1 2; do muxcode atlassian jira read PBP1-$n > r$n.txt 2>&1; done",
+		"tee":            "cd " + dir + " && echo x | tee out.log",
+	}
+	for name, cmd := range allowed {
+		if d := CheckBashFileWriteGuard("plan", cmd); d != nil && d.Blocked {
+			t.Errorf("%s: %q blocked, want allowed — the write lands in scratch", name, cmd)
+		}
+	}
+	blocked := map[string]string{
+		"no cd":              "echo x > r.txt",
+		"semicolon cd":       "cd " + dir + "; echo x > r.txt",
+		"cd into repo":       "cd tools && echo x > r.txt",
+		"second cd":          "cd " + dir + " && cd /Users/me/repo && echo x > r.txt",
+		"climbs out":         "cd " + dir + " && echo x > ../r.txt",
+		"absolute repo file": "cd " + dir + " && echo x > /Users/me/repo/r.go",
+		"missing scratch":    "cd /tmp/muxcode-no-such-dir-4f1e && true; echo x > r.txt",
+		"quoted cd":          `cd "` + dir + `" && echo x > r.txt`,
+	}
+	for name, cmd := range blocked {
+		if d := CheckBashFileWriteGuard("plan", cmd); d == nil || !d.Blocked {
+			t.Errorf("%s: %q allowed, want blocked — the write may land in the repo", name, cmd)
+		}
+	}
+}
+
 // Talking about a bash write is not performing one. This fired on the guard's
 // very first real use: a `muxcode memory write` whose payload documented the
 // rule ("blocks sed -i, perl -pi") was rejected as if it were editing a file.
