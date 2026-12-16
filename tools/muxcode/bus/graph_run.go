@@ -275,6 +275,9 @@ func createGraphRunAs(session string, g *Graph, template, intent string, launch 
 	if g.RequiresSpec && strings.TrimSpace(ReadActiveSpec(session)) == "" {
 		return nil, fmt.Errorf("graph %q requires an active requirements spec — set one first: muxcode spec set <path>", g.Name)
 	}
+	if g.RequiresJiraIntent && !jiraKeyOnlyRe.MatchString(intent) {
+		return nil, fmt.Errorf("graph %q takes one Jira key as its intent (muxcode graph run %s <KEY>), not %q", g.Name, g.Name, intent)
+	}
 	g, err := freezeSubgraphs(g, []string{template})
 	if err != nil {
 		return nil, err

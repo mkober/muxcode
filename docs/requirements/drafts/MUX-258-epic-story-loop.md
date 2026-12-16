@@ -94,11 +94,11 @@ What Decision 7 means in practice, as plan reads it:
 
 Launch and consent:
 
-- [ ] `muxcode graph run 57-epic-story-loop <EPIC-KEY>` starts a run, and `--auto-approve` is
+- [x] `muxcode graph run 57-epic-story-loop <EPIC-KEY>` starts a run, and `--auto-approve` is
       accepted. An intent that is not a Jira key fails the run before any story is selected
 - [ ] One consent names the epic, every story and every subtask resolved, and covers every tracker
       write of the run. A resolve line carrying only `stories=` still waits for that consent
-- [ ] A failed, untracked or truncated resolve fails the run with its reason. It never ends as
+- [x] A failed, untracked or truncated resolve fails the run with its reason. It never ends as
       "no stories remaining"
 - [ ] A tracker write for the second and later stories is accepted under the same grant; a key
       outside the grant is refused at the send
@@ -125,6 +125,8 @@ Work and ship:
       The commit subject and PR title start with the Jira key
 - [ ] An adopted branch is rebased onto `origin/main` and pushed with `--force-with-lease` when
       origin already has it. Its open PR is reused, never duplicated
+- [ ] Adopting a local branch that origin's copy is ahead of, or has diverged from, never loses
+      origin's commits: it is fast-forwarded, or the run stops naming both
 - [ ] The review and `update-spec` of an adopted story cover its earlier commits as well as the
       uncommitted work
 - [ ] A green PR with no unresolved comment is merged and the next story starts from updated
@@ -136,15 +138,15 @@ Tracker:
 
 - [ ] The story moves In Progress, In Review, Done; its subtasks follow their phases; the epic gets
       comments and is never closed
-- [ ] Each stage names the one story it is about, taken from the active doc and not from a model's
+- [x] Each stage names the one story it is about, taken from the active doc and not from a model's
       reading of the list
 - [ ] A failed Jira write never stops the loop
 
 Safety:
 
-- [ ] Under `--auto-approve` only `sync-conflict`, `pr-sync-conflict`, `ship-stuck-gate` and
+- [x] Under `--auto-approve` only `sync-conflict`, `pr-sync-conflict`, `ship-stuck-gate` and
       `merge-stuck-gate` wait for a person
-- [ ] Every commit and tracker node sits behind a gate, and the tracker consent releases no commit
+- [x] Every commit and tracker node sits behind a gate, and the tracker consent releases no commit
 - [x] Time spent on `main` is measured against the active story's ship branch; on an adopted branch
       it accrues to that branch
 - [ ] `55-defect-backlog-loop` and the other builtins behave as before
@@ -243,27 +245,45 @@ CLI cannot delete a link.
 
 ### Phase 3: The template
 
-- [ ] Add `57-epic-story-loop` with the nodes and edges above, `auto_approvable`, and its notice
-- [ ] The `select` message carries the order, every skip rule and the branch lookup, after a fetch
+- [x] Add `57-epic-story-loop` with the nodes and edges above, `auto_approvable`, and its notice
+- [x] The `select` message carries the order, every skip rule and the branch lookup, after a fetch
       so that a branch only on origin is found
-- [ ] The adopt road: `has-branch`, `branch-gate`, `adopt-branch`. Its message and `to-main`'s check
+- [x] The adopt road: `has-branch`, `branch-gate`, `adopt-branch`. Its message and `to-main`'s check
       for uncommitted and untracked files first, and forbid stashing
-- [ ] The `draft` message carries the doc format and Decisions 4 and 6, names a new doc on an adopted
-      branch after that branch, and keeps the recorded work and `## Tracker` mapping of an existing
+- [x] The `draft` message carries the doc format and Decisions 4 and 6, starts every new doc's
+      filename with the Jira key, on an adopted branch too (changed in review, see the record), and keeps the recorded work and `## Tracker` mapping of an existing
       doc, including a phase mapped to several subtasks
-- [ ] `ship` handles both roads: create the branch from `main`, or ship the adopted one and reuse
+- [x] `ship` handles both roads: create the branch from `main`, or ship the adopted one and reuse
       its PR
-- [ ] The `close-spec` message works with or without a `backlog.md`
-- [ ] `merge-stuck-gate` is `never_auto_approve`, with a capped retry to `merge`
-- [ ] Classify `story-select` and `story-loop-done` in `actionsWithoutCommandEvidence`, or record
+- [x] The `close-spec` message works with or without a `backlog.md`
+- [x] `merge-stuck-gate` is `never_auto_approve`, with a capped retry to `merge`
+- [x] Classify `story-select` and `story-loop-done` in `actionsWithoutCommandEvidence`, or record
       why not
-- [ ] `agents/planner.md` describes both actions
-- [ ] Widen the comments that name 55 alone
-- [ ] Unit tests: the template validates; every commit and tracker node is gated; exactly the four
+- [x] `agents/planner.md` describes both actions
+- [x] Widen the comments that name 55 alone
+- [x] Unit tests: the template validates; every commit and tracker node is gated; exactly the four
       hand-resolve gates never auto-approve; a failed resolve has no road to `select`; a failed
       `adopt-branch` has no road to `draft`; every
       `tracker-done → select` edge is capped and resets the inner loops; no tracker message
       interpolates `select`'s report
+
+#### Phase 3 record
+
+Verified 2026-12-16 by plan against the diff, the new tests, a green `./test.sh` (2 modules, 0
+failed) and a second review with no findings. The messages' rules are pinned as text; no run of the
+loop has happened yet.
+
+| Subject | What was built |
+|---------|----------------|
+| Doc name on an adopted branch | **Changed from this spec.** It said to name the doc after the branch. `${active_story}` reads the key from the start of the filename, so a branch such as `feature-PBP1-5367-auth` would have given `story=none` and silenced every tracker stage. The filename now always starts with the key; the branch keeps its own name |
+| Dirty tree | `preflight` fails on any uncommitted or untracked file, on `main` or not, before `select`. `to-main` and `adopt-branch` check again |
+| Intent | New graph field `requires_jira_intent`: an intent that is not exactly one Jira key is refused at launch, so no run is created |
+| `story-select`, `story-loop-done` | Both are in `actionsWithoutCommandEvidence` |
+
+**Open gap, found by plan:** `adopt-branch` switches to a local branch without comparing it to
+origin's copy. The loop has just fetched, so `ship`'s `--force-with-lease` passes even when origin
+holds commits the local branch lacks, and the push would drop them. Tracked as a criterion and as
+the first step of Phase 5.
 
 ### Phase 4: Docs
 
@@ -275,6 +295,9 @@ CLI cannot delete a link.
 
 ### Phase 5: Integration test
 
+- [ ] `adopt-branch` compares a local branch with origin's copy: behind is fast-forwarded, diverged
+      changes nothing and exits non-zero. Pin it in the message test, and cover it in the script
+      with a commit that exists only on origin
 - [ ] Create `scripts/test-epic-story-loop.sh`: hermetic, private tmux server, scratch daemon, stub
       agents and a recording `muxcode atlassian` stub, modelled on `scripts/test-graph-tracker-sync.sh`
       and `scripts/test-multi-phase-graph.sh`
@@ -301,10 +324,10 @@ agent applies the skip rules: those are pinned on the `select` message's text.
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-258-epic-story-loop | 14m | 2026-12-16 13:03 |
+| MUX-258-epic-story-loop | 30m | 2026-12-16 13:23 |
 
 ## Status
 
 In Progress — filed 2026-12-16 by plan from the user's request and four decisions, relayed by edit,
-directly in `drafts/` because work starts now. Phases 1 and 2 are built and verified. Plan's five readings were settled by
+directly in `drafts/` because work starts now. Phases 1 to 3 are built and verified. Plan's five readings were settled by
 the user the same day (Decisions 5 to 9); no design decision is open. No GitHub issue: one is filed only on the user's request.

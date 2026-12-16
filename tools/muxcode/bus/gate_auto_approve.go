@@ -17,8 +17,9 @@ const ActorAutoApprove = "auto-approve"
 const autoApproveGrantEvent = "graph-auto-approve-granted"
 
 // CreateAutoApprovedGraphRun starts a run whose wait_human gates the daemon
-// approves itself, so an unattended loop such as 55-defect-backlog-loop works
-// through the backlog with nobody at the keyboard (user decision, 2026-12-10).
+// approves itself, so an unattended loop such as 55-defect-backlog-loop or
+// 57-epic-story-loop works through its backlog or epic with nobody at the
+// keyboard (user decision, 2026-12-10).
 //
 // The consent a gate collects is given once, at launch, instead of once per
 // gate — which is why only a person may give it, and why it is bound to exactly

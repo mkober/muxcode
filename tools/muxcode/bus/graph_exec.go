@@ -3047,7 +3047,7 @@ var actionEvidenceCommands = map[string][]string{
 var actionsWithoutCommandEvidence = map[string]bool{
 	"review": true, "update-docs": true, "verify-spec": true, "close-spec": true,
 	"pr-read": true, "pr-diff": true, "pr-review": true,
-	"comment": true, "story-read": true,
+	"comment": true, "story-read": true, "story-select": true, "story-loop-done": true,
 	"jira-write": true, "jira-read": true, "issue-update": true,
 	"issue-read": true, "issue-write": true,
 	"edit": true, "spawn-task": true,

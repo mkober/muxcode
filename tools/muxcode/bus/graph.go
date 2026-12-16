@@ -103,7 +103,7 @@ var knownNodeGuards = map[string]bool{
 // backlog's prioritized Defects table, for a loop that walks the defects one
 // per pass. MaxIterationsFromActiveSpec is never frozen: the executor reads
 // the phase count of the spec active when the edge fires, for a phase loop in
-// a run that switches specs (55-defect-backlog-loop), where any number fixed
+// a run that switches specs (55-defect-backlog-loop, 57-epic-story-loop), where any number fixed
 // at creation would truncate a longer spec. An edge sets at most one cap form.
 //
 // ResetsIterations names loop edges whose fire counts are cleared each time
@@ -167,12 +167,15 @@ type Graph struct {
 	Description string `json:"description,omitempty"`
 	// RequiresSpec gates run creation on an active requirements spec
 	// (muxcode spec set) — for graphs whose nodes implement against it.
-	RequiresSpec   bool   `json:"requires_spec,omitempty"`
-	AutoApprovable bool   `json:"auto_approvable,omitempty"` // runs may be launched with gate auto-approval — see CreateAutoApprovedGraphRun
-	TrackerNotice  string `json:"tracker_notice,omitempty"`  // sent under the run's tracker grant when it fails or parks for a person — see sendTrackerNotice
-	Start          string `json:"start"`
-	Nodes          []Node `json:"nodes"`
-	Edges          []Edge `json:"edges"`
+	RequiresSpec bool `json:"requires_spec,omitempty"`
+	// RequiresJiraIntent refuses a run whose intent is not one Jira key — the
+	// epic 57-epic-story-loop works (MUX-258) — before any node runs.
+	RequiresJiraIntent bool   `json:"requires_jira_intent,omitempty"`
+	AutoApprovable     bool   `json:"auto_approvable,omitempty"` // runs may be launched with gate auto-approval — see CreateAutoApprovedGraphRun
+	TrackerNotice      string `json:"tracker_notice,omitempty"`  // sent under the run's tracker grant when it fails or parks for a person — see sendTrackerNotice
+	Start              string `json:"start"`
+	Nodes              []Node `json:"nodes"`
+	Edges              []Edge `json:"edges"`
 }
 
 // GraphValidation collects the outcome of Graph.Validate. Errors block
@@ -398,9 +401,9 @@ func isPlanRole(role string) bool {
 // verifies nothing after the review, so the daemon's own verify-spec must
 // fire: 30-build-test-review, 70, 80 and 90 have none, and their reviews were
 // once suppressed as graph-owned with no spec ticked and no time recorded.
-// Loop edges count, so 55-defect-backlog-loop's pr-review, which runs after
-// close-out, reaches the next defect's update-spec and stays owned: its spec
-// is already closed.
+// Loop edges count, so a loop's pr-review (55, 57), which runs after
+// close-out, reaches the next item's update-spec and stays owned: its spec is
+// already closed.
 func (g *Graph) VerifyNodeReachable(reviewNode string) (string, bool) {
 	out := g.outgoing()
 	seen := map[string]bool{reviewNode: true}
