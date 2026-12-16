@@ -76,7 +76,7 @@ C, which would have skipped a story already on its own branch, was overridden.
 |---|-----|---------|----------|
 | 5 | A | Other repos' stories | Eligible: a story whose description names the session's repo alone, or names no repo. One naming another repo, or several, is skipped and reported. On the example that leaves 18 of the 26, the QA task 5378 included |
 | 6 | B | A story with no subtasks | Draft its phases from the acceptance criteria and create no subtasks: a key created mid-run is outside the grant. The story and epic are still updated |
-| 7 | C, overridden | A story that already has a branch | **Adopt the branch**, local or on origin. The loop switches to it, works the story there with its existing doc, ships from it (rebase onto `origin/main`, push, the existing PR or a new one), merges, and returns to `main`. If `main` has uncommitted work the loop **stops and does not stash** |
+| 7 | C, overridden | A story that already has a branch | **Adopt the branch**, local or on origin. The loop switches to it, works the story there with its existing doc, ships from it (rebase onto `origin/main`, push, the existing PR or a new one), merges, and returns to `main`. If `main` has uncommitted work the loop **stops and does not stash**. **Amended by the user, 2026-12-16:** a branch origin already has is brought up to date by merging `origin/main` and pushed without force, never rebased; only a branch origin lacks is rebased |
 | 8 | D | Subtask timing | One implementation pass per story. Subtasks move in a group after `update-spec`, each through In Progress to Done once its phase is verified; only the first open phase's subtask shows In Progress during the work |
 | 9 | E | Loop cap | Fixed at 30; `NO-STORIES-REMAINING` is the real end |
 
@@ -123,10 +123,9 @@ Work and ship:
       Close-out works in a repo with no `backlog.md`
 - [x] A new story's branch is its doc's filename; an adopted story ships from the branch it is on.
       The commit subject and PR title start with the Jira key
-- [ ] An adopted branch origin has is brought up to date by merging `origin/main` and pushed without
-      force, so origin's commits are never rewritten. Its open PR is reused, never duplicated
-      (the PR reuse is pinned as message text; the script opens no real PR). **Built and tested, but it
-      differs from Decision 7, which says "rebase onto `origin/main`": open until the user confirms**
+- [x] An adopted branch origin has is brought up to date by merging `origin/main` and pushed without
+      force, so origin's commits are never rewritten (Decision 7 as amended). Its open PR is reused,
+      never duplicated (the PR reuse is pinned as message text; the script opens no real PR)
 - [x] Adopting a local branch that origin's copy is ahead of, or has diverged from, never loses
       origin's commits: it is fast-forwarded, or the run stops naming both
 - [x] The review and `update-spec` of an adopted story cover its earlier commits as well as the
@@ -379,9 +378,11 @@ Section B has the loop's own sync merge into an adopted branch, F pushes a late 
 branch that already holds a merge with content of its own while `main` moves. `pr-push` and `pr-sync`
 are pinned as message text only.
 
-**For the user to confirm:** Decision 7 says the loop ships an adopted branch by "rebase onto
-`origin/main`". For a branch origin already has, it now merges instead, so the branch and its PR carry
-merge commits from `main`. The decision's text above is left as the user gave it.
+**Decision 7 amended.** It had said the loop ships an adopted branch by "rebase onto `origin/main`".
+Asked whether to merge instead, at the cost of merge commits from `main` on the branch and its PR, the
+user answered "accept merging and amend Decision 7" (2026-12-16 15:37, submitted in the graph worker's
+pane by accepting Claude Code's suggested prompt, and relayed to plan by that worker), then confirmed
+it at 15:38 the same way: "have plan amend Decision 7 and tick it".
 
 **Follow-up on the echo guard, resolved the same day:** a real commit agent answering `branch-lookup`
 as tersely as the stand-in did would have stalled the same way. The node's message now requires the
@@ -393,11 +394,11 @@ reply that follows the message cannot be taken for an echo of it. The requiremen
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-258-epic-story-loop | 1h 26m | 2026-12-16 15:20 |
+| MUX-258-epic-story-loop | 1h 30m | 2026-12-16 15:41 |
 
 ## Status
 
-In Progress — filed 2026-12-16 by plan from the user's request and four decisions, relayed by edit,
-directly in `drafts/` because work starts now. All five phases are done and verified. Plan's five readings were settled by
-the user the same day (Decisions 5 to 9). One criterion is open: the user's confirmation that an
-adopted branch is merged with `origin/main` rather than rebased, as Decision 7 says. No GitHub issue: one is filed only on the user's request.
+Complete — closed out 2026-12-16. Filed the same day by plan from the user's request and four
+decisions, relayed by edit, directly in `drafts/`. All five phases are done and verified. Plan's five readings were settled by
+the user the same day (Decisions 5 to 9, Decision 7 since amended). Every criterion is met and no
+design decision is open. No GitHub issue: one is filed only on the user's request.

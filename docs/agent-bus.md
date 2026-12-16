@@ -2707,7 +2707,7 @@ and `pr-sync-conflict` still wait for a person (next section).
 
 **`57-epic-story-loop` shape.** Works the stories of one epic that are assigned to the current user
 and not Done, one per lap, from story to merged PR
-([MUX-258](requirements/drafts/MUX-258-epic-story-loop.md)). It is 55 with the defect selection
+([MUX-258](requirements/completed/MUX-258-epic-story-loop.md)). It is 55 with the defect selection
 replaced by story selection and the issue comments by Jira stages:
 `muxcode graph run 57-epic-story-loop [--auto-approve] <EPIC-KEY>`.
 
