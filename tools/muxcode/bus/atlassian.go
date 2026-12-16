@@ -478,10 +478,10 @@ func FormatLinkTypes(types []JiraLinkType) string {
 // means "PROJ-1 blocks PROJ-2".
 //
 // Jira's IssueLink names its ends against intuition: the inwardIssue is the
-// one the outward verb belongs to. MUX-258 observed this on reads only:
-// PBP1-5367, which Jira's JQL says blocks PBP1-5368, sits under inwardIssue in
-// 5368's links. The POST direction is inferred from that shape, not observed
-// by a write; this function had posted the two ends swapped.
+// one the outward verb belongs to: PBP1-5367, which Jira's JQL says blocks
+// PBP1-5368, sits under inwardIssue in 5368's links. This function had posted
+// the two ends swapped — asked on 2026-11-09 for "PBP1-5312 blocks PBP1-5308",
+// it created "PBP1-5308 blocks PBP1-5312" (MUX-258).
 func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, sourceKey, targetKey string) (string, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return "", fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")

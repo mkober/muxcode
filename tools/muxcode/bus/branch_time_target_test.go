@@ -27,9 +27,10 @@ func loopRun(t *testing.T, template, state, spec string) *GraphRun {
 }
 
 // MUX-251 Decision 7: on main, time accrues to the active spec's ship branch
-// only while a 55-defect-backlog-loop run is running; with no spec, a failed or
-// canceled run, or another template's run, it accrues nowhere, as before. A
-// tracked branch is always its own row.
+// only while a 55-defect-backlog-loop or 57-epic-story-loop run is running
+// (MUX-258); with no spec, a finished run, or another template's run, it
+// accrues nowhere, as before. A tracked branch — an adopted story branch
+// included — is always its own row.
 func TestBranchTimeTarget(t *testing.T) {
 	t.Setenv("MUXCODE_BRANCH_TIME_IGNORE", "main")
 	const ship = "MUX-251-measured-branch-time"
@@ -43,6 +44,10 @@ func TestBranchTimeTarget(t *testing.T) {
 		{"another template's run on main", "50-spec-to-pr", GraphRunRunning, shipSpec, "main", ""},
 		{"tracked branch during a live 55 run", DefectLoopTemplate, GraphRunRunning, shipSpec, "MUX-9-other", "MUX-9-other"},
 		{"detached HEAD during a live 55 run", DefectLoopTemplate, GraphRunRunning, shipSpec, "", ""},
+		{"live 57 run with an active spec", EpicStoryLoopTemplate, GraphRunRunning, shipSpec, "main", ship},
+		{"completed 57 run", EpicStoryLoopTemplate, GraphRunComplete, shipSpec, "main", ""},
+		{"failed 57 run", EpicStoryLoopTemplate, GraphRunFailed, shipSpec, "main", ""},
+		{"adopted story branch during a live 57 run", EpicStoryLoopTemplate, GraphRunRunning, shipSpec, "PBP1-5367-web-app-foundation", "PBP1-5367-web-app-foundation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loopRun(t, tc.template, tc.state, tc.spec)
@@ -50,6 +55,19 @@ func TestBranchTimeTarget(t *testing.T) {
 				t.Errorf("BranchTimeTarget(%q) = %q, want %q", tc.branch, got, tc.want)
 			}
 		})
+	}
+}
+
+// branch-time show names the running loop's template, so time accruing on main
+// is attributed to the loop that is actually running.
+func TestLoopShipBranchNamesItsTemplate(t *testing.T) {
+	t.Setenv("MUXCODE_BRANCH_TIME_IGNORE", "main")
+	for _, template := range []string{DefectLoopTemplate, EpicStoryLoopTemplate} {
+		run := loopRun(t, template, GraphRunRunning, shipSpec)
+		ship, runID, got := LoopShipBranch(runTestSession)
+		if ship != "MUX-251-measured-branch-time" || runID != run.ID || got != template {
+			t.Errorf("%s: LoopShipBranch = %q, %q, %q", template, ship, runID, got)
+		}
 	}
 }
 

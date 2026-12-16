@@ -145,7 +145,7 @@ Safety:
 - [ ] Under `--auto-approve` only `sync-conflict`, `pr-sync-conflict`, `ship-stuck-gate` and
       `merge-stuck-gate` wait for a person
 - [ ] Every commit and tracker node sits behind a gate, and the tracker consent releases no commit
-- [ ] Time spent on `main` is measured against the active story's ship branch; on an adopted branch
+- [x] Time spent on `main` is measured against the active story's ship branch; on an adopted branch
       it accrues to that branch
 - [ ] `55-defect-backlog-loop` and the other builtins behave as before
 
@@ -211,8 +211,7 @@ Other repos may have no such script, so the worker runs what the doc's integrati
 - [x] A resolve report cut by `maxInterpolatedOutput` is refused at the consent, never granted in part
 - [x] `${active_story}` resolves from the active doc, and to `none` when there is none
 - [x] `jira read` prints link directions as Jira holds them, and `jira link` is corrected to the same
-      convention. Confirming `jira link` against a link Jira stored needs a Jira write: see
-      "Post-merge"
+      convention, confirmed against a link Jira stored (see the record below)
 - [x] Unit tests: `stories=` parsing, with a key in prose as the negative control; a second story
       granted and an outside key refused; `stories=` alone waits for consent; a truncated line
       refused; both link directions
@@ -225,16 +224,21 @@ failed) and a review with no findings.
 | Change | Evidence |
 |--------|----------|
 | `jira read` labels | **Observed.** With the new binary, PBP1-5368 reads "is blocked by PBP1-5367", as Jira's `linkedIssues` says. Atlassian's [linking model](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/) labels an `inwardIssue` with `type.inward` |
-| `jira link` argument order: `link Blocks A B` now posts `inwardIssue=A` | **Not observed on this Jira.** Inferred from the read side. The one stored result found, [atlassian-mcp-server #112](https://github.com/atlassian/atlassian-mcp-server/issues/112), agrees: the inward issue is the blocker. Atlassian's docs do not state it for creation. The unit test pins the request body, not what Jira stores |
+| `jira link` argument order: `link Blocks A B` now posts `inwardIssue=A` | **Observed from a stored link.** On 2026-11-09 the old order was asked for "PBP1-5312 blocks PBP1-5308" and posted `inwardIssue=5308`. Jira holds the reverse: 5308 blocks 5312. So the inward issue is the blocker, and the new order is right. [atlassian-mcp-server #112](https://github.com/atlassian/atlassian-mcp-server/issues/112) reports the same |
 
-If the new order is right, every link made earlier with `muxcode atlassian jira link` was stored
-backwards. Nothing here corrects those.
+Atlassian's OpenAPI spec does not state the direction for creation. It calls the outward issue the
+"from" issue, which read alone suggests the old order; the stored link contradicts that. This rests
+on one link and assumes nobody edited it in Jira since.
+
+Every directional link made from 2026-04-14 (`718adb2`) until this fix with
+`muxcode atlassian jira link` was therefore stored backwards. Nothing here corrects those, and the
+CLI cannot delete a link.
 
 ### Phase 2: Branch time
 
-- [ ] Time on `main` accrues to the active doc's ship branch for either loop template, and
+- [x] Time on `main` accrues to the active doc's ship branch for either loop template, and
       `branch-time show` names the template that is running
-- [ ] Unit tests: the story loop accrues; a finished run and an unrelated template do not; 55 is
+- [x] Unit tests: the story loop accrues; a finished run and an unrelated template do not; 55 is
       unchanged
 
 ### Phase 3: The template
@@ -265,7 +269,8 @@ backwards. Nothing here corrects those.
 
 - [ ] `docs/agent-bus.md`: the template list, the shape table, the tracker stage table,
       `${active_story}`, and the "only 55 is `auto_approvable`" statements
-- [ ] `docs/architecture.md`: the template table, branch time and auto-approval
+- [ ] `docs/architecture.md`: the template table, auto-approval, and branch time, which still names
+      `DefectLoopShipBranch` (now `LoopShipBranch`, covering 55 and 57)
 - [ ] `CLAUDE.md`: one line under "Graphs and specs" (edit's)
 
 ### Phase 5: Integration test
@@ -292,19 +297,14 @@ backwards. Nothing here corrects those.
 The stubs prove the routing, the grant and the write targets. They do not prove that a real plan
 agent applies the skip rules: those are pinned on the `select` message's text.
 
-### Post-merge
-
-- [ ] On the user's request, create one Blocks link with `muxcode atlassian jira link` and confirm
-      its direction with Jira's `linkedIssues`
-
 ## Time Tracking
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-258-epic-story-loop | 9m | 2026-12-16 12:55 |
+| MUX-258-epic-story-loop | 14m | 2026-12-16 13:03 |
 
 ## Status
 
 In Progress — filed 2026-12-16 by plan from the user's request and four decisions, relayed by edit,
-directly in `drafts/` because work starts now. Phase 1 is built and verified. Plan's five readings were settled by
+directly in `drafts/` because work starts now. Phases 1 and 2 are built and verified. Plan's five readings were settled by
 the user the same day (Decisions 5 to 9); no design decision is open. No GitHub issue: one is filed only on the user's request.
