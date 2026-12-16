@@ -301,7 +301,7 @@ Common JQL patterns:
 | `project = PROJ AND status = "In Progress" AND assignee = currentUser()` | Your in-progress work |
 | `project = PROJ AND text ~ "authentication"` | Full-text search |
 
-Returns up to 50 results. The total count is shown in the header.
+Returns every matching issue, 50 per page; the header shows the count. A query matching more than 1,000 issues (20 pages) fails rather than return a partial list — narrow it.
 
 ### Read comments
 

@@ -816,7 +816,8 @@ func summarizeOpenItems(names []string, limit int) string {
 //
 // ${tracking_issue} and ${active_story} name the active doc's tracking issue
 // and the Jira key its filename starts with, or "none" — never a worker's
-// report, which may name items the stage is not about.
+// report, which may name items the stage is not about. ${active_subtasks} is
+// the comma-joined keys its ## Tracker section maps, or "none".
 func interpolateGraphMessage(session string, run *GraphRun, msg, item string) string {
 	intent := ""
 	if run != nil {
@@ -841,6 +842,13 @@ func interpolateGraphMessage(session string, run *GraphRun, msg, item string) st
 			story = "none"
 		}
 		msg = strings.ReplaceAll(msg, "${active_story}", story)
+	}
+	if strings.Contains(msg, "${active_subtasks}") {
+		subtasks := activeSubtasks(session)
+		if subtasks == "" {
+			subtasks = "none"
+		}
+		msg = strings.ReplaceAll(msg, "${active_subtasks}", subtasks)
 	}
 	namesPhase := strings.Contains(msg, "${current_phase}") || strings.Contains(msg, "${completed_phase}") || strings.Contains(msg, "${phase_hold}")
 	if strings.Contains(msg, "${phase_hold}") {

@@ -65,7 +65,7 @@ func TestEpicStoryLoopTemplate(t *testing.T) {
 		}
 	}
 	sort.Strings(hold)
-	if want := "merge-stuck-gate,pr-sync-conflict,ship-stuck-gate,sync-conflict"; strings.Join(hold, ",") != want {
+	if want := "adopt-branch-unverified,create-branch-unverified,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,sync-conflict,to-main-unverified"; strings.Join(hold, ",") != want {
 		t.Errorf("never_auto_approve gates %v, want exactly %s", hold, want)
 	}
 
@@ -123,15 +123,77 @@ func TestEpicStoryLoopFailuresStopTheLoop(t *testing.T) {
 
 // A story with no branch gets one off main before draft writes anything (user
 // request 2026-12-16: the loop worked new stories on main and branched only at
-// ship). Draft is reached only through a branch step — never straight from the
-// lookup.
+// ship). Draft is reached only through a branch step, or the hold a branch
+// step's unverified result parks at — never straight from the lookup.
 func TestEpicStoryLoopNewStoryBranchesOffMain(t *testing.T) {
 	g, _ := storyLoop(t)
 	onlyReachedFrom(t, g, "create-branch", "has-branch", OutcomeFailure)
 	onlyReachedFrom(t, g, "adopt-branch", "has-branch", OutcomeSuccess)
+	onlyReachedFrom(t, g, "adopt-branch-unverified", "adopt-branch", OutcomeUnknown)
+	onlyReachedFrom(t, g, "create-branch-unverified", "create-branch", OutcomeUnknown)
+	branchSteps := map[string]bool{"adopt-branch": true, "create-branch": true, "adopt-branch-unverified": true, "create-branch-unverified": true}
 	for _, e := range g.Edges {
-		if e.To == "draft" && e.From != "adopt-branch" && e.From != "create-branch" {
+		if e.To == "draft" && !branchSteps[e.From] {
 			t.Errorf("draft reachable from %s (%s) without a branch step", e.From, edgeOutcome(e))
+		}
+	}
+}
+
+// An unknown outcome with no edge of its own is an unverified hold, which an
+// auto-approved run releases onto the success road (PR #315 review): a push,
+// branch switch or merge nobody saw succeed would be built on. Every git step
+// routes it to a hold auto-approve never passes.
+func TestEpicStoryLoopUnverifiedGitStepsWaitForAPerson(t *testing.T) {
+	g, byID := storyLoop(t)
+	steps := 0
+	for _, n := range g.Nodes {
+		if n.Role != "commit" || n.Action == "pr-read" || n.Action == "comment" {
+			continue
+		}
+		steps++
+		held := false
+		for _, e := range g.Edges {
+			if e.From != n.ID || edgeOutcome(e) != OutcomeUnknown {
+				continue
+			}
+			if gate := byID[e.To]; gate != nil && gate.Type == NodeWaitHuman && gate.NeverAutoApprove {
+				held = true
+			} else {
+				t.Errorf("%s's unknown outcome routes to %s, which auto-approve can pass", n.ID, e.To)
+			}
+		}
+		if !held {
+			t.Errorf("%s has no unknown edge to a never_auto_approve hold", n.ID)
+		}
+	}
+	if steps < 8 {
+		t.Errorf("%d git steps checked, want at least to-main, adopt-branch, create-branch, sync, pr-sync, ship, pr-push and merge", steps)
+	}
+}
+
+// Every started story crosses selected -> branch-lookup exactly once, so its
+// cap is the run's one story budget (PR #315 review: three return edges each
+// capped at 30, and the first story uncounted, allowed far more). No edge may
+// reset it.
+func TestEpicStoryLoopStoryBudgetIsOneSharedCap(t *testing.T) {
+	g, _ := storyLoop(t)
+	onlyReachedFrom(t, g, "branch-lookup", "selected", OutcomeSuccess)
+	var budget *Edge
+	for i, e := range g.Edges {
+		if e.From == "selected" && e.To == "branch-lookup" {
+			budget = &g.Edges[i]
+		}
+	}
+	if budget == nil || budget.MaxIterations != 30 {
+		t.Fatalf("selected -> branch-lookup = %+v, want capped at 30", budget)
+	}
+	for _, e := range g.Edges {
+		for _, ref := range e.ResetsIterations {
+			for _, target := range g.resetTargets(ref) {
+				if EdgeFireKey(target) == EdgeFireKey(*budget) {
+					t.Errorf("%s->%s resets the story budget", e.From, e.To)
+				}
+			}
 		}
 	}
 }
@@ -182,7 +244,8 @@ func TestEpicStoryLoopNextStoryEdges(t *testing.T) {
 			}
 		}
 		for _, inner := range g.Edges {
-			if inner.Capped() && inner.From != "tracker-done" && !reset[inner.From+"->"+inner.To] {
+			storyBudget := inner.From == "selected" && inner.To == "branch-lookup"
+			if inner.Capped() && inner.From != "tracker-done" && !storyBudget && !reset[inner.From+"->"+inner.To] {
 				t.Errorf("tracker-done -%s-> select leaves %s->%s's budget spent for the next story", edgeOutcome(e), inner.From, inner.To)
 			}
 		}
@@ -209,6 +272,9 @@ func TestEpicStoryLoopStagesNameOneStory(t *testing.T) {
 		if !strings.Contains(msg, "story=${active_story}") {
 			t.Errorf("%s does not name story=${active_story}", id)
 		}
+		if id != "tracker_notice" && !strings.Contains(msg, "subtasks=${active_subtasks}") {
+			t.Errorf("%s does not name subtasks=${active_subtasks}, so the grant check never sees the doc's mapped subtasks", id)
+		}
 	}
 }
 
@@ -224,8 +290,8 @@ var storyLoopRules = map[string][]string{
 	"adopt-branch":        {"Never stash", "git rev-list --left-right --count <branch>...origin/<branch>", "behind only, fast-forward it", "git merge --ff-only origin/<branch>", "diverged", "change nothing more, report both counts and exit non-zero"},
 	"draft":               {"one implementation phase per existing subtask", "Phase <n>: <subtask key>", "never create a subtask", "rather than overwrite"},
 	"close-spec":          {"a repo without that file needs nothing there"},
-	"ship":                {"If the current branch is main, change nothing", "stay on it", "reuse it", "no Closes line", "a subject of the story's Jira key", "titled exactly '<KEY> <story summary>'", "If origin does not have the branch yet, rebase it onto origin/main", "git push -u origin <branch>", "never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
-	"pr-push":             {"never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
+	"ship":                {"If the current branch is main, change nothing", "stay on it", "reuse it", "no Closes line", "a subject of the story's Jira key", "titled exactly '<KEY> <story summary>'", "If origin does not have the branch yet, rebase it onto origin/main", "git push -u origin <branch>", "never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "git push origin <branch>:<branch>", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
+	"pr-push":             {"never rewrite it — no rebase, no force", "git merge --no-edit origin/main", "git push origin <branch>:<branch>", "plain git push, never --force or --force-with-lease", "report the refusal and both shas and exit non-zero"},
 	"sync":                {"If origin has the current branch, never rewrite it — no rebase", "git merge --no-edit origin/main", "origin has no branch of that name, run muxcode sync-main"},
 	"pr-sync":             {"If origin has the current branch, never rewrite it — no rebase", "git merge --no-edit origin/main", "origin has no branch of that name, run muxcode sync-main"},
 	"branch-lookup":       {"tip sha of each copy"},

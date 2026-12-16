@@ -415,6 +415,21 @@ from 51 with the gate checks it replaced), `./test.sh` green (2 modules, 0 faile
 no must-fix, whose one should-fix was these docs. With no `ship-gate` to wait at, the script's
 `hold_ship` makes the close-out stand-in hold its reply while a scenario changes the repos.
 
+#### PR #315 review fixes
+
+Made 2026-12-16 in graph run `1797460224-80-pr-review-fix-d24a93c1`, after the evidence above. Plan
+checked each against the uncommitted diff by reading it; no build, test or script run covering them was
+recorded when this was written.
+
+| Subject | Fix |
+|---------|-----|
+| Unknown outcomes | Each git step routes one to a `never_auto_approve` hold: `sync-conflict`, `pr-sync-conflict`, `ship-stuck-gate`, `merge-stuck-gate`, and new `to-main-unverified`, `adopt-branch-unverified`, `create-branch-unverified` and `pr-push-unverified`. Before, `--auto-approve` released such a step as if it had succeeded. This extends "what still parks" above |
+| Story cap (Decision 9) | The 30 now sits on `selected → branch-lookup`, crossed once per started story and never reset. On the three `tracker-done → select` edges it allowed far more than 30 |
+| Subtasks outside the grant | Every tracker stage names `subtasks=${active_subtasks}`, read from the doc's `## Tracker` section, so the grant check sees them and refuses a key it does not cover |
+| Push target | `ship` and `pr-push` push `origin <branch>:<branch>`; an adopted branch may have no upstream |
+| Plan's branch reads | The plan guard and tool profile allow `git branch --show-current`, `--list`, `--all --list` and `-a --list`, which `select` and `tracker-resolve` ask plan to run |
+| A truncated epic | `muxcode atlassian jira search` follows every page and errors rather than return part of a list |
+
 ## Time Tracking
 
 | Branch | Active time | Last updated |

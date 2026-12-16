@@ -917,7 +917,7 @@ when launching the run, and the daemon then releases each gate on that run under
 | The release | The gate parks first (`graph-gate-pending`), then `autoReleaseGate` writes the approval through `writeGateApproval` — the same audit row and marker, on one clock reading, as a person's. It is logged `graph-gate-approved` and announced to edit as an event; no `graph-approval` request is sent. A failed write logs `graph-auto-approve-failed` and edit is asked instead |
 | One check for both roads | `approvalDenial` judges an `auto-approve` marker by `autoApproveDenial` in place of `CheckGateApprovalAuthority`, then requires the matching `graph-gate-approved` row as for anyone. The commit and tracker-write backstop (`checkGraphGatedDispatch`) reads the same function, so it accepts these approvals and nothing looser |
 | Nobody can be `auto-approve` | `CheckGateApprovalAuthority` refuses that actor whatever `MUXCODE_GATE_AUTHORITY_ROLES` lists — an agent launched with `AGENT_ROLE=auto-approve` does not pass for the daemon |
-| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": `ship-stuck-gate` (55, 57), 57's `merge-stuck-gate` and the shared freshness gates `sync-conflict` and `pr-sync-conflict` |
+| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": `ship-stuck-gate` (55, 57), 57's `merge-stuck-gate` and `<step>-unverified` holds, and the shared freshness gates `sync-conflict` and `pr-sync-conflict` |
 | Unverified holds | `holdReleaseAllowed` adds the daemon on an auto-approved run to the user and the opted-in roles; the hold is still raised, logged (`graph-unverified-hold`) and audited on release |
 
 What it removes is what the user asked to remove: on such a run the commit, push, PR and merge
@@ -1508,8 +1508,8 @@ loop, close-out and PR side, and differs where a story differs from a defect:
   uncommitted work that stops the switch. `select` therefore only chooses; `draft` writes.
 - **One gate releases all the git work.** A tracker consent releases no commit-agent work, so
   `run-gate` follows it and stands above every commit node; the loop edge re-enters at `select`, past
-  both. There is no per-story gate and no `sync-gate` (user request, 2026-12-16): only a failed sync,
-  ship or merge parks. The first version had `main-gate`, `branch-gate` and `ship-gate`.
+  both. There is no per-story gate and no `sync-gate` (user request, 2026-12-16): only a git step that
+  failed, or finished with nothing proving what it did, parks. The first version had `main-gate`, `branch-gate` and `ship-gate`.
 - **Every story has its own branch before its doc.** An existing branch is adopted; otherwise
   `create-branch` makes one off `main`, and `ship` refuses to run on `main`. Every switch starts from a clean tree: git can
   carry uncommitted files across one, which would put one story's work on another's branch.
@@ -1522,9 +1522,15 @@ loop, close-out and PR side, and differs where a story differs from a defect:
   and overwrites it, and a rebase drops what a merge's resolution alone holds. Checks placed before the
   push each missed a case (MUX-258, Phase 5 record). Only a branch origin lacks is rebased. The cost is
   merge commits from `main` on the story's branch.
+- **An unknown outcome never counts as success.** A git step with no authoritative result would
+  otherwise take an unverified hold, which `--auto-approve` releases onto the success road. Each of
+  57's git steps therefore routes `unknown` to a `never_auto_approve` hold of its own; the list is in
+  [Agent Bus CLI](agent-bus.md#muxcode-graph).
 - **One story per tracker stage.** The grant lists the whole epic, so the grant alone would not stop
   a stage writing to the wrong story. Each stage names `story=${active_story}`, read from the active
-  doc's filename, and never interpolates the resolve or selection report.
+  doc's filename, and never interpolates the resolve or selection report. It names
+  `subtasks=${active_subtasks}` too, so a reused doc mapping a subtask outside the grant is refused at
+  the send.
 - **A failed resolve fails the run.** In the other templates it leaves the run untracked and working;
   here it would select nothing and read as a finished epic.
 - **A refused merge waits.** `merge-stuck-gate` parks for a person, since a required approval may be

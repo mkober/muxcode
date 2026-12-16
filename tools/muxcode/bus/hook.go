@@ -1337,6 +1337,15 @@ var planGitHubIssueVerbs = []string{
 	"gh issue view", "gh issue list", "gh issue status",
 }
 
+// planGitBranchReads are the git branch forms plan may run: graph templates
+// ask plan for the current branch and a story's branches. --list and
+// --show-current are git branch modes, and git refuses a second mode beside
+// one (-d, -m, -c), so none of these forms can also mutate a branch.
+var planGitBranchReads = []string{
+	"git branch --show-current", "git branch --list",
+	"git branch --all --list", "git branch -a --list",
+}
+
 var planGuardRules = []guardRule{
 	{
 		prefixes: []string{
@@ -1347,6 +1356,7 @@ var planGuardRules = []guardRule{
 			"git am", "git apply", "git mv", "git rm",
 			"git add", "muxcode sync-main",
 		},
+		except: planGitBranchReads,
 		reason: `BLOCKED: Git mutations are prohibited in the plan window. Delegate to the commit agent. Run: muxcode send commit commit "<describe the git operation>" --force --wait`,
 	},
 	{

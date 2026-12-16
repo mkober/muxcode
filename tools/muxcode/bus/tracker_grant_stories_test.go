@@ -42,6 +42,47 @@ func TestStoriesGrantCoversEveryStory(t *testing.T) {
 	}
 }
 
+// A reused doc's ## Tracker section can map a subtask the run's grant never
+// covered (PR #315 review). ${active_subtasks} puts the mapping in the stage's
+// payload, so the grant check refuses it; a doc mapping only granted subtasks,
+// and one mapping none, are the controls.
+func TestStoryStageNamesMappedSubtasksForTheGrant(t *testing.T) {
+	pinCompiledAuthorities(t)
+	run := grantedRun(t, storiesPrompt)
+	gr, err := readTrackerGrant(runTestSession, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	t.Setenv("MUXCODE_SESSION_REPO_DIR", repo)
+	run.Intent = "PBP1-5337"
+	spec := filepath.Join(repo, "PBP1-5367-auth.md")
+	for _, tc := range []struct{ name, tracker, names, denies string }{
+		{"granted", "Phase 1: PBP1-5401\n", "subtasks=PBP1-5401,", ""},
+		{"none mapped", "", "subtasks=none,", ""},
+		{"ungranted", "Phase 1: PBP1-5401\nPhase 2: PBP1-5499\n", "subtasks=PBP1-5401,PBP1-5499,", "PBP1-5499"},
+	} {
+		doc := "# PBP1-5367 Auth\n\n## Tracker\n\n" + tc.tracker + "\n## Status\n\nIn Progress, see PBP1-5498\n"
+		if err := os.WriteFile(spec, []byte(doc), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteActiveSpec(runTestSession, spec); err != nil {
+			t.Fatal(err)
+		}
+		payload := interpolateGraphMessage(runTestSession, run, storyStageRules+"Stage STARTED.", "")
+		if !strings.Contains(payload, tc.names) {
+			t.Errorf("%s: payload does not name %q: %s", tc.name, tc.names, payload)
+		}
+		why := trackerItemsDenial(runTestSession, gr, "jira-write", payload)
+		switch {
+		case tc.denies == "" && why != "":
+			t.Errorf("%s: refused: %s", tc.name, why)
+		case tc.denies != "" && !strings.Contains(why, tc.denies):
+			t.Errorf("%s: deny = %q, want one naming %s", tc.name, why, tc.denies)
+		}
+	}
+}
+
 func resolveConsentGraph() *Graph {
 	return &Graph{
 		Name:  "resolve-consent",

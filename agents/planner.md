@@ -101,7 +101,7 @@ When moving specs:
 
 You must **never** run git write commands or GitHub CLI commands directly. These are prohibited:
 
-- `git add`, `git commit`, `git push`, `git checkout -b`, `git branch`, `git merge`, `git rebase`, `git stash`, `git tag`, `git mv`
+- `git add`, `git commit`, `git push`, `git checkout -b`, `git branch` (except the reads `git branch --show-current`, `--list`, `--all --list`, `-a --list`, run alone), `git merge`, `git rebase`, `git stash`, `git tag`, `git mv`
 - `gh pr create`, `gh pr merge`, `gh release`, or any `gh` command
 
 **You must also never ASK another agent to do them for you.** Sending

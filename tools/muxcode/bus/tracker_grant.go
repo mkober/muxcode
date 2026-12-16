@@ -362,6 +362,38 @@ func activeStory(session string) string {
 	return ""
 }
 
+// activeSubtasks returns the Jira keys the active doc's ## Tracker section
+// maps to its phases, comma-joined, or "" — ${active_subtasks}. Named in a
+// stage's payload, each is judged by trackerItemsDenial at the send, so a
+// reused doc mapping a subtask outside the run's grant refuses the stage.
+func activeSubtasks(session string) string {
+	spec, ok, _, _ := activeSpecFile(session)
+	if !ok {
+		return ""
+	}
+	data, err := os.ReadFile(spec)
+	if err != nil {
+		return ""
+	}
+	var keys []string
+	inTracker := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			inTracker = strings.TrimSpace(line) == "## Tracker"
+			continue
+		}
+		if !inTracker {
+			continue
+		}
+		for _, k := range jiraKeyRe.FindAllString(line, -1) {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	return strings.Join(keys, ",")
+}
+
 // graphHasTrackerConsent reports whether g has a tracker_consent gate.
 func graphHasTrackerConsent(g *Graph) bool {
 	for i := range g.Nodes {

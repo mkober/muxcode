@@ -252,11 +252,15 @@ var builtinGraphJSON = map[string]string{
     {"id": "close-spec", "type": "send", "role": "plan", "action": "close-spec", "guard": "spec-complete", "message": "Every phase of the active story doc is complete — close it out ONLY if every acceptance criterion and phase step is checked (items under ### Post-merge may stay open): set its status Complete, move it to docs/requirements/completed/ (a plain file move, not git mv — the ship step stages it) and update every cross-reference to the old path. If docs/requirements/backlog/backlog.md exists and lists the story, update its row; a repo without that file needs nothing there. Then point the active spec at the new path (muxcode spec set <new path>) — the ship step names the PR from it. Report its key, title and new path. Any item still open = refuse and report the open items"},
     {"id": "criteria", "type": "spawn", "role": "edit", "message": "Every phase of the active story doc, ${active_story}, is done, but its close-out was refused — these items are still open: ${output:close-spec}. Satisfy each one: write the code or test it needs, or run the verification it names. Commit nothing, and never tick a box yourself: plan checks the doc after review. If an item cannot be met, say exactly why. If a build, test or review failed after your last change, fix that too — THE FAILURE TO FIX: ${failure_report}. ` + storyVerifyRule + `"},
     {"id": "ship", "type": "send", "role": "commit", "action": "commit", "message": "Ship the closed-out story the active doc names (muxcode spec get). If the current branch is main, change nothing, report it and exit non-zero: the story's work belongs on the branch the loop created or adopted at its start, never on main. On any other branch stay on it: it is the story's branch. Stage and commit everything uncommitted, the work and the doc close-out together, with a subject of the story's Jira key followed by its summary as the doc's title gives it (nothing uncommitted = skip the commit). ` + storyShipPush + ` If the branch already has an open PR, reuse it and report it instead of creating another; otherwise create a PR titled exactly '<KEY> <story summary>', with no Closes line. Report the branch, commit sha, PR number and URL"},
-    {"id": "ship-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Shipping the story failed: ${output:ship} — resolve it (a rebase conflict, a push or PR failure), then approve retrying the commit, rebase, push and PR, or cancel the run"},
+    {"id": "ship-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Shipping the story failed, or finished with nothing proving it succeeded: ${output:ship} — resolve it (a rebase conflict, a push or PR failure), then approve retrying the commit, rebase, push and PR, or cancel the run"},
     ` + ciWatchNodeJSON + `,
     {"id": "ci-green", "type": "condition", "conditions": {"output_token": "CI-GREEN"}},
     ` + prReviewReadNodesJSON + `,
     ` + storyFreshnessNodes("pr-", "This story's PR branch") + `,
+    ` + unverifiedStepGate("to-main", "select") + `,
+    ` + unverifiedStepGate("adopt-branch", "draft") + `,
+    ` + unverifiedStepGate("create-branch", "draft") + `,
+    ` + unverifiedStepGate("pr-push", "pr-reply") + `,
     {"id": "pr-fix", "type": "spawn", "role": "edit", "message": "Fix this story's PR. The latest CI watch reported: ${output:ci-watch}. If that report lacks CI-GREEN, fix the failing checks it names. If it carries CI-GREEN, CI passed and you are here for review comments — address each one the latest review read listed: ${output:read-comments} — fixing it in the code or declining it with a reason (wrong, or out of scope). If a build, test or review failed after your last change, fix that too — THE FAILURE TO FIX: ${failure_report}. Do not commit, push or reply to comments: the graph does those after you report. Your report MUST list every comment id with what you changed (file:line) or why you declined it, carrying earlier iterations forward, since the reply step reads only your latest report"},
     {"id": "pr-build", "type": "send", "role": "build", "action": "build", "message": "Run ./build.sh and report results"},
     {"id": "pr-test", "type": "send", "role": "test", "action": "test", "message": "Run the repository's full test suite as one standalone command, nothing chained: ./test.sh if it exists, else make test if the Makefile defines a test target, else the suite command the repo itself uses (pnpm test, pytest, go test ./...). Report results"},
@@ -264,7 +268,7 @@ var builtinGraphJSON = map[string]string{
     {"id": "pr-push", "type": "send", "role": "commit", "action": "commit", "message": "Stage and commit the PR fixes, then push them to the PR branch. ` + storyPRPush + ` Report the commit sha (nothing committed and nothing to push = reply nothing to do)"},
     {"id": "pr-reply", "type": "send", "role": "commit", "action": "comment", "message": "Reply to each PR review comment the fix addressed: cite the commit sha for every fix that was pushed, or give the reason for every comment declined. If the fix addressed only failing CI checks, reply nothing to do. The push node reported: ${output:pr-push}. The fix worker reported, per comment: ${output:pr-fix}"},
     {"id": "merge", "type": "send", "role": "commit", "action": "commit", "message": "Merge this branch's PR with the repo's usual merge method (gh pr merge), delete the PR branch, then switch to main, pull it and fetch origin (git fetch origin --prune), each a separate command. If the merge is refused — a missing required approval, a failing check, a conflict — change nothing else, report the refusal verbatim and exit non-zero. Report the merge commit sha"},
-    {"id": "merge-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Merging the story's PR was refused: ${output:merge} — resolve it (a missing required approval, a failing check, a conflict), then approve retrying the merge, or cancel the run"}
+    {"id": "merge-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Merging the story's PR was refused, or finished with nothing proving it merged: ${output:merge} — resolve it (a missing required approval, a failing check, a conflict), then approve retrying the merge, or cancel the run"}
   ],
   "edges": [
     {"from": "tracker-resolve", "to": "tracked"},
@@ -276,14 +280,17 @@ var builtinGraphJSON = map[string]string{
     {"from": "on-main", "to": "select"},
     {"from": "on-main", "to": "to-main", "outcome": "failure"},
     {"from": "to-main", "to": "select"},
+    ` + unverifiedStepEdges("to-main", "select") + `,
     {"from": "select", "to": "selected"},
-    {"from": "selected", "to": "branch-lookup"},
+    {"from": "selected", "to": "branch-lookup", "max_iterations": ` + storyBudget + `},
     {"from": "selected", "to": "finish", "outcome": "failure"},
     {"from": "branch-lookup", "to": "has-branch"},
     {"from": "has-branch", "to": "adopt-branch"},
     {"from": "has-branch", "to": "create-branch", "outcome": "failure"},
     {"from": "adopt-branch", "to": "draft"},
     {"from": "create-branch", "to": "draft"},
+    ` + unverifiedStepEdges("adopt-branch", "draft") + `,
+    ` + unverifiedStepEdges("create-branch", "draft") + `,
     {"from": "draft", "to": "tracker-started"},
     ` + trackerStageEdges("tracker-started", "refresh") + `,
     ` + storyFreshnessEdges("", "implement") + `,
@@ -307,6 +314,7 @@ var builtinGraphJSON = map[string]string{
     {"from": "ship", "to": "tracker-pr-opened"},
     ` + trackerStageEdges("tracker-pr-opened", "ci-watch") + `,
     {"from": "ship", "to": "ship-stuck-gate", "outcome": "failure"},
+    {"from": "ship", "to": "ship-stuck-gate", "outcome": "unknown"},
     {"from": "ship-stuck-gate", "to": "ship", "max_iterations": 2},
     {"from": "ci-watch", "to": "ci-green"},
     {"from": "ci-green", "to": "read-comments"},
@@ -323,9 +331,11 @@ var builtinGraphJSON = map[string]string{
     {"from": "pr-review", "to": "pr-push"},
     {"from": "pr-review", "to": "pr-fix", "outcome": "failure"},
     {"from": "pr-push", "to": "pr-reply"},
+    ` + unverifiedStepEdges("pr-push", "pr-reply") + `,
     {"from": "pr-reply", "to": "ci-watch", "max_iterations": 3},
     {"from": "merge", "to": "tracker-done"},
     {"from": "merge", "to": "merge-stuck-gate", "outcome": "failure"},
+    {"from": "merge", "to": "merge-stuck-gate", "outcome": "unknown"},
     {"from": "merge-stuck-gate", "to": "merge", "max_iterations": 2},
     ` + storyLoopNextEdges() + `
   ]
@@ -660,12 +670,15 @@ func storyFreshnessNodes(p, subject string) string {
 }
 
 // storyFreshnessEdges wires storyFreshnessNodes(p, …) to the work it guards:
-// freshnessCheckEdges with the stale road going straight to sync.
+// freshnessCheckEdges with the stale road going straight to sync. A sync with
+// no authoritative result parks at sync-conflict too: an unknown outcome with
+// no edge of its own is an unverified hold, which auto-approve releases.
 func storyFreshnessEdges(p, work string) string {
 	return `{"from": "` + p + `refresh", "to": "` + work + `"},
     {"from": "` + p + `refresh", "to": "` + p + `sync", "outcome": "failure"},
     {"from": "` + p + `sync", "to": "` + p + `refresh", "max_iterations": 3},
     {"from": "` + p + `sync", "to": "` + p + `sync-conflict", "outcome": "failure"},
+    {"from": "` + p + `sync", "to": "` + p + `sync-conflict", "outcome": "unknown"},
     {"from": "` + p + `sync-conflict", "to": "` + p + `refresh", "max_iterations": 3}`
 }
 
@@ -738,8 +751,10 @@ const epicResolveMessage = `Resolve, changing nothing, the tracker items of epic
 // storyStageRules opens every 57-epic-story-loop tracker stage. The one story
 // is named through ${active_story}, read from the active doc, never from a
 // worker's report: the resolve and select reports name the epic's other
-// stories, and a stage acting on that list would write to them.
-const storyStageRules = "Keep the tracker in step under the run's tracker consent. This stage is about one story, story=${active_story}, and its epic, epic=${intent}: the story the active requirements doc (muxcode spec get) is for, and the subtasks that doc's ## Tracker section maps to its phases. Write to none of the epic's other stories; with story=none reply nothing to do. Move a status with muxcode atlassian jira transitions <key>, then transition by the id whose name matches the target; no matching transition = comment the intended status on the story instead. Never move an epic to a done or closed status. A failed write: report its exact output and carry on — it does not fail this step. Report each write you made. "
+// stories, and a stage acting on that list would write to them. The subtasks
+// are named through ${active_subtasks} so they are in the payload the grant
+// check reads: a reused doc can map a subtask the run's grant never covered.
+const storyStageRules = "Keep the tracker in step under the run's tracker consent. This stage is about one story, story=${active_story}, its subtasks=${active_subtasks}, and its epic, epic=${intent}: the story the active requirements doc (muxcode spec get) is for, and the subtasks that doc's ## Tracker section maps to its phases. Write to none of the epic's other stories, and to no subtask outside that subtasks list; with story=none reply nothing to do. Move a status with muxcode atlassian jira transitions <key>, then transition by the id whose name matches the target; no matching transition = comment the intended status on the story instead. Never move an epic to a done or closed status. A failed write: report its exact output and carry on — it does not fail this step. Report each write you made. "
 
 // storyLoopNotice is 57-epic-story-loop's tracker_notice: the active story,
 // else the epic, is told the loop stopped.
@@ -748,6 +763,23 @@ const storyLoopNotice = "Keep the tracker in step under the run's tracker consen
 // storyStageNode is one advisory tracker stage of the epic story loop.
 func storyStageNode(id, work string) string {
 	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "jira-write", "advisory": true, "message": "` + storyStageRules + work + `"}`
+}
+
+// unverifiedStepGate is the resolve-by-hand hold a git step of the epic story
+// loop parks at when it finishes with no authoritative result. Without its
+// unknown edge (unverifiedStepEdges) that outcome becomes an unverified hold,
+// which auto-approve releases onto the success road — past a push, branch
+// switch or pull nobody saw succeed. It is never_auto_approve, so a person
+// checks the checkout and approves going on to next.
+func unverifiedStepGate(step, next string) string {
+	return `{"id": "` + step + `-unverified", "type": "wait_human", "never_auto_approve": true, "message": "The ` + step + ` step finished with nothing proving what it did: ${output:` + step + `}. Check the checkout and origin by hand and finish or undo the step, then approve going on to ` + next + `, or cancel the run"}`
+}
+
+// unverifiedStepEdges routes step's unknown outcome to its hold, and the hold
+// to next.
+func unverifiedStepEdges(step, next string) string {
+	return `{"from": "` + step + `", "to": "` + step + `-unverified", "outcome": "unknown"},
+    {"from": "` + step + `-unverified", "to": "` + next + `"}`
 }
 
 // cleanTreeCheck opens every branch switch of the epic story loop (Decision 7):
@@ -775,7 +807,9 @@ const storyShipPush = "Fetch origin. If origin does not have the branch yet, reb
 // neverRewriteOrigin is the epic story loop's rule for a branch origin
 // already holds, shared by ship and pr-push: merge, never rebase, and push
 // without force, so a push that would drop origin's commits is git's to refuse.
-const neverRewriteOrigin = "If origin already has the branch, never rewrite it — no rebase, no force: merge origin/main into it (git merge --no-edit origin/main; on a conflict run git merge --abort, report the conflicting files and exit non-zero), then push with a plain git push, never --force or --force-with-lease. Git refuses that push when origin holds commits the branch lacks, a merge included; then change nothing more, report the refusal and both shas and exit non-zero, so the run waits for a person."
+// The push names remote and branch: an adopted branch may track nothing, or
+// something else, and a bare git push would then fail or update another ref.
+const neverRewriteOrigin = "If origin already has the branch, never rewrite it — no rebase, no force: merge origin/main into it (git merge --no-edit origin/main; on a conflict run git merge --abort, report the conflicting files and exit non-zero), then push it by name to its own branch on origin with git push origin <branch>:<branch>, <branch> being the current branch (git branch --show-current) — a plain git push, never --force or --force-with-lease. Git refuses that push when origin holds commits the branch lacks, a merge included; then change nothing more, report the refusal and both shas and exit non-zero, so the run waits for a person."
 
 // storyPRPush is the epic story loop's PR fix-up push. pr-sync merges rather
 // than rebases a branch origin has (storySyncMessage), so a plain push always
@@ -812,12 +846,19 @@ const storyCreateBranchMessage = "Create the selected story's branch off main. T
 // skip, and for a new story it matches the branch create-branch made.
 const storyDraftMessage = "Write or reuse the requirements doc for the story the loop selected, on the branch now checked out (git branch --show-current), and set it active. The selection reported: ${output:select}. Take the story key from its STORY-SELECTED line and read the story with muxcode atlassian jira read <key>, which lists its subtasks. If docs/requirements/drafts/ or docs/requirements/backlog/ holds a doc whose filename starts with that key, keep it — move a backlog one to drafts/ — and update it rather than overwrite it: keep its recorded work, ticked boxes and ## Tracker mapping as they stand, a phase mapped to several subtasks included, and add only what the story now asks for. Otherwise write docs/requirements/drafts/<key>-<kebab-case slug of the summary>.md, on a created and an adopted branch alike: the filename must start with the key, which names the story to every tracker stage and lets a later selection find the completed doc, and a new story's branch was created under the same name — an adopted branch keeps its own name. A new doc follows the repo's requirements-doc format: the Jira context, acceptance criteria, technical approach, key files, one implementation phase per existing subtask in subtask order, then a final integration-test phase naming the verification to run, every actionable item a checkbox, and a ## Tracker section with one line per subtask phase: Phase <n>: <subtask key>. A story with no subtasks gets phases drafted from its acceptance criteria and no Tracker lines — never create a subtask: a key created mid-run is outside the run's tracker consent. Set its Status to In Progress, set it active (muxcode spec set <path>) and commit nothing. Reply with the path; exit non-zero only if no doc could be written"
 
+// storyBudget is the epic story loop's cap on stories started in one run
+// (Decision 9; NO-STORIES-REMAINING is the real end). It sits on
+// selected -> branch-lookup, the one edge every started story crosses exactly
+// once and nothing resets: a cap on the return edges counted one budget per
+// outcome and never the first story, so it allowed far more than 30.
+const storyBudget = "30"
+
 // storyLoopNextEdges routes tracker-done, an advisory stage, back to select on
-// every outcome. Each edge is the outer loop: capped at 30 stories (Decision
-// 9; NO-STORIES-REMAINING is the real end), resetting every inner loop's budget
-// for the next story and clearing the acceptance report one story leaves.
+// every outcome, resetting every inner loop's budget for the next story and
+// clearing the acceptance report one story leaves. A resetting edge must carry
+// a cap of its own; the stories a run starts are bounded by storyBudget.
 func storyLoopNextEdges() string {
-	const loop = `"max_iterations": 30, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch", "merge-stuck-gate->merge"], "clears_outputs": ["criteria"]`
+	const loop = `"max_iterations": ` + storyBudget + `, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch", "merge-stuck-gate->merge"], "clears_outputs": ["criteria"]`
 	return `{"from": "tracker-done", "to": "select", ` + loop + `},
     {"from": "tracker-done", "to": "select", "outcome": "failure", ` + loop + `},
     {"from": "tracker-done", "to": "select", "outcome": "unknown", ` + loop + `}`

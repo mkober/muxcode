@@ -645,47 +645,82 @@ type JiraSearchResult struct {
 	Priority string `json:"priority"`
 }
 
-// JiraSearch executes a JQL query and returns matching issues.
-func JiraSearch(cfg *AtlassianConfig, jql string, maxResults int) ([]JiraSearchResult, int, error) {
+// jiraSearchMaxPages bounds JiraSearch's paging. A query matching more is
+// refused rather than returned in part: a caller reading the list as complete
+// — the epic story loop's resolve — would take a cut-off list for the whole.
+const jiraSearchMaxPages = 20
+
+// JiraSearch executes a JQL query and returns every matching issue, following
+// the /search/jql cursor pageSize issues at a time. It never returns a partial
+// list: a page that is not the last but gives no cursor, or a result longer
+// than jiraSearchMaxPages pages, is an error. The int is the issue count.
+func JiraSearch(cfg *AtlassianConfig, jql string, pageSize int) ([]JiraSearchResult, int, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return nil, 0, fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")
 	}
 	if jql == "" {
 		return nil, 0, fmt.Errorf("JQL query is required")
 	}
-	if maxResults <= 0 {
-		maxResults = 50
-	}
-
-	reqBody := map[string]interface{}{
-		"jql":        jql,
-		"fields":     []string{"summary", "status", "issuetype", "priority"},
-		"maxResults": maxResults,
-	}
-	reqJSON, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, 0, fmt.Errorf("encoding search request: %w", err)
+	if pageSize <= 0 {
+		pageSize = 50
 	}
 	apiURL := fmt.Sprintf("%s/rest/api/3/search/jql",
 		strings.TrimRight(cfg.JiraBaseURL, "/"))
 
+	var issues []JiraSearchResult
+	token := ""
+	for page := 1; page <= jiraSearchMaxPages; page++ {
+		batch, next, last, err := jiraSearchPage(cfg, apiURL, jql, pageSize, token)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues = append(issues, batch...)
+		if last {
+			return issues, len(issues), nil
+		}
+		if next == "" {
+			return nil, 0, fmt.Errorf("Jira search page %d is not the last but gives no nextPageToken — refusing a partial result", page)
+		}
+		token = next
+	}
+	return nil, 0, fmt.Errorf("JQL matched more than %d issues (%d pages of %d) — narrow the query; a partial result is not returned",
+		jiraSearchMaxPages*pageSize, jiraSearchMaxPages, pageSize)
+}
+
+// jiraSearchPage fetches one page of a /search/jql query. last is the page's
+// isLast, or — when Jira omits it — whether it gave no further cursor.
+func jiraSearchPage(cfg *AtlassianConfig, apiURL, jql string, pageSize int, token string) (issues []JiraSearchResult, next string, last bool, err error) {
+	reqBody := map[string]interface{}{
+		"jql":        jql,
+		"fields":     []string{"summary", "status", "issuetype", "priority"},
+		"maxResults": pageSize,
+	}
+	if token != "" {
+		reqBody["nextPageToken"] = token
+	}
+	reqJSON, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("encoding search request: %w", err)
+	}
+
 	resp, err := atlassianRequest("POST", apiURL, bytes.NewReader(reqJSON), cfg)
 	if err != nil {
-		return nil, 0, fmt.Errorf("Jira API request failed: %w", err)
+		return nil, "", false, fmt.Errorf("Jira API request failed: %w", err)
 	}
 
 	body, err := readResponseBody(resp)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading response: %w", err)
+		return nil, "", false, fmt.Errorf("reading response: %w", err)
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, 0, fmt.Errorf("Jira API returned HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, "", false, fmt.Errorf("Jira API returned HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
 	var result struct {
-		IsLast bool `json:"isLast"`
-		Issues []struct {
+		IsLast        *bool  `json:"isLast"`
+		NextPageToken string `json:"nextPageToken"`
+		Issues        []struct {
 			Key    string `json:"key"`
 			Fields struct {
 				Summary string `json:"summary"`
@@ -703,10 +738,9 @@ func JiraSearch(cfg *AtlassianConfig, jql string, maxResults int) ([]JiraSearchR
 	}
 
 	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, 0, fmt.Errorf("parsing search results: %w", err)
+		return nil, "", false, fmt.Errorf("parsing search results: %w", err)
 	}
 
-	var issues []JiraSearchResult
 	for _, i := range result.Issues {
 		issues = append(issues, JiraSearchResult{
 			Key:      i.Key,
@@ -716,9 +750,11 @@ func JiraSearch(cfg *AtlassianConfig, jql string, maxResults int) ([]JiraSearchR
 			Priority: i.Fields.Priority.Name,
 		})
 	}
-
-	// New /search/jql API uses cursor pagination; total count not available.
-	return issues, len(issues), nil
+	last = result.NextPageToken == ""
+	if result.IsLast != nil {
+		last = *result.IsLast
+	}
+	return issues, result.NextPageToken, last, nil
 }
 
 // FormatJiraSearch returns a human-readable listing of search results.
