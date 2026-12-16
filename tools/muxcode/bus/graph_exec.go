@@ -813,6 +813,10 @@ func summarizeOpenItems(names []string, limit int) string {
 // ${spec_title} is the intent without its launch-time phase (specTitle), for
 // whatever names the whole spec — a PR title. ${spec} carried the phase the
 // run started on, so PRs #104 and #105 were titled after their Phase 1.
+//
+// ${tracking_issue} and ${active_story} name the active doc's tracking issue
+// and the Jira key its filename starts with, or "none" — never a worker's
+// report, which may name items the stage is not about.
 func interpolateGraphMessage(session string, run *GraphRun, msg, item string) string {
 	intent := ""
 	if run != nil {
@@ -830,6 +834,13 @@ func interpolateGraphMessage(session string, run *GraphRun, msg, item string) st
 			issue = "none"
 		}
 		msg = strings.ReplaceAll(msg, "${tracking_issue}", issue)
+	}
+	if strings.Contains(msg, "${active_story}") {
+		story := activeStory(session)
+		if story == "" {
+			story = "none"
+		}
+		msg = strings.ReplaceAll(msg, "${active_story}", story)
 	}
 	namesPhase := strings.Contains(msg, "${current_phase}") || strings.Contains(msg, "${completed_phase}") || strings.Contains(msg, "${phase_hold}")
 	if strings.Contains(msg, "${phase_hold}") {
@@ -1617,6 +1628,10 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 	case NodeWaitHuman:
 		prompt := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
 		if n.TrackerConsent {
+			if cut := consentReportCut(session, run, n); cut != "" {
+				finishNode(session, run, n, OutcomeFailure, cut)
+				return
+			}
 			if passed := trackerConsentPassed(session, run, n, prompt); passed != "" {
 				_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeRunning, nil)
 				finishNode(session, run, n, OutcomeSuccess, passed)

@@ -28,6 +28,8 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
 | MUX-243 | [A Halt Request Does Not Stop an Agent's Work, and a Reload Brings It Back](../drafts/MUX-243-a-halt-that-halts.md) | 2026-12-10 | 2/34 — activated by `55-defect-backlog-loop`; nothing built yet |
+| MUX-258 | [A Graph That Works an Epic's Stories From Story to Merged PR](../drafts/MUX-258-epic-story-loop.md) | 2026-12-16 | Active spec — feature, filed straight to `drafts/` on the user's request; nothing built yet |
+
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
 

@@ -1,0 +1,310 @@
+# MUX-258: A Graph That Works an Epic's Stories From Story to Merged PR
+
+A builtin graph template, `57-epic-story-loop`, that takes an epic key and works the epic's assigned
+stories one after another: draft the requirements doc, implement, build, test, review, ship, merge,
+next story. It is `55-defect-backlog-loop` with the defect selection and GitHub-issue stages
+replaced by story selection and Jira stages, on one tracker consent for the whole run.
+
+## Context
+
+### Request
+
+User, 2026-12-16, relayed by edit: *"A graph template to work through a list of assigned stories
+from story to PR, similar to the defect backlog loop, with minimal gating, to automate the work on
+the stories and their subtasks so it is done as fast as possible."*
+
+The example is epic PBP1-5337 (Clinical Placement Platform | MVP), worked in
+`app-clinical-placement`.
+
+### What exists
+
+| Piece | Where | Reused for |
+|-------|-------|------------|
+| `55-defect-backlog-loop` | `bus/graph_templates.go` | The loop's shape: select, implement on `main`, close out, ship, merge, next |
+| `trackerStageNode`, `trackerStageEdges`, `trackerConsentNodes` | `bus/graph_templates.go` | Advisory Jira stages and the consent gate |
+| `prReviewReadNodes`, `freshnessCheckNodes`, `ciWatchNodeJSON`, `prRiskChecklist` | `bus/graph_templates.go` | The PR side, unchanged |
+| The run-level tracker grant ([MUX-256](../completed/MUX-256-graphs-keep-the-tracker-in-step.md)) | `bus/tracker_grant.go` | One consent covering every Jira write |
+| Gate auto-approval | `bus/gate_auto_approve.go` | `--auto-approve` |
+
+### Measured against the example epic (2026-12-16)
+
+Read by plan from Jira and from the `app-clinical-placement` checkout, changing nothing. The
+proposed query is
+`parent = PBP1-5337 AND assignee = currentUser() AND statusCategory != Done ORDER BY Rank ASC`.
+
+| Measured | Result | Consequence |
+|----------|--------|-------------|
+| Stories returned | **26**, where the request lists eight open ones (PBP1-5367 to 5374) | The consent covers 26 stories and 98 subtasks |
+| Repository each description names | 17 stories name `app-clinical-placement` alone. Eight name another repo or several: 5363, 5364, 5365, 5375, 5376, 5377, 5379, 5380. One, the QA task 5378, names it "for fixes and the test plan document" | Without a repo rule the loop would implement another repo's story in this checkout, and reach the stage and prod release stories (5379, 5380) |
+| Stories with no subtasks | Six: 5491, 5492, 5493, 5494, 5496, 5497 | "One phase per subtask" gives these no phases |
+| The resolve line | 125 keys, about 1,300 bytes. `${output:…}` is cut at 2,000 bytes (`maxInterpolatedOutput`) | Fits today. Past about 190 keys the cut could land inside a key and grant a different, shorter one |
+| PBP1-5368's blockers | `jira read` prints `blocks PBP1-5367`. Jira's own `linkedIssues("PBP1-5368", "is blocked by")` returns 5367, and the description says it depends on 5367 | **`jira read` prints link directions inverted.** A selection that trusts it works the epic backwards |
+| PBP1-5367, In Progress | Its doc is in `drafts/` on branch `PBP1-5367-web-app-foundation`, with uncommitted work, and is not on `origin/main` | From `main` the loop cannot see that doc, and would draft the story a second time |
+| `docs/requirements/backlog/backlog.md` in that repo | Does not exist | 55's close-out edits that file; the story close-out must not need it |
+
+### What the current code would do
+
+Read by plan at `6105747`. Each is a silent failure if the template is wired exactly as 55 is.
+
+| Code | Behaviour | Needed |
+|------|-----------|--------|
+| `trackerConsentPassed` | A consent gate whose text has neither `story=` nor `issue=` passes as untracked. `\bstory=` does not match `stories=` | A `stories=` line must wait for consent, or every Jira write is skipped |
+| `trackerConsentEdges` | Routes a **failed** resolve to the consent gate as untracked | Here a failed resolve (a Jira 401, say) would select nothing, report `NO-STORIES-REMAINING`, and the run would read as complete |
+| `parseTrackerTargets` | Reads `story`, `epic`, `subtasks`, `issue` | Learn `stories` |
+| `trackerItemsDenial` | Judges by `Items`, so a second granted story **is** allowed; `Story` is used only for child inheritance. It refuses a payload mentioning any ungranted key of the same project, prose included | No identity fix is needed. But a stage message must never interpolate `select`'s report, which names skipped stories and blockers |
+| `trackerStageRules` | "Act only on those items", listing everything the resolve step found | With 26 stories listed, a stage must name the one it is about |
+| `DefectLoopShipBranch` | Accrues time on `main` for template 55 only | Include this template |
+| `actionsWithoutCommandEvidence` | Lists `story-read`; not `story-select` or `story-loop-done`, nor 55's equivalents | Check whether the new actions belong there |
+
+## Decisions (user, 2026-12-16)
+
+Typed by the user to edit and relayed to plan. Each is a requirement.
+
+| # | Subject | Decision |
+|---|---------|----------|
+| 1 | Where it lives | Builtin in muxcode (`bus/graph_templates.go`), with tests and a release |
+| 2 | Story source | The epic key is the run's intent: `muxcode graph run 57-epic-story-loop [--auto-approve] PBP1-5337`. The stories are the epic's children assigned to the current user and not Done, in board rank order. An In Progress story resumes first |
+| 3 | PR green with no comments | Merge automatically, as 55 does. The story moves to Done and the next starts from fresh `main` |
+| 4 | Subtasks | One spec phase per existing subtask, in subtask order, plus a final integration-test phase. The mapping is recorded under `## Tracker` as `Phase <n>: <subtask key>`. Each subtask moves In Progress, then Done as its phase completes |
+
+### Follow-up decisions (user, 2026-12-16)
+
+Plan put five readings (A to E) to the user through edit the same day. A, B, D and E were accepted;
+C, which would have skipped a story already on its own branch, was overridden.
+
+| # | Was | Subject | Decision |
+|---|-----|---------|----------|
+| 5 | A | Other repos' stories | Eligible: a story whose description names the session's repo alone, or names no repo. One naming another repo, or several, is skipped and reported. On the example that leaves 18 of the 26, the QA task 5378 included |
+| 6 | B | A story with no subtasks | Draft its phases from the acceptance criteria and create no subtasks: a key created mid-run is outside the grant. The story and epic are still updated |
+| 7 | C, overridden | A story that already has a branch | **Adopt the branch**, local or on origin. The loop switches to it, works the story there with its existing doc, ships from it (rebase onto `origin/main`, push, the existing PR or a new one), merges, and returns to `main`. If `main` has uncommitted work the loop **stops and does not stash** |
+| 8 | D | Subtask timing | One implementation pass per story. Subtasks move in a group after `update-spec`, each through In Progress to Done once its phase is verified; only the first open phase's subtask shows In Progress during the work |
+| 9 | E | Loop cap | Fixed at 30; `NO-STORIES-REMAINING` is the real end |
+
+What Decision 7 means in practice, as plan reads it:
+
+- **Uncommitted work on the story's own branch also stops the loop at launch.** The run starts by
+  switching to `main`, and git can carry uncommitted files across a switch, which would put the
+  story's work on `main`. So `to-main` checks first and changes nothing. PBP1-5367 is in this state
+  today: its work must be committed on its branch before the loop is launched.
+- **Two branches for one story** are not guessed between: the story is skipped, naming both.
+
+## Requirements
+
+### Acceptance criteria
+
+Launch and consent:
+
+- [ ] `muxcode graph run 57-epic-story-loop <EPIC-KEY>` starts a run, and `--auto-approve` is
+      accepted. An intent that is not a Jira key fails the run before any story is selected
+- [ ] One consent names the epic, every story and every subtask resolved, and covers every tracker
+      write of the run. A resolve line carrying only `stories=` still waits for that consent
+- [ ] A failed, untracked or truncated resolve fails the run with its reason. It never ends as
+      "no stories remaining"
+- [ ] A tracker write for the second and later stories is accepted under the same grant; a key
+      outside the grant is refused at the send
+
+Selection:
+
+- [ ] Stories are taken in rank order, an In Progress one first. A story is skipped when it is Done
+      in Jira, has a doc in `completed/`, has an open blocker, belongs to another repo (Decision 5)
+      or has more than one branch
+- [ ] `NO-STORIES-REMAINING` names each skipped story and why
+- [ ] A story with one existing branch, local or on origin, is worked on that branch with the doc
+      found there; a doc is drafted only when the branch has none (Decision 7)
+- [ ] The loop switches branches only from a clean tree. Uncommitted work stops the run, naming the
+      files, with nothing stashed, carried or changed
+- [x] Blockers are read in Jira's true direction: `muxcode atlassian jira read` prints "is blocked
+      by" for a story's blockers, and "blocks" for what it blocks
+- [ ] The drafted doc follows Decision 4, and an existing doc is updated rather than overwritten
+
+Work and ship:
+
+- [ ] Each story is implemented, built, tested and reviewed, then closed out before its PR opens.
+      Close-out works in a repo with no `backlog.md`
+- [ ] A new story's branch is its doc's filename; an adopted story ships from the branch it is on.
+      The commit subject and PR title start with the Jira key
+- [ ] An adopted branch is rebased onto `origin/main` and pushed with `--force-with-lease` when
+      origin already has it. Its open PR is reused, never duplicated
+- [ ] The review and `update-spec` of an adopted story cover its earlier commits as well as the
+      uncommitted work
+- [ ] A green PR with no unresolved comment is merged and the next story starts from updated
+      `main`, with every per-story loop budget reset
+- [ ] A refused merge, a missing required approval included, parks at `merge-stuck-gate` and does
+      not fail the run
+
+Tracker:
+
+- [ ] The story moves In Progress, In Review, Done; its subtasks follow their phases; the epic gets
+      comments and is never closed
+- [ ] Each stage names the one story it is about, taken from the active doc and not from a model's
+      reading of the list
+- [ ] A failed Jira write never stops the loop
+
+Safety:
+
+- [ ] Under `--auto-approve` only `sync-conflict`, `pr-sync-conflict`, `ship-stuck-gate` and
+      `merge-stuck-gate` wait for a person
+- [ ] Every commit and tracker node sits behind a gate, and the tracker consent releases no commit
+- [ ] Time spent on `main` is measured against the active story's ship branch; on an adopted branch
+      it accrues to that branch
+- [ ] `55-defect-backlog-loop` and the other builtins behave as before
+
+### Technical approach
+
+| Stage | Nodes | Notes |
+|-------|-------|-------|
+| Resolve | `tracker-resolve` (plan, `story-read`) → `tracker-consent` | Replies `TRACKED epic=<key> stories=<keys,> subtasks=<keys,>`. Only success reaches the consent; failure and unknown fail the run |
+| Preflight | `preflight` → `on-main` → `main-gate` → `to-main` | As 55, except that `to-main` stops on any uncommitted or untracked file before it switches |
+| Select | `select` (plan, `story-select`) → `selected` | Chooses only; writes nothing. Replies `STORY-SELECTED <key> <title>`, adding `STORY-HAS-BRANCH <branch>` when one exists, or `NO-STORIES-REMAINING` |
+| Adopt | `has-branch` → `branch-gate` → `adopt-branch` (commit, `checkout`) | Only with `STORY-HAS-BRANCH`; otherwise straight to `draft`. Checks the tree is clean, then switches. A failure stops the run |
+| Draft | `draft` (plan, `update-docs`) | On the branch now checked out: reuse, or write, the doc and set it active |
+| Start | `tracker-started` → `refresh` | Story In Progress with a comment, epic comment, first open phase's subtask In Progress |
+| Work | `implement` → `build` → `test` → `review` ⇄ `fix` → `update-spec` → `tracker-phases-done` → `phases-left` | `fix` capped at 10; `phases-left` by `max_iterations_from_active_spec` |
+| Close out | `close-spec` ⇄ `criteria` | `spec-complete` guard; `criteria` capped at 2; does not touch the Defects table |
+| Ship | `ship-gate` → `ship` → `tracker-pr-opened` | On `main`, create the branch; on an adopted branch, stay on it. Title `<KEY> <story summary>`, no `Closes #n`. Failure parks at `ship-stuck-gate` |
+| PR | `ci-watch` through `pr-reply` | As 55 |
+| Merge | `merge` → `tracker-done` → `select` | Failure parks at `merge-stuck-gate`, which retries `merge`, capped |
+| Finish | `finish` (plan, `story-loop-done`) | `NO-STORIES-REMAINING` completes the run; anything else fails it |
+
+**Choosing and drafting are separate nodes.** 55's `select` does both. Here an adopted story's doc
+may exist only on its branch, so it cannot be read until after the switch, and a doc drafted on
+`main` first would itself be the uncommitted work that stops the switch.
+
+**The adopt step needs its own gate.** Every commit-agent action but `pr-read` must sit behind a
+`wait_human` gate (`nodeRequiresGate`), and a tracker consent releases no commit. `branch-gate` is
+an ordinary gate, so `--auto-approve` releases it.
+
+**The loop edge.** An advisory stage routes onward on three outcomes, so `tracker-done → select` is
+three edges. Each needs the cap, 55's `resets_iterations` list plus `merge-stuck-gate->merge`, and
+`clears_outputs`. `trackerStageEdges` writes uncapped edges and cannot be used for it.
+
+**Naming the active story.** Add a placeholder, `${active_story}`, read from the active doc's
+filename the way `${tracking_issue}` is read from its Tracking line. Stage messages and the failure
+notice use `story=${active_story}`. They never interpolate `${output:select}`.
+
+**Evidence of a verification.** 55's workers run `scripts/test-<feature>.sh` through the run agent.
+Other repos may have no such script, so the worker runs what the doc's integration phase names.
+
+### Key files
+
+| File | Change |
+|------|--------|
+| `tools/muxcode/bus/graph_templates.go` | The template and its failure notice |
+| `tools/muxcode/bus/tracker_grant.go` | `stories=` in the parser and in `trackerConsentPassed`; the truncation refusal |
+| `tools/muxcode/bus/graph_exec.go` | `${active_story}`; the new actions' evidence class |
+| `tools/muxcode/bus/atlassian.go` | Link direction in `jira read` |
+| `tools/muxcode/bus/branch_time_target.go`, `cmd/branchtime.go`, `daemon/daemon.go` | Branch time for either loop |
+| `bus/pr_spec_guard.go`, `bus/gate_auto_approve.go`, `bus/sync_main.go`, `bus/graph.go` (under `tools/muxcode/`) | Comments that name 55 where the rule is "a loop that works on `main`" |
+| `agents/planner.md` | `story-select` and `story-loop-done` in the action table and the verdict-sentinel list |
+| `scripts/test-epic-story-loop.sh` | Integration test |
+
+### Related
+
+- [MUX-257](../backlog/MUX-257-tracker-sync-end-to-end-coverage.md) covers the other builtins'
+  tracker writes end to end. A stub plan built here may serve it; it is not a dependency.
+
+## Implementation
+
+### Phase 1: Tracker grant and story identity
+
+- [x] `parseTrackerTargets` reads `stories=`, and `trackerConsentPassed` treats it as tracked
+- [x] A resolve report cut by `maxInterpolatedOutput` is refused at the consent, never granted in part
+- [x] `${active_story}` resolves from the active doc, and to `none` when there is none
+- [x] `jira read` prints link directions as Jira holds them, and `jira link` is corrected to the same
+      convention. Confirming `jira link` against a link Jira stored needs a Jira write: see
+      "Post-merge"
+- [x] Unit tests: `stories=` parsing, with a key in prose as the negative control; a second story
+      granted and an outside key refused; `stories=` alone waits for consent; a truncated line
+      refused; both link directions
+
+#### Phase 1 record
+
+Verified 2026-12-16 by plan against the diff, the new tests, a green `./test.sh` (2 modules, 0
+failed) and a review with no findings.
+
+| Change | Evidence |
+|--------|----------|
+| `jira read` labels | **Observed.** With the new binary, PBP1-5368 reads "is blocked by PBP1-5367", as Jira's `linkedIssues` says. Atlassian's [linking model](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/) labels an `inwardIssue` with `type.inward` |
+| `jira link` argument order: `link Blocks A B` now posts `inwardIssue=A` | **Not observed on this Jira.** Inferred from the read side. The one stored result found, [atlassian-mcp-server #112](https://github.com/atlassian/atlassian-mcp-server/issues/112), agrees: the inward issue is the blocker. Atlassian's docs do not state it for creation. The unit test pins the request body, not what Jira stores |
+
+If the new order is right, every link made earlier with `muxcode atlassian jira link` was stored
+backwards. Nothing here corrects those.
+
+### Phase 2: Branch time
+
+- [ ] Time on `main` accrues to the active doc's ship branch for either loop template, and
+      `branch-time show` names the template that is running
+- [ ] Unit tests: the story loop accrues; a finished run and an unrelated template do not; 55 is
+      unchanged
+
+### Phase 3: The template
+
+- [ ] Add `57-epic-story-loop` with the nodes and edges above, `auto_approvable`, and its notice
+- [ ] The `select` message carries the order, every skip rule and the branch lookup, after a fetch
+      so that a branch only on origin is found
+- [ ] The adopt road: `has-branch`, `branch-gate`, `adopt-branch`. Its message and `to-main`'s check
+      for uncommitted and untracked files first, and forbid stashing
+- [ ] The `draft` message carries the doc format and Decisions 4 and 6, names a new doc on an adopted
+      branch after that branch, and keeps the recorded work and `## Tracker` mapping of an existing
+      doc, including a phase mapped to several subtasks
+- [ ] `ship` handles both roads: create the branch from `main`, or ship the adopted one and reuse
+      its PR
+- [ ] The `close-spec` message works with or without a `backlog.md`
+- [ ] `merge-stuck-gate` is `never_auto_approve`, with a capped retry to `merge`
+- [ ] Classify `story-select` and `story-loop-done` in `actionsWithoutCommandEvidence`, or record
+      why not
+- [ ] `agents/planner.md` describes both actions
+- [ ] Widen the comments that name 55 alone
+- [ ] Unit tests: the template validates; every commit and tracker node is gated; exactly the four
+      hand-resolve gates never auto-approve; a failed resolve has no road to `select`; a failed
+      `adopt-branch` has no road to `draft`; every
+      `tracker-done → select` edge is capped and resets the inner loops; no tracker message
+      interpolates `select`'s report
+
+### Phase 4: Docs
+
+- [ ] `docs/agent-bus.md`: the template list, the shape table, the tracker stage table,
+      `${active_story}`, and the "only 55 is `auto_approvable`" statements
+- [ ] `docs/architecture.md`: the template table, branch time and auto-approval
+- [ ] `CLAUDE.md`: one line under "Graphs and specs" (edit's)
+
+### Phase 5: Integration test
+
+- [ ] Create `scripts/test-epic-story-loop.sh`: hermetic, private tmux server, scratch daemon, stub
+      agents and a recording `muxcode atlassian` stub, modelled on `scripts/test-graph-tracker-sync.sh`
+      and `scripts/test-multi-phase-graph.sh`
+- [ ] A two-story epic runs select, ship, merge, next story, `NO-STORIES-REMAINING`, and completes
+      on one consent
+- [ ] Adopted branch: one story has a branch holding its doc and a commit. The run switches to it,
+      drafts no second doc, ships from it without creating another branch, merges, and starts the
+      next story on `main`. Repeat with the branch only on origin
+- [ ] Dirty tree: with an uncommitted file on `main`, the same run stops before switching; the file,
+      the branch and an empty stash list are unchanged
+- [ ] Every recorded Jira write targets a granted key, and each story's writes name that story
+- [ ] A refused merge parks at `merge-stuck-gate`; approving it retries the merge
+- [ ] An `--auto-approve` launch parks at none of the ordinary gates
+- [ ] Negative controls: a failed resolve fails the run and selects nothing; a write to a key
+      outside the grant is refused
+- [ ] Coverage floor, so a skipped section cannot report green
+- [ ] Entry in `docs/integration-tests.md`
+- [ ] Run the script and record its pass and fail counts here
+
+The stubs prove the routing, the grant and the write targets. They do not prove that a real plan
+agent applies the skip rules: those are pinned on the `select` message's text.
+
+### Post-merge
+
+- [ ] On the user's request, create one Blocks link with `muxcode atlassian jira link` and confirm
+      its direction with Jira's `linkedIssues`
+
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-258-epic-story-loop | 9m | 2026-12-16 12:55 |
+
+## Status
+
+In Progress — filed 2026-12-16 by plan from the user's request and four decisions, relayed by edit,
+directly in `drafts/` because work starts now. Phase 1 is built and verified. Plan's five readings were settled by
+the user the same day (Decisions 5 to 9); no design decision is open. No GitHub issue: one is filed only on the user's request.

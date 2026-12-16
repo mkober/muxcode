@@ -145,7 +145,11 @@ func validatePageID(id string) error {
 
 // --- Jira API ---
 
-// JiraRead fetches a Jira issue and returns formatted output.
+// JiraRead fetches a Jira issue and returns formatted output. Each link reads
+// from the issue's side: the linked issue under outwardIssue takes the type's
+// outward label ("blocks"), under inwardIssue its inward one ("is blocked
+// by") — see JiraLinkIssues. Swapped, a story's blockers printed as what it
+// blocks (MUX-258).
 func JiraRead(cfg *AtlassianConfig, issueKey string) (string, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return "", fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")
@@ -270,17 +274,13 @@ func JiraRead(cfg *AtlassianConfig, issueKey string) (string, error) {
 		sb.WriteString("\n--- Links ---\n")
 		for _, link := range issue.Fields.IssueLinks {
 			if link.OutwardIssue != nil {
-				// OutwardIssue present → current issue is the inward side
-				// Show inward label (e.g. "is blocked by") toward the outward issue
 				fmt.Fprintf(&sb, "  %s %s [%s] — %s\n",
-					link.Type.Inward, link.OutwardIssue.Key,
+					link.Type.Outward, link.OutwardIssue.Key,
 					link.OutwardIssue.Fields.Status.Name, link.OutwardIssue.Fields.Summary)
 			}
 			if link.InwardIssue != nil {
-				// InwardIssue present → current issue is the outward side
-				// Show outward label (e.g. "blocks") toward the inward issue
 				fmt.Fprintf(&sb, "  %s %s [%s] — %s\n",
-					link.Type.Outward, link.InwardIssue.Key,
+					link.Type.Inward, link.InwardIssue.Key,
 					link.InwardIssue.Fields.Status.Name, link.InwardIssue.Fields.Summary)
 			}
 		}
@@ -473,25 +473,24 @@ func FormatLinkTypes(types []JiraLinkType) string {
 	return sb.String()
 }
 
-// JiraLinkIssues creates a link between two Jira issues.
-// linkTypeName is the link type name (e.g. "Blocks", "Dependency").
-// inwardKey is the inward issue (e.g. "is blocked by" side).
-// outwardKey is the outward issue (e.g. "blocks" side).
+// JiraLinkIssues links sourceKey to targetKey so that sourceKey performs the
+// link type's outward verb: JiraLinkIssues(cfg, "Blocks", "PROJ-1", "PROJ-2")
+// means "PROJ-1 blocks PROJ-2".
 //
-// Note: the CLI swaps args so users write "link Blocks A B" (A blocks B).
-// Internally, inwardKey=B (is blocked by), outwardKey=A (blocks).
-//
-// Example: JiraLinkIssues(cfg, "Blocks", "PROJ-2", "PROJ-1")
-// means "PROJ-1 blocks PROJ-2" / "PROJ-2 is blocked by PROJ-1".
-func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, inwardKey, outwardKey string) (string, error) {
+// Jira's IssueLink names its ends against intuition: the inwardIssue is the
+// one the outward verb belongs to. MUX-258 observed this on reads only:
+// PBP1-5367, which Jira's JQL says blocks PBP1-5368, sits under inwardIssue in
+// 5368's links. The POST direction is inferred from that shape, not observed
+// by a write; this function had posted the two ends swapped.
+func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, sourceKey, targetKey string) (string, error) {
 	if cfg.JiraBaseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
 		return "", fmt.Errorf("missing Jira config (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN)")
 	}
-	if err := validateJiraKey(inwardKey); err != nil {
-		return "", fmt.Errorf("inward issue: %w", err)
+	if err := validateJiraKey(sourceKey); err != nil {
+		return "", fmt.Errorf("source issue: %w", err)
 	}
-	if err := validateJiraKey(outwardKey); err != nil {
-		return "", fmt.Errorf("outward issue: %w", err)
+	if err := validateJiraKey(targetKey); err != nil {
+		return "", fmt.Errorf("target issue: %w", err)
 	}
 	if linkTypeName == "" {
 		return "", fmt.Errorf("link type name is required")
@@ -502,10 +501,10 @@ func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, inwardKey, outwardKey st
 			"name": linkTypeName,
 		},
 		"inwardIssue": map[string]string{
-			"key": inwardKey,
+			"key": sourceKey,
 		},
 		"outwardIssue": map[string]string{
-			"key": outwardKey,
+			"key": targetKey,
 		},
 	}
 
@@ -531,7 +530,7 @@ func JiraLinkIssues(cfg *AtlassianConfig, linkTypeName, inwardKey, outwardKey st
 		return "", fmt.Errorf("Jira API returned HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
-	return fmt.Sprintf("Linked %s -[%s]-> %s", outwardKey, linkTypeName, inwardKey), nil
+	return fmt.Sprintf("Linked %s -[%s]-> %s", sourceKey, linkTypeName, targetKey), nil
 }
 
 // --- Jira Transitions ---
