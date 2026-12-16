@@ -74,35 +74,28 @@ func TestCheckBashFileWriteGuard_AllowsNonFileWrites(t *testing.T) {
 	}
 }
 
-// A relative write after `cd <scratch dir> &&` lands in scratch. The plan
-// agent's tracker-resolve command (2026-12-16) was blocked as a repo write and
-// the denial leaked into a 57 run's tracker-consent gate. Every way out of the
-// scratch dir is the negative control and stays blocked.
-func TestCheckBashFileWriteGuard_RelativeWritesAfterCdIntoScratch(t *testing.T) {
+// A scratch write is allowed by absolute path only; a relative one is a repo
+// write even after `cd <scratch> &&`. An exception for that shape (2026-12-16,
+// after a plan agent's tracker-resolve loop was blocked) was reverted: quoted
+// (`"cd" /repo`) and escaped (`c\d`) second cds slipped past it, and no text
+// check proves the working directory. The absolute-path loop is the control.
+// dir must exist: the reverted exception refused a missing one, so a made-up
+// path would pass against it and prove nothing.
+func TestCheckBashFileWriteGuard_ScratchWritesNeedAbsolutePaths(t *testing.T) {
 	dir := t.TempDir()
-	allowed := map[string]string{
-		"incident shape": "cd " + dir + " && for n in 1 2; do muxcode atlassian jira read PBP1-$n > r$n.txt 2>&1; done",
-		"tee":            "cd " + dir + " && echo x | tee out.log",
-	}
-	for name, cmd := range allowed {
-		if d := CheckBashFileWriteGuard("plan", cmd); d != nil && d.Blocked {
-			t.Errorf("%s: %q blocked, want allowed — the write lands in scratch", name, cmd)
-		}
-	}
 	blocked := map[string]string{
-		"no cd":              "echo x > r.txt",
-		"semicolon cd":       "cd " + dir + "; echo x > r.txt",
-		"cd into repo":       "cd tools && echo x > r.txt",
-		"second cd":          "cd " + dir + " && cd /Users/me/repo && echo x > r.txt",
-		"climbs out":         "cd " + dir + " && echo x > ../r.txt",
-		"absolute repo file": "cd " + dir + " && echo x > /Users/me/repo/r.go",
-		"missing scratch":    "cd /tmp/muxcode-no-such-dir-4f1e && true; echo x > r.txt",
-		"quoted cd":          `cd "` + dir + `" && echo x > r.txt`,
+		"incident verbatim": "cd " + dir + ` && for n in 5368 5369; do muxcode atlassian jira read PBP1-$n > r$n.txt 2>&1; echo "== $n rc=$? lines=$(wc -l < r$n.txt)"; done`,
+		"quoted second cd":  "cd " + dir + ` && "cd" /Users/me/repo && echo x > r.txt`,
+		"escaped second cd": "cd " + dir + ` && c\d /Users/me/repo && echo x > r.txt`,
 	}
 	for name, cmd := range blocked {
 		if d := CheckBashFileWriteGuard("plan", cmd); d == nil || !d.Blocked {
-			t.Errorf("%s: %q allowed, want blocked — the write may land in the repo", name, cmd)
+			t.Errorf("%s: %q allowed, want blocked — a relative write's directory is unproven", name, cmd)
 		}
+	}
+	absolute := "for n in 5368 5369; do muxcode atlassian jira read PBP1-$n > " + dir + "/r$n.txt 2>&1; done"
+	if d := CheckBashFileWriteGuard("plan", absolute); d != nil && d.Blocked {
+		t.Errorf("%q blocked, want allowed — an absolute scratch path is the sanctioned form", absolute)
 	}
 }
 

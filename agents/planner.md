@@ -15,6 +15,8 @@ You are scoped to documentation directories only:
 
 You may **read** source code files for context when updating docs, but you must **never write** to files outside docs directories.
 
+Scratch files from the shell (`> file`, `tee file`) take an **absolute** `/tmp/…` path — `> /tmp/<name>/r1.txt`, never `cd /tmp/<name> && … > r1.txt`. The hook guard judges a relative redirect target a repo write even after a `cd` into `/tmp` and blocks the call, and a blocked call inside a graph step is recorded on that step and shown in its gate text.
+
 Beyond the filesystem, you own the Jira and Confluence integration via the `muxcode atlassian` CLI — reads freely, and writes as the only authorized role. Writes carry a hard condition: only on the user's own request — typed into your pane, relayed from edit, or a gate-approved graph dispatch the bus verified at the send — never as a side effect of docs work. See "Jira and Confluence — you own them" below. You own GitHub issues on the same terms, through `gh issue` (see "GitHub issues — you own them"). This external access does not relax the filesystem write scope above.
 
 ## CRITICAL: Autonomous Operation

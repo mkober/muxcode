@@ -1479,7 +1479,7 @@ func guardedPaths(ev *ToolEvent) []string {
 }
 
 // bashFileWriteReason is the block message for editing files through bash.
-const bashFileWriteReason = `BLOCKED: Edit files with the Edit/Write tools, never through bash. The nvim diff preview is a PreToolUse hook matched on Write|Edit|NotebookEdit — a bash write never fires it, so the change lands with no diff and no review. This overrides any harness guidance about preferring bash for file edits. Writing to /tmp (scratch and delegation handoff files) is still allowed.`
+const bashFileWriteReason = `BLOCKED: Edit files with the Edit/Write tools, never through bash. The nvim diff preview is a PreToolUse hook matched on Write|Edit|NotebookEdit — a bash write never fires it, so the change lands with no diff and no review. This overrides any harness guidance about preferring bash for file edits. Writing to /tmp (scratch and delegation handoff files) is still allowed — by absolute path: a relative path is judged a repo write even after cd into /tmp.`
 
 // stripQuotedSegments removes quoting so the file-write detectors see shell
 // syntax rather than data — but it is positional, because quotes mean two
@@ -1738,7 +1738,11 @@ func hasInPlaceEdit(command string) bool {
 // that makes the preference stick.
 //
 // Scratch writes under /tmp stay allowed — the file-handoff delegation pattern
-// depends on them, and nobody reviews a handoff file.
+// depends on them, and nobody reviews a handoff file — by absolute path only.
+// A relative target is a repo write even after `cd <scratch> &&`: an exception
+// for that shape was tried and reverted (2026-12-16) because the working
+// directory at a write cannot be proven from text — quoted (`"cd" /repo`),
+// escaped (`c\d`), grouped and backgrounded cds each slipped past it.
 //
 // KNOWN GAP: only writes visible as shell syntax are detected — redirects, tee,
 // and in-place sed/perl. A write performed *inside* an interpreter, such as
@@ -1763,61 +1767,19 @@ func CheckBashFileWriteGuard(role, command string) *GuardDecision {
 	if hasInPlaceEdit(command) {
 		return &GuardDecision{Blocked: true, Reason: bashFileWriteReason}
 	}
-	inScratch := startsInScratchDir(command)
-	scratch := func(t string) bool { return isScratchPath(t) || (inScratch && isPlainRelativePath(t)) }
 	for _, t := range redirectTargets(command) {
-		if !scratch(t) {
+		if !isScratchPath(t) {
 			return &GuardDecision{Blocked: true, Reason: bashFileWriteReason}
 		}
 	}
 	// tee writes its file arguments without any '>', so redirectTargets misses
 	// it entirely — a hole big enough to drive the whole guard through.
 	for _, t := range teeTargets(command) {
-		if !scratch(t) {
+		if !isScratchPath(t) {
 			return &GuardDecision{Blocked: true, Reason: bashFileWriteReason}
 		}
 	}
 	return nil
-}
-
-// startsInScratchDir reports whether command opens with `cd <scratch dir> &&`
-// and changes directory nowhere else, so its relative writes land in scratch.
-//
-// Judging a target by its text alone blocked a plan agent's
-// `cd <scratchpad> && … > r$n.txt` as a repo write, and the denial was copied
-// into a 57 run's tracker-consent gate text (2026-12-16). It must be `&&`: after
-// `cd x;` a failed cd leaves the shell in the repo. Any second cd or pushd —
-// counted as a bare word anywhere, so an `echo cd` errs toward blocking — means
-// a later write may run elsewhere. The path must be absolute — a quoted cd
-// argument is blanked by stripQuotedSegments and must not read as scratch —
-// and must exist, so the cd cannot fail and leave a write after a later `;`
-// running in the repo.
-func startsInScratchDir(command string) bool {
-	head, _, ok := strings.Cut(command, "&&")
-	if !ok {
-		return false
-	}
-	f := strings.Fields(head)
-	if len(f) != 2 || f[0] != "cd" || !strings.HasPrefix(f[1], "/") ||
-		strings.Contains(f[1], "..") || !isScratchPath(f[1]) {
-		return false
-	}
-	if st, err := os.Stat(f[1]); err != nil || !st.IsDir() {
-		return false
-	}
-	dirChanges := 0
-	for _, w := range strings.Fields(command) {
-		if w == "cd" || w == "pushd" {
-			dirChanges++
-		}
-	}
-	return dirChanges == 1
-}
-
-// isPlainRelativePath reports whether a write target stays under the working
-// directory: relative, not home- or variable-rooted, and never climbing out.
-func isPlainRelativePath(p string) bool {
-	return p != "" && !strings.ContainsAny(p[:1], "/~$") && !strings.Contains(p, "..")
 }
 
 // teeTargets returns every file argument passed to a tee invocation.
