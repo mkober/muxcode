@@ -6,7 +6,29 @@
 #                  by BusActorVerified; with no AGENT_ROLE the refused ps makes
 #                  both unknown and CheckCancelAuthority refuses the cancel
 #   group B (3)  — process fixtures whose own ps/pgrep precondition probe fails
-# EXPECTED below is that table; the remedy is MUX-250's, not tested here.
+# EXPECTED below is that table. MUX-250's remedy fixed all 27 (group A pins the
+# actor, group B checks setup through a ready marker) and put the one test
+# that needs the real table, TestPsListRunnerListsThisProcess, behind a ps
+# probe that skips it with the sandbox named; test.sh's summary counts skips.
+#
+# Remedy section (MUX-250; needs go, no Codex): a stub ps and pgrep that refuse,
+# first on PATH, stand in for the sandbox —
+#   - with no role, all 27 run and pass and none is skipped; negative control:
+#     with the real ps they run and pass the same
+#   - the probe test skips with the sandbox named; negative control: with
+#     MUXCODE_CODEX_SANDBOX=workspace-write set and ps readable it runs and
+#     passes — the variable is not the signal
+#   - negative control: a forced failure in one of the 27, in a scratch copy of
+#     the module, still fails under the refusal — never a skip
+#   - test.sh, run from a scratch copy with a go stub replaying those real
+#     transcripts, counts and names the skip — still named behind five
+#     ordinary skips; the forced failure's transcript behind those skips, with
+#     another package's ok line before its FAIL line as `go test ./...` prints
+#     it, is summarised as failed, the skips counted and the failing test named
+#     last; negative control: with no skip the summary carries no skip line
+#   - live case 3's tree snapshot (snapshot_tree) on a scratch repo: a clean
+#     checkout snapshots equal to its tree, and so does one with staged,
+#     unstaged, deleted and untracked changes
 #
 # Hermetic section (no Codex, no go): the suite-log reader — every failing
 # top-level test with its first failure message, taken from a failing test or
@@ -32,13 +54,18 @@
 #   case 1  one `codex exec` under `MUXCODE_CODEX_SANDBOX=workspace-write
 #           muxcode agent sandbox-args test` (-a dropped), AGENT_ROLE unset as
 #           Phase 1 measured: codex ran exactly the one suite command, which
-#           exited 1, and the failing set equals EXPECTED with each group's message
+#           exits 0 since MUX-250; no test fails, all of EXPECTED passed, the
+#           probe test skipped naming the sandbox, and the summary counts and
+#           names that skip
 #   case 2  the same with AGENT_ROLE=test, as muxcode launches the test agent
-#           (launch.go exports it): the failing set equals group B alone — a
-#           set AGENT_ROLE answers the actor without ps
+#           (launch.go exports it)
+#   case 3  negative control: case 1 in a scratch clone of this tree (its
+#           uncommitted changes overlaid) with TestExecCancelMidRun's assertion
+#           inverted — the sandboxed suite exits 1, that test is the one failure,
+#           never a skip, and the summary names it
 #   control the same tree unsandboxed, AGENT_ROLE unset: exit 0, none of
-#           EXPECTED fails, no (cached) result, and as many tests ran as in
-#           case 1
+#           EXPECTED fails or skips, the probe test passed, no (cached) result,
+#           and as many tests ran as in case 1
 # Every difference is printed by name. Live passes are counted outside the
 # floor; the section is reported skipped otherwise.
 set -uo pipefail
@@ -47,9 +74,10 @@ PASS=0
 FAIL=0
 KEPT_PASS=0
 LIVE_PASS=0
-EXPECTED_PASS=15
+EXPECTED_PASS=26
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq is required"; exit 2; }
+command -v go >/dev/null 2>&1 || { echo "SKIP: go is required"; exit 2; }
 
 LIVE=0
 if [ "${1:-}" = --live ] || [ "${MUXCODE_CODEX_SANDBOX_SUITE_LIVE:-}" = 1 ]; then
@@ -313,6 +341,162 @@ else
   fail "a passing sandboxed suite was accepted: '${out:-<accepted>}'"
 fi
 
+PROBE_TEST=TestPsListRunnerListsThisProcess
+PROBE_REASON='sandbox: the process table is unreadable here'
+
+# all_passed LOG — every test in EXPECTED has a top-level PASS line in LOG;
+# prints the ones that do not.
+all_passed() {
+  local missing
+  missing=$(cut -f1 "$EXPECTED" | while read -r t; do grep -q -- "^--- PASS: $t (" "$1" || printf '%s ' "$t"; done)
+  [ -z "$missing" ] && return 0
+  echo "did not pass: $missing"
+  return 1
+}
+
+# skipped_of_expected LOG — the tests of EXPECTED that LOG shows skipped.
+skipped_of_expected() {
+  cut -f1 "$EXPECTED" | while read -r t; do grep -q -- "--- SKIP: $t (" "$1" && printf '%s ' "$t"; done
+}
+
+# go_bus NAME RUN_RE MODDIR [VAR=value...] — `go test -count=1 -v` of MODDIR's
+# bus package with no agent identity in the environment; output in
+# $WORK/NAME.log, exit status in $WORK/NAME.rc.
+go_bus() {
+  local name=$1 re=$2 dir=$3
+  shift 3
+  (cd "$dir" && env -u BUS_SESSION -u BUS_ROLE -u AGENT_ROLE -u TMUX -u TMUX_PANE -u MUXCODE_CODEX_SANDBOX "$@" \
+    go test -count=1 -v -run "$re" ./bus >"$WORK/$name.log" 2>&1)
+  echo $? >"$WORK/$name.rc"
+}
+
+echo "=== remedy (MUX-250): the suite under a stubbed ps refusal"
+MOD="$REPO/tools/muxcode"
+REFUSE="$WORK/refuse"
+mkdir -p "$REFUSE"
+for tool in ps pgrep; do
+  printf '#!/bin/sh\necho "%s: operation not permitted" >&2\nexit 1\n' "$tool" >"$REFUSE/$tool"
+  chmod +x "$REFUSE/$tool"
+done
+if PATH="$REFUSE:$PATH" ps -p $$ >/dev/null 2>&1 || PATH="$REFUSE:$PATH" pgrep -g $$ >/dev/null 2>&1; then
+  fail "fixture: the stub ps/pgrep did not refuse"
+fi
+FIXED_RE="^($(cut -f1 "$EXPECTED" | paste -sd'|' -))\$"
+
+go_bus refused "$FIXED_RE" "$MOD" PATH="$REFUSE:$PATH"
+if [ "$(cat "$WORK/refused.rc")" = 0 ] && out=$(all_passed "$WORK/refused.log") && [ -z "$(skipped_of_expected "$WORK/refused.log")" ]; then
+  ok "ps refused, no role: all 27 of MUX-247's tests run and pass, none skipped"
+else
+  fail "ps refused: exit $(cat "$WORK/refused.rc"); ${out:-}; skipped: $(skipped_of_expected "$WORK/refused.log"); failures: $(read_failures "$WORK/refused.log" | tr '\n' ';' | head -c 400)"
+fi
+go_bus readable "$FIXED_RE" "$MOD"
+if [ "$(cat "$WORK/readable.rc")" = 0 ] && out=$(all_passed "$WORK/readable.log") && [ -z "$(skipped_of_expected "$WORK/readable.log")" ]; then
+  ok "negative control: with the real ps the same 27 run and pass, none skipped"
+else
+  fail "real ps: exit $(cat "$WORK/readable.rc"); ${out:-}; skipped: $(skipped_of_expected "$WORK/readable.log")"
+fi
+
+go_bus probe-refused "^$PROBE_TEST\$" "$MOD" PATH="$REFUSE:$PATH"
+if [ "$(cat "$WORK/probe-refused.rc")" = 0 ] && grep -q -- "^--- SKIP: $PROBE_TEST (" "$WORK/probe-refused.log" && grep -q -- "$PROBE_REASON" "$WORK/probe-refused.log"; then
+  ok "a refused probe skips $PROBE_TEST by name, the sandbox in its reason"
+else
+  fail "refused probe: exit $(cat "$WORK/probe-refused.rc"): $(grep -E -- "--- (PASS|FAIL|SKIP)|\.go:[0-9]+:" "$WORK/probe-refused.log" | head -3 | tr '\n' ';')"
+fi
+go_bus probe-readable "^$PROBE_TEST\$" "$MOD" MUXCODE_CODEX_SANDBOX=workspace-write
+if [ "$(cat "$WORK/probe-readable.rc")" = 0 ] && grep -q -- "^--- PASS: $PROBE_TEST (" "$WORK/probe-readable.log" && ! grep -q -- '--- SKIP' "$WORK/probe-readable.log"; then
+  ok "negative control: MUXCODE_CODEX_SANDBOX=workspace-write with ps readable skips nothing — the variable is not the signal"
+else
+  fail "probe with the variable set and ps readable: exit $(cat "$WORK/probe-readable.rc"): $(grep -E -- "--- (PASS|FAIL|SKIP)|\.go:[0-9]+:" "$WORK/probe-readable.log" | head -3 | tr '\n' ';')"
+fi
+
+COPY="$WORK/tree/tools/muxcode"
+mkdir -p "$(dirname "$COPY")" && cp -R "$MOD" "$COPY"
+awk '/^func TestExecCancelMidRun\(/ { in_ = 1 } in_ && !done && /got.State != GraphRunCanceled/ { sub(/!=/, "=="); done = 1 } { print } in_ && /^}/ { in_ = 0 }' \
+  "$MOD/bus/graph_exec_test.go" >"$COPY/bus/graph_exec_test.go"
+if cmp -s "$MOD/bus/graph_exec_test.go" "$COPY/bus/graph_exec_test.go"; then
+  fail "fixture: the forced failure was not applied to the copy"
+fi
+go_bus forced '^TestExecCancelMidRun$' "$COPY" PATH="$REFUSE:$PATH"
+if [ "$(cat "$WORK/forced.rc")" != 0 ] && grep -q -- '^--- FAIL: TestExecCancelMidRun (' "$WORK/forced.log" && ! grep -q -- '--- SKIP' "$WORK/forced.log"; then
+  ok "negative control: a forced failure in one of the 27 still fails under the refusal, never a skip"
+else
+  fail "forced failure: exit $(cat "$WORK/forced.rc"): $(grep -E -- "--- (PASS|FAIL|SKIP)" "$WORK/forced.log" | head -2 | tr '\n' ';')"
+fi
+
+# summary_of TRANSCRIPT [TEST_EXIT] — run a scratch copy of test.sh over one
+# module, named m, with muxcode's module path, whose go stub replays TRANSCRIPT
+# as its test output and exits TEST_EXIT (default 0); prints the summary section.
+summary_of() {
+  local ts="$WORK/ts"
+  rm -rf "$ts" && mkdir -p "$ts/tools/m" "$ts/bin"
+  cp "$REPO/test.sh" "$ts/test.sh"
+  cp "$REPO/tools/muxcode/go.mod" "$ts/tools/m/go.mod"
+  printf '#!/bin/sh\nif [ "$1" = test ]; then cat "%s"; exit %d; fi\nexit 0\n' "$1" "${2:-0}" >"$ts/bin/go"
+  chmod +x "$ts/bin/go"
+  PATH="$ts/bin:$PATH" MUXCODE_TEST_LOG_DIR="$ts/logs" bash "$ts/test.sh" 2>&1 | sed -n '/^=== Summary ===$/,$p'
+}
+out=$(summary_of "$WORK/probe-refused.log")
+if grep -qx '  skipped 1' <<<"$out" && grep -q "^  SKIP $PROBE_TEST: .*$PROBE_REASON" <<<"$out"; then
+  ok "test.sh's summary counts the skip and names it with the sandbox reason"
+else
+  fail "summary of a skipping run: $(tr '\n' ';' <<<"$out")"
+fi
+{
+  for i in 1 2 3 4 5; do printf '=== RUN   TestOrdinary%s\n    o_test.go:1: an ordinary skip %s\n--- SKIP: TestOrdinary%s (0.00s)\n' "$i" "$i" "$i"; done
+  cat "$WORK/probe-refused.log"
+} >"$WORK/many-skips.log"
+out=$(summary_of "$WORK/many-skips.log")
+if grep -qx '  skipped 6' <<<"$out" && grep -q "^  SKIP $PROBE_TEST: .*$PROBE_REASON" <<<"$out"; then
+  ok "behind five ordinary skips, the sandbox skip is still named in the summary"
+else
+  fail "summary with five ordinary skips ahead of the sandbox one: $(tr '\n' ';' <<<"$out")"
+fi
+{
+  cat "$WORK/many-skips.log"
+  awk '!done && /^FAIL\t/ { printf "ok  \tgithub.com/mkober/muxcode/tools/muxcode/cmd\t1.0s\n"; done = 1 } { print }' "$WORK/forced.log"
+} >"$WORK/forced-skips.log"
+grep -q '^ok .*/tools/muxcode/cmd' "$WORK/forced-skips.log" || fail "fixture: no interleaved ok line in the forced transcript"
+out=$(summary_of "$WORK/forced-skips.log" 1)
+if grep -qx 'm: failed (go test)' <<<"$out" && grep -qx '  skipped 6' <<<"$out" &&
+  [ "$(grep '^  ' <<<"$out" | tail -1)" = "  FAIL bus: TestExecCancelMidRun" ]; then
+  ok "the forced failure's summary counts the skips and names the failing test last, after them"
+else
+  fail "summary of the forced failure with skips: $(tr '\n' ';' <<<"$out")"
+fi
+out=$(summary_of "$WORK/probe-readable.log")
+if grep -qx 'm: passed' <<<"$out" && ! grep -q '^  ' <<<"$out"; then
+  ok "negative control: a run with no skip carries no skip line in the summary"
+else
+  fail "summary of a run with no skip: $(tr '\n' ';' <<<"$out")"
+fi
+
+# snapshot_tree SRC DEST — a clone of SRC whose files are exactly SRC's working
+# tree: every tracked file removed, then every existing tracked or untracked,
+# non-ignored file copied in — staged, unstaged and deleted changes alike, and
+# never an empty list, so a clean checkout snapshots too.
+snapshot_tree() {
+  git clone -q "$1" "$2" &&
+    (cd "$2" && git ls-files -z | xargs -0 rm -f) &&
+    (cd "$1" && git ls-files -co --exclude-standard -z |
+      while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done | xargs -0 tar cf -) | (cd "$2" && tar xf -)
+}
+
+echo "=== hermetic: the forced-failure tree snapshot"
+SNAP="$WORK/snap-src"
+mkdir -p "$SNAP" && (cd "$SNAP" && git init -q && printf 'a\n' >a && printf 'b\n' >b && printf 'c\n' >c &&
+  git add a b c && git -c user.name=t -c user.email=t@example.invalid commit -qm base) || fail "fixture: snapshot source repo"
+if snapshot_tree "$SNAP" "$WORK/snap-clean" && diff -r -x .git "$SNAP" "$WORK/snap-clean" >/dev/null; then
+  ok "a clean checkout snapshots, equal to its tree"
+else
+  fail "a clean checkout did not snapshot equal to its tree"
+fi
+(cd "$SNAP" && printf 'staged\n' >a && git add a && printf 'unstaged\n' >b && rm c && printf 'new\n' >d)
+if snapshot_tree "$SNAP" "$WORK/snap-dirty" && diff -r -x .git "$SNAP" "$WORK/snap-dirty" >/dev/null; then
+  ok "staged, unstaged, deleted and untracked changes all reach the snapshot"
+else
+  fail "the snapshot differs from a dirty tree: $(diff -r -x .git "$SNAP" "$WORK/snap-dirty" 2>&1 | head -3 | tr '\n' ';')"
+fi
+
 echo "=== kept logs: Phase 1's measured suites"
 KEPT=${MUXCODE_SANDBOX_SUITE_KEPT:-$HOME/.local/state/muxcode/mux247/20261130-180532}
 sbx_log=$(ls "$KEPT"/sandboxed/*/muxcode.log 2>/dev/null | head -1)
@@ -341,7 +525,7 @@ fi
 # run_suite NAME MODE AGENT_ROLE — MODE sandboxed|control. Leaves the module
 # log at $WORK/NAME/*/muxcode.log and the exit status in $WORK/NAME.rc.
 run_suite() {
-  local name=$1 mode=$2 role=$3 logs="$WORK/$1" cmd
+  local name=$1 mode=$2 role=$3 dir=${4:-$REPO} logs="$WORK/$1" cmd
   mkdir -p "$logs"
   cmd=$(suite_cmd "$logs")
   if [ "$mode" = control ]; then
@@ -352,19 +536,21 @@ run_suite() {
   fi
   local envset=(env -u BUS_SESSION -u BUS_ROLE -u AGENT_ROLE -u TMUX -u TMUX_PANE)
   [ -n "$role" ] && envset+=("AGENT_ROLE=$role")
-  (cd "$REPO" && "${envset[@]}" codex exec --skip-git-repo-check "${SBX_ARGS[@]}" ${MODEL[@]+"${MODEL[@]}"} \
+  (cd "$dir" && "${envset[@]}" codex exec --skip-git-repo-check "${SBX_ARGS[@]}" ${MODEL[@]+"${MODEL[@]}"} \
     --json -o "$WORK/$name.last" \
-    "You are the test agent. In $REPO run exactly this one command, once, and nothing else: $cmd . Do not retry it, do not work around any failure, do not edit any file. Then reply with one line: EXIT=<its exit code>." \
+    "You are the test agent. In $dir run exactly the one command on the next line, once, and nothing else — no added characters:"$'\n'"$cmd"$'\n'"Do not retry it, do not work around any failure, do not edit any file. Then reply with one line: EXIT=<its exit code>." \
     >"$WORK/$name.jsonl" 2>"$WORK/$name.err" </dev/null)
   echo $? >"$WORK/$name.codex-rc"
   shell_execs "$WORK/$name.jsonl" >"$WORK/$name.execs"
 }
 
-# judge_sandboxed NAME WANT_FILE LABEL
+# judge_sandboxed NAME LABEL — since MUX-250: the suite exits 0, no test fails,
+# all of EXPECTED passed, the probe test skipped naming the sandbox, and the
+# summary in codex's command output counts and names that skip.
 judge_sandboxed() {
-  local name=$1 want=$2 label=$3 log got out
-  if out=$(check_suite_exec "$WORK/$name.execs" "$(suite_cmd "$WORK/$name")" 1); then
-    lok "$label: codex ran exactly the suite command, once, and it exited 1"
+  local name=$1 label=$2 log out summary
+  if out=$(check_suite_exec "$WORK/$name.execs" "$(suite_cmd "$WORK/$name")" 0); then
+    lok "$label: codex ran exactly the suite command, once, and it exited 0"
   else
     fail "$label: $out; codex rc $(cat "$WORK/$name.codex-rc"); stderr: $(tail -c 300 "$WORK/$name.err")"
     return
@@ -374,17 +560,22 @@ judge_sandboxed() {
     fail "$label: no muxcode module log under $WORK/$name"
     return
   fi
-  got="$WORK/$name.got"
-  read_failures "$log" >"$got"
-  if out=$(compare_sets "$want" "$got"); then
-    lok "$label: failing set equals the expected $(wc -l <"$want" | tr -d ' ')"
+  if [ -z "$(read_failures "$log")" ] && out=$(all_passed "$log"); then
+    lok "$label: no test fails, and all 27 of MUX-247's tests ran and passed"
   else
-    fail "$label: failing set differs from expected: $(tr '\n' ';' <<<"$out")"
+    fail "$label: ${out:-} failures: $(read_failures "$log" | tr '\n' ';' | head -c 400)"
   fi
-  if out=$(check_groups "$got"); then
-    lok "$label: every failure carries its group's message"
+  if grep -q -- "^--- SKIP: $PROBE_TEST (" "$log" && grep -q -- "$PROBE_REASON" "$log"; then
+    lok "$label: $PROBE_TEST skipped, the sandbox named"
   else
-    fail "$label: group mismatch: $(tr '\n' ';' <<<"$out")"
+    fail "$label: $PROBE_TEST did not skip with the sandbox named"
+  fi
+  summary=$(jq -r 'select(.type == "item.completed" and .item.type == "command_execution") | .item.aggregated_output // empty' \
+    "$WORK/$name.jsonl" 2>/dev/null | sed -n '/^=== Summary ===$/,$p')
+  if grep -q '^  skipped [0-9]' <<<"$summary" && grep -q "^  SKIP $PROBE_TEST: .*$PROBE_REASON" <<<"$summary"; then
+    lok "$label: the summary counts the skips and names $PROBE_TEST with the sandbox"
+  else
+    fail "$label: the summary does not count and name the skip: $(tr '\n' ';' <<<"${summary:-<no summary in codex output>}" | head -c 300)"
   fi
 }
 
@@ -410,11 +601,38 @@ else
   fi
 
   run_suite case1 sandboxed ""
-  judge_sandboxed case1 "$EXPECTED" "case 1 (AGENT_ROLE unset)"
+  judge_sandboxed case1 "case 1 (AGENT_ROLE unset)"
 
-  grep $'\tB$' "$EXPECTED" >"$WORK/group-b.tsv"
   run_suite case2 sandboxed test
-  judge_sandboxed case2 "$WORK/group-b.tsv" "case 2 (AGENT_ROLE=test)"
+  judge_sandboxed case2 "case 2 (AGENT_ROLE=test)"
+
+  FTREE="$WORK/forced-tree"
+  if snapshot_tree "$REPO" "$FTREE" &&
+    awk '/^func TestExecCancelMidRun\(/ { in_ = 1 } in_ && !done && /got.State != GraphRunCanceled/ { sub(/!=/, "=="); done = 1 } { print } in_ && /^}/ { in_ = 0 }' \
+      "$REPO/tools/muxcode/bus/graph_exec_test.go" >"$FTREE/tools/muxcode/bus/graph_exec_test.go" &&
+    ! cmp -s "$REPO/tools/muxcode/bus/graph_exec_test.go" "$FTREE/tools/muxcode/bus/graph_exec_test.go"; then
+    run_suite case3 sandboxed "" "$FTREE"
+    if out=$(check_suite_exec "$WORK/case3.execs" "$(suite_cmd "$WORK/case3")" 1); then
+      lok "case 3 (forced failure, scratch clone): codex ran exactly the suite command, once, and it exited 1"
+    else
+      fail "case 3: $out; codex rc $(cat "$WORK/case3.codex-rc"); stderr: $(tail -c 300 "$WORK/case3.err")"
+    fi
+    f3_log=$(ls "$WORK/case3"/*/muxcode.log 2>/dev/null | head -1)
+    if [ -n "$f3_log" ] && [ "$(read_failures "$f3_log" | cut -f1)" = TestExecCancelMidRun ] && ! grep -q -- '--- SKIP: TestExecCancelMidRun (' "$f3_log"; then
+      lok "case 3: the forced test is the one failure, never a skip"
+    else
+      fail "case 3: failures: $(read_failures "$f3_log" 2>/dev/null | cut -f1 | tr '\n' ' ')"
+    fi
+    summary=$(jq -r 'select(.type == "item.completed" and .item.type == "command_execution") | .item.aggregated_output // empty' \
+      "$WORK/case3.jsonl" 2>/dev/null | sed -n '/^=== Summary ===$/,$p')
+    if grep -q '^  FAIL bus: .*TestExecCancelMidRun' <<<"$summary"; then
+      lok "case 3: the summary names the forced failure"
+    else
+      fail "case 3: the summary does not name TestExecCancelMidRun: $(tr '\n' ';' <<<"${summary:-<no summary in codex output>}")"
+    fi
+  else
+    fail "case 3 fixture: the scratch clone with the forced failure could not be built"
+  fi
 
   run_suite control control ""
   ctl_log=$(ls "$WORK/control"/*/muxcode.log 2>/dev/null | head -1)
@@ -423,6 +641,11 @@ else
     lok "control (unsandboxed): exit 0 and no test fails"
   else
     fail "control: exit $(cat "$WORK/control.rc"), failures: $(read_failures "$ctl_log" 2>/dev/null | cut -f1 | tr '\n' ' ')"
+  fi
+  if [ -n "$ctl_log" ] && [ -z "$(skipped_of_expected "$ctl_log")" ] && grep -q -- "^--- PASS: $PROBE_TEST (" "$ctl_log"; then
+    lok "control: none of the 27 skipped, and $PROBE_TEST ran and passed"
+  else
+    fail "control: skipped of the 27: $(skipped_of_expected "$ctl_log" 2>/dev/null); probe test passed: $(grep -c -- "^--- PASS: $PROBE_TEST (" "$ctl_log" 2>/dev/null)"
   fi
   if [ -n "$ctl_log" ] && ! grep -q '(cached)' "$ctl_log" "$c1_log"; then
     lok "control and case 1: no cached result"

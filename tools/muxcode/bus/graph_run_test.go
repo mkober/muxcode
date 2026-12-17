@@ -401,6 +401,9 @@ func TestAtomicWriteLeavesNoTmp(t *testing.T) {
 // pinActor fixes what BusActor reports for one test. The suite itself runs
 // inside an agent pane that already exports AGENT_ROLE, so a test reading the
 // ambient value would assert against whichever agent happened to run it.
+// pinActor(t, "") is the bare-terminal user, resolved without reading the real
+// process table: a test that creates or cancels a run pins it, because a
+// sandbox refusing `ps` leaves an unpinned creator unknown (MUX-250).
 func pinActor(t *testing.T, actor string) {
 	t.Helper()
 	t.Setenv("AGENT_ROLE", actor)

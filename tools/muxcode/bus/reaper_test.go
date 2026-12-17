@@ -15,9 +15,14 @@ import (
 // ownerHolderEnv makes the test binary a stand-in session process holding
 // the owner lock "<session> <family> <role>" names — daemon.owner,
 // monitor.owner, an OwnerLockDir record, or the proc lock
-// ExecHoldingOwnerLock takes before it execs — `sleep 60` for proc-exec, and
-// for proc-tree a shell whose child ignores TERM — until killed.
+// ExecHoldingOwnerLock takes before it execs — a shell that marks itself ready
+// and execs `sleep 60` for proc-exec, and for proc-tree a shell whose child
+// ignores TERM and marks itself ready — until killed.
 const ownerHolderEnv = "MUXCODE_TEST_OWNER_HOLDER"
+
+// ownerReadyEnv names the file a proc holder's command writes once it runs:
+// after the exec for proc-exec, from the TERM-ignoring child for proc-tree.
+const ownerReadyEnv = "MUXCODE_TEST_OWNER_READY"
 
 func runOwnerHolder(spec string) {
 	var session, family, role string
@@ -34,10 +39,10 @@ func runOwnerHolder(spec string) {
 			os.Exit(3)
 		}
 	case "proc-exec":
-		_ = ExecHoldingOwnerLock(OwnerLockDir(session), role, []string{"sleep", "60"})
+		_ = ExecHoldingOwnerLock(OwnerLockDir(session), role, []string{"sh", "-c", `: > "$1" && exec sleep 60`, "sh", os.Getenv(ownerReadyEnv)})
 		os.Exit(4)
 	case "proc-tree":
-		_ = ExecHoldingOwnerLock(OwnerLockDir(session), role, []string{"sh", "-c", "(trap '' TERM; sleep 60) & wait"})
+		_ = ExecHoldingOwnerLock(OwnerLockDir(session), role, []string{"sh", "-c", `(trap '' TERM; : > "$1"; sleep 60) & wait`, "sh", os.Getenv(ownerReadyEnv)})
 		os.Exit(4)
 	default:
 		HoldOwnerLock(session, family, role)
@@ -50,16 +55,17 @@ func runOwnerHolder(spec string) {
 // census (nil = ps refused). Signals are real unless a test replaces
 // reaperSignal; the grace is short.
 type reaperBus struct {
-	base   string
-	socket string
-	live   []string
-	ids    []string // session ids the server lists, for renamed sessions
-	census []censusProc
+	base     string
+	readyDir string // proc holders' ready markers, outside the bus base
+	socket   string
+	live     []string
+	ids      []string // session ids the server lists, for renamed sessions
+	census   []censusProc
 }
 
 func newReaperBus(t *testing.T) *reaperBus {
 	t.Helper()
-	b := &reaperBus{base: useTempBusDir(t), socket: "/private/scratch/tmux-501/default"}
+	b := &reaperBus{base: useTempBusDir(t), readyDir: t.TempDir(), socket: "/private/scratch/tmux-501/default"}
 	t.Setenv(BusDirBaseEnv, b.base)
 	t.Setenv("MUXCODE_LIFECYCLE_LOG_DIR", t.TempDir())
 	view, ps, info, sig, alive, group, grace := reaperTmuxView, reaperPS, reaperProcInfo, reaperSignal, reaperAlive, reaperGroupAlive, reaperGrace
@@ -114,7 +120,7 @@ func (b *reaperBus) session(t *testing.T, name, socket string) string {
 func (b *reaperBus) hold(t *testing.T, session, family, role string) int {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), ownerHolderEnv+"="+session+" "+family+" "+role)
+	cmd.Env = append(os.Environ(), ownerHolderEnv+"="+session+" "+family+" "+role, ownerReadyEnv+"="+b.readyPath(role))
 	lockFamily := family
 	if strings.HasPrefix(family, "proc") {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -144,6 +150,23 @@ func (b *reaperBus) hold(t *testing.T, session, family, role string) int {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return pid
+}
+
+func (b *reaperBus) readyPath(role string) string { return filepath.Join(b.readyDir, role) }
+
+// waitReady waits for the marker a proc holder's command writes once it runs —
+// the fixture's proof of its own setup, read from disk rather than the process
+// table, which a sandbox may refuse (MUX-250).
+func (b *reaperBus) waitReady(t *testing.T, role, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+		if _, err := os.Stat(b.readyPath(role)); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+	}
 }
 
 // fakeSignals replaces signals: each is recorded, answered with err, and
@@ -235,9 +258,7 @@ func TestExecHoldingOwnerLockSurvivesExec(t *testing.T) {
 	b := newReaperBus(t)
 	dead := b.session(t, "reap-proc", b.socket)
 	owned := b.hold(t, dead, "proc-exec", "1794-proc-ab")
-	if out, _ := exec.Command("ps", "-o", "command=", "-p", fmt.Sprint(owned)).Output(); !strings.HasPrefix(strings.TrimSpace(string(out)), "sleep 60") {
-		t.Fatalf("holder did not exec into the command: %q", out)
-	}
+	b.waitReady(t, "1794-proc-ab", "holder did not exec into the command")
 	stranger := exec.Command("sleep", "30")
 	if err := stranger.Start(); err != nil {
 		t.Fatal(err)
@@ -271,14 +292,7 @@ func TestReapOrphansTerminatesTheWholeProcGroup(t *testing.T) {
 	b := newReaperBus(t)
 	dead := b.session(t, "reap-tree", b.socket)
 	pgid := b.hold(t, dead, "proc-tree", "1794-proc-tree")
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
-		if out, _ := exec.Command("pgrep", "-g", fmt.Sprint(pgid)).Output(); len(strings.Fields(string(out))) >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the proc tree never started its TERM-ignoring child")
-		}
-	}
+	b.waitReady(t, "1794-proc-tree", "the proc tree never started its TERM-ignoring child")
 	var sent []string
 	reaperSignal = func(pid int, sig syscall.Signal) error {
 		sent = append(sent, fmt.Sprintf("%d:%s", pid, sigName(sig)))

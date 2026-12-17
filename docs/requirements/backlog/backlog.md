@@ -47,7 +47,7 @@ its Defects rank.
 
 **Unparked 2026-12-04** on the user's decisions, typed to edit one question at a time, relayed to
 plan and recorded in each spec's "Decisions (user, 2026-12-04)" section with its criteria and
-phases rewritten to them. All six are in `backlog/` and eligible for `55-defect-backlog-loop`:
+phases rewritten to them. All six are closed, the last on 2026-12-17:
 
 | Spec | Now | What was decided |
 |------|-----|------------------|
@@ -56,7 +56,7 @@ phases rewritten to them. All six are in `backlog/` and eligible for `55-defect-
 | [MUX-243](../completed/MUX-243-a-halt-that-halts.md) | closed 2026-12-16 at 34/34 | A `muxcode halt <role>` command; stops in-flight tasks, the pending inbox and the running turn, the agent left alive and idle; a graph-owned run parks at a gate naming the halt; the user and edit may halt; a halted Claude role relaunches fresh, not `--resume` |
 | [MUX-244](../completed/MUX-244-negative-control-deletion-is-not-checked.md) | closed 2026-12-16 at 22/22 | Option B: a diff check run in review over comment-tagged control tests. A removed tagged test or a changed assertion in one is a must-fix (review `EXIT=1`) unless the same diff adds a tagged replacement |
 | [MUX-245](../completed/MUX-245-a-worker-certifies-its-own-change.md) | closed 2026-12-17 at 12/12 | Prose only — `CLAUDE.md`, `agents/code-reviewer.md`, edit's definition; no mechanical form. The mechanical-form items are ticked as not built |
-| MUX-250 | 1/21 | Both: fix each fixture where the refused operation is incidental, skip the rest by name with the sandbox as the reason, `./test.sh`'s summary counting skips. Detection by a probe of the refused operation, not an environment marker or `MUXCODE_CODEX_SANDBOX` |
+| [MUX-250](../completed/MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | closed 2026-12-17 at 21/21 | Both: fix each fixture where the refused operation is incidental, skip the rest by name with the sandbox as the reason, `./test.sh`'s summary counting skips. Detection by a probe of the refused operation, not an environment marker or `MUXCODE_CODEX_SANDBOX` |
 
 MUX-223 and MUX-225 were parked at filing and unparked 2026-11-14 once the user's decisions,
 relayed by edit, were recorded in each spec.
@@ -140,8 +140,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 2 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
-| 3 | 6 | [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A git step with no proven outcome passes as success in the 50 and 55 graphs | Medium | ⇄ [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) |
+| 2 | 6 | [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A git step with no proven outcome passes as success in the 50 and 55 graphs | Medium | ⇄ [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) |
 
 ### Reliability & observability
 
@@ -182,7 +181,6 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Make the Suite Pass Under Codex's Opt-In Workspace-Write Sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
 | [`MUX-260`](./MUX-260-measure-halt-and-relaunch-per-provider.md) | Measure Halt, Interrupt and Relaunch Survival per Provider (task; needs Codex and OpenCode signed in) | Medium | [MUX-243](../completed/MUX-243-a-halt-that-halts.md) |
 | [`MUX-201`](./MUX-201-non-hook-prompt-and-generated-body-drift.md) | Non-Hook Prompt Text and Generated Agent Bodies Drift From the Definition | Medium | [MUX-142](../completed/MUX-142-spawn-worker-delegates-into-wrong-tree.md) |
 | [`MUX-140`](./MUX-140-jira-issue-creation.md) | Jira Issue Creation From MuxCode | High | — |
@@ -430,6 +428,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-243`](../completed/MUX-243-a-halt-that-halts.md) | A Halt Request Does Not Stop an Agent's Work, and a Reload Brings It Back |
 | [`MUX-244`](../completed/MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or Inverting a Negative Control Leaves the Suite Green and Nothing Flags It |
 | [`MUX-245`](../completed/MUX-245-a-worker-certifies-its-own-change.md) | Nothing Says Whose Verdict Counts When a Worker Certifies Its Own Change |
+| [`MUX-250`](../completed/MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Make the Suite Pass Under Codex's Opt-In Workspace-Write Sandbox |
 
 ## Ideas without specs
 

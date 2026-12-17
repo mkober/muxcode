@@ -47,6 +47,7 @@ func inboxHas(t *testing.T, role, msgID string) bool {
 // run survive — the negative control that the retraction is scoped to the
 // run's own workers.
 func TestCancelStopsRunningSpawnWorker(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -97,6 +98,7 @@ func TestCancelStopsRunningSpawnWorker(t *testing.T) {
 // done, but the worker idles at its prompt for the next iteration, so it
 // is found by the run stamp rather than by a running node.
 func TestCancelStopsParkedWorker(t *testing.T) {
+	pinActor(t, "")
 	g := spawnCancelGraph()
 	g.Nodes = append(g.Nodes, Node{ID: "b", Type: NodeSend, Role: "build", Action: "build", Message: "build"})
 	g.Edges = []Edge{{From: "w", To: "b"}}
@@ -125,6 +127,7 @@ func TestCancelStopsParkedWorker(t *testing.T) {
 // the error names the survivor and the command that stops it. Retry is
 // refused meanwhile. Once the kill works, re-running cancel completes it.
 func TestCancelFailsClosedOnSurvivor(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -175,6 +178,7 @@ func TestCancelFailsClosedOnSurvivor(t *testing.T) {
 // with no workers cancels cleanly and kills nothing — including another
 // run's live worker.
 func TestCancelWithoutSpawnsReportsSuccess(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, linearGraph())
 	f := fakeLiveSpawns(t)
 	other, err := graphSpawnFn(runTestSession, "edit", "other work", graphSender, "other-run", "w", "")
@@ -280,6 +284,7 @@ func awaitCancel(t *testing.T, done <-chan error) error {
 // while a tick is creating a worker waits for the tick, then finds and
 // stops that worker — never reporting canceled with it about to start.
 func TestCancelWaitsOutSpawnCreation(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -303,6 +308,7 @@ func TestCancelWaitsOutSpawnCreation(t *testing.T) {
 // TestCancelWaitsOutReplacement is the replaceLostWorkers half: a cancel
 // issued while a tick replaces a lost worker stops the replacement.
 func TestCancelWaitsOutReplacement(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -335,6 +341,7 @@ func TestCancelWaitsOutReplacement(t *testing.T) {
 // unreadable spawn registry is a failed cancel, never an empty worker set.
 // Once the registry reads again, re-running cancel stops the worker.
 func TestCancelFailsClosedOnUnreadableRegistry(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -384,6 +391,7 @@ func TestCancelFailsClosedOnUnreadableRegistry(t *testing.T) {
 // must-fix 2: a delegated request that cannot be withdrawn keeps the run
 // canceling, and a re-cancel withdraws it once the inbox is writable.
 func TestCancelFailsClosedOnRetractionFailure(t *testing.T) {
+	pinActor(t, "")
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the directory permission this test relies on")
 	}
@@ -477,6 +485,7 @@ func recancel(t *testing.T, runID string) {
 // a worker's in-flight task whose file cannot be written stays in-flight,
 // so the cancel must not count it expired or report canceled.
 func TestCancelFailsClosedOnUnexpirableDelegatedTask(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -500,6 +509,7 @@ func TestCancelFailsClosedOnUnexpirableDelegatedTask(t *testing.T) {
 // The node-correlated half: a running send node's task that cannot be
 // expired would let the stall watchdog re-drive a canceled node.
 func TestCancelFailsClosedOnUnexpirableNodeTask(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, linearGraph())
 	step(t, runTestSession, run.ID)
 	st, _ := ReadNodeStatus(runTestSession, run.ID, "a")
@@ -522,6 +532,7 @@ func TestCancelFailsClosedOnUnexpirableNodeTask(t *testing.T) {
 // it as one fails with ENAMETOOLONG on every cancel (review must-fix,
 // 2026-09-24). The cancel must complete, and a re-cancel is clean.
 func TestCancelLargeMapIsNotATaskID(t *testing.T) {
+	pinActor(t, "")
 	t.Setenv("MUXCODE_SPAWN_MAX_WORKERS", "0") // twenty lanes, past the default per-role cap
 	items := make([]string, 20)
 	for i := range items {
@@ -551,6 +562,7 @@ func TestCancelLargeMapIsNotATaskID(t *testing.T) {
 // delegation: the cancel fails closed rather than skip it. ListTasks keeps
 // skipping it — the negative control that only the cancel is strict.
 func TestCancelFailsClosedOnUnreadableTaskFile(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	f.distinctIDs = true
@@ -645,6 +657,7 @@ func TestStopSpawnAuthorizedRefusesUnlockedOnCorruptRun(t *testing.T) {
 // Copilot on PR #89, graph_cancel.go:104: artifacts are purged only after every
 // worker is stopped — a surviving worker may still be writing them.
 func TestCancelPurgesArtifactsOnlyAfterWorkersStop(t *testing.T) {
+	pinActor(t, "")
 	purges := 0
 	prev := cancelPurgeFn
 	cancelPurgeFn = func(string, string) *ArtifactPurgeResult { purges++; return nil }
@@ -698,6 +711,7 @@ func sendAgentRead(t *testing.T, idle *bool) (*GraphRun, string) {
 // answers, a re-cancel completes and purges once. (An unread request is
 // withdrawn instead — TestExecCancelMidRun.)
 func TestCancelFailsClosedOnARunningSendAgent(t *testing.T) {
+	pinActor(t, "")
 	purges := 0
 	prevPurge := cancelPurgeFn
 	cancelPurgeFn = func(string, string) *ArtifactPurgeResult { purges++; return nil }
@@ -733,6 +747,7 @@ func TestCancelFailsClosedOnARunningSendAgent(t *testing.T) {
 // Receive drains the inbox before its best-effort receipt write — so with the
 // agent busy the cancel still fails closed; once the agent is idle it proceeds.
 func TestCancelTreatsLostReceiptAsUnknown(t *testing.T) {
+	pinActor(t, "")
 	for _, c := range []struct {
 		name   string
 		damage func(path string) error
@@ -760,6 +775,7 @@ func TestCancelTreatsLostReceiptAsUnknown(t *testing.T) {
 // answering — finished, abandoned or restarted — is working on nothing, so
 // it never blocks a cancel.
 func TestCancelProceedsPastAnIdleSendAgent(t *testing.T) {
+	pinActor(t, "")
 	idle := true
 	run, taskID := sendAgentRead(t, &idle)
 	recancel(t, run.ID)
@@ -772,6 +788,7 @@ func TestCancelProceedsPastAnIdleSendAgent(t *testing.T) {
 // be a live worker of this run, so it fails the cancel rather than read as
 // absent. Negative control: the registry repaired, the cancel completes.
 func TestCancelFailsClosedOnMalformedRegistryLine(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	fakeLiveSpawns(t)
 	step(t, runTestSession, run.ID)
@@ -799,6 +816,7 @@ func TestCancelFailsClosedOnMalformedRegistryLine(t *testing.T) {
 // with no workers when a running node names one. Negative control: the
 // registry restored, the cancel completes.
 func TestCancelFailsClosedOnMissingRegistry(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	step(t, runTestSession, run.ID)
@@ -827,6 +845,7 @@ func TestCancelFailsClosedOnMissingRegistry(t *testing.T) {
 // cancel stops the worker; with its window gone instead — the worker proven
 // stopped, as after CleanFinishedSpawns prunes it — the cancel completes.
 func TestCancelFailsClosedOnMissingRegistryParkedWorker(t *testing.T) {
+	pinActor(t, "")
 	for _, mode := range []string{"restore registry", "window gone"} {
 		t.Run(mode, func(t *testing.T) {
 			g := spawnCancelGraph()
@@ -875,6 +894,7 @@ func TestCancelFailsClosedOnMissingRegistryParkedWorker(t *testing.T) {
 // Negative control: once the listing succeeds and shows the window gone, the
 // cancel completes.
 func TestCancelFailsClosedOnWindowLookupError(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, spawnCancelGraph())
 	f := fakeLiveSpawns(t)
 	step(t, runTestSession, run.ID)
@@ -894,6 +914,7 @@ func TestCancelFailsClosedOnWindowLookupError(t *testing.T) {
 // Copilot on PR #91, spawn.go:66: a line that parses but names no worker is
 // malformed for the cancel scan, and other readers skip it.
 func TestCancelFailsClosedOnIdentitylessRegistryRecord(t *testing.T) {
+	pinActor(t, "")
 	for _, bad := range []string{"null", "{}", `{"id":"x","status":"running"}`} {
 		t.Run(bad, func(t *testing.T) {
 			run := createTestRun(t, spawnCancelGraph())

@@ -206,14 +206,7 @@ func TestCleanupHoldsAnUnresolvedSessionWhole(t *testing.T) {
 		gone := b.session(t, "clear-session", b.socket)
 		heldPaths, gonePaths := sessionArtifacts(t, b.base, held), sessionArtifacts(t, b.base, gone)
 		pgid := b.hold(t, held, "proc-tree", "1794-proc-tree")
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(25 * time.Millisecond) {
-			if out, _ := exec.Command("pgrep", "-g", strconv.Itoa(pgid)).Output(); len(strings.Fields(string(out))) >= 2 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the proc tree never started its TERM-ignoring child")
-			}
-		}
+		b.waitReady(t, "1794-proc-tree", "the proc tree never started its TERM-ignoring child")
 		reaperSignal = func(pid int, sig syscall.Signal) error {
 			if sig == syscall.SIGKILL {
 				return nil

@@ -68,19 +68,19 @@ Both were recorded 2026-12-04, so Phase 1 can start.
 
 ### Acceptance criteria
 
-- [ ] Under `MUXCODE_CODEX_SANDBOX=workspace-write`, a full `./test.sh` run by a Codex agent with the
+- [x] Under `MUXCODE_CODEX_SANDBOX=workspace-write`, a full `./test.sh` run by a Codex agent with the
       test role's launch flags exits 0
-- [ ] A fixture whose refused operation is incidental is fixed, so its test runs and passes under
+- [x] A fixture whose refused operation is incidental is fixed, so its test runs and passes under
       the sandbox rather than being skipped
-- [ ] No test is silently dropped: a test that does not run under the sandbox is reported as skipped
+- [x] No test is silently dropped: a test that does not run under the sandbox is reported as skipped
       with a reason naming the sandbox, and the suite summary shows the count
-- [ ] The sandbox is detected by probing the refused operation, never by an environment marker or
+- [x] The sandbox is detected by probing the refused operation, never by an environment marker or
       `MUXCODE_CODEX_SANDBOX`: with that variable set and the probe succeeding, nothing is skipped
-- [ ] **Negative control:** on the default, unsandboxed road every one of the 27 still runs and
+- [x] **Negative control:** on the default, unsandboxed road every one of the 27 still runs and
       passes — none is skipped there
-- [ ] **Negative control:** a genuine failure in one of those tests still fails the suite under the
+- [x] **Negative control:** a genuine failure in one of those tests still fails the suite under the
       sandbox — the remedy must not turn a real failure into a skip
-- [ ] `docs/configuration.md` states, beside `MUXCODE_CODEX_SANDBOX`, what the suite does under the
+- [x] `docs/configuration.md` states, beside `MUXCODE_CODEX_SANDBOX`, what the suite does under the
       opt-in
 
 ### Key files
@@ -101,37 +101,84 @@ Rewritten 2026-12-04 to the user's decisions.
 
 - [x] Record the user's answers to open Decisions 1 and 2 in this spec and rewrite this phase's
       remaining steps to them — recorded 2026-12-04
-- [ ] Fix the 24 tests whose refused read is `BusActorVerified`'s, so they need no process-table
+- [x] Fix the 24 tests whose refused read is `BusActorVerified`'s, so they need no process-table
       read (MUX-247 observed that `pinProcessTable` does this for the actor tests)
-- [ ] Fix the 3 tests whose refused read is the fixture's own setup probe
-- [ ] The probe: one helper that attempts the refused operation and reports whether the sandbox
+- [x] Fix the 3 tests whose refused read is the fixture's own setup probe
+- [x] The probe: one helper that attempts the refused operation and reports whether the sandbox
       refused it; it reads no environment variable
-- [ ] A test whose fixture needs the refused operation skips by name under a refusing probe, with
+- [x] A test whose fixture needs the refused operation skips by name under a refusing probe, with
       the sandbox in its skip reason; record here which tests, if any, end up on this road
-- [ ] `./test.sh`'s summary counts skips
-- [ ] Negative controls: unsandboxed, none of the 27 is skipped; under the sandbox a forced real
+- [x] `./test.sh`'s summary counts skips
+- [x] Negative controls: unsandboxed, none of the 27 is skipped; under the sandbox a forced real
       failure in one of them still fails; with `MUXCODE_CODEX_SANDBOX` set and the probe
       succeeding, none is skipped
 
 ### Phase 2: Docs
 
-- [ ] `docs/configuration.md`: beside `MUXCODE_CODEX_SANDBOX`, what the suite does under the opt-in
+- [x] `docs/configuration.md`: beside `MUXCODE_CODEX_SANDBOX`, what the suite does under the opt-in
       and which tests it does not run there
 
 ### Phase 3: Integration test
 
 Added to `scripts/test-codex-sandbox-suite.sh`, beside MUX-247's reproduction sections.
 
-- [ ] Test: the sandboxed run exits 0; the fixed tests ran and passed there, and its summary names
+- [x] Test: the sandboxed run exits 0; the fixed tests ran and passed there, and its summary names
       any skipped test with the reason and shows the skip count
-- [ ] **Negative control:** the same run with a forced failure in one of the 27 exits 1
-- [ ] **Negative control:** an unsandboxed run of the same tree skips none of them
-- [ ] A hermetic section that needs no Codex: the probe and the skip logic against a stubbed
+- [x] **Negative control:** the same run with a forced failure in one of the 27 exits 1
+- [x] **Negative control:** an unsandboxed run of the same tree skips none of them
+- [x] A hermetic section that needs no Codex: the probe and the skip logic against a stubbed
       refusal of the probed operation, so the script proves something on a machine without Codex —
       a refusing probe skips with the sandbox named, and the summary counts it
-- [ ] **Negative control**, in that section: with `MUXCODE_CODEX_SANDBOX=workspace-write` set and
+- [x] **Negative control**, in that section: with `MUXCODE_CODEX_SANDBOX=workspace-write` set and
       the probe succeeding, nothing is skipped — the variable is not the signal
-- [ ] Coverage floor raised for these; run the script and record the counts here
+- [x] Coverage floor raised for these; run the script and record the counts here
+
+#### Phase 3 run
+
+`bash scripts/test-codex-sandbox-suite.sh --live`, recorded 2026-12-17 from the run agent's 13:56 reply
+(task `1797533198-spawn-36388e8a-dcab3d68`); plan ran nothing. codex-cli 0.162.1, HEAD 7c7e502 plus this
+spec's uncommitted changes. Exit 0: 24 passed, 0 failed (floor 24), 3 kept, 16 live.
+
+The review then found that case 3's scratch tree could not be built from a clean checkout and missed
+staged changes. It is now built by `snapshot_tree`, with two hermetic checks (floor 26):
+
+| Reply | Run | Result |
+|-------|-----|--------|
+| 14:11 (task `1797534074-spawn-36388e8a-30af76bf`) | `--live` | Exit 1: all 16 live checks passed, but 25 of 26 hermetic ones — the snapshot of a dirty tree failed |
+| 14:11 (task `1797534677-spawn-36388e8a-30e725d1`) | hermetic, after the fix to `snapshot_tree` | Exit 0: 26 passed, 0 failed (floor 26), 3 kept |
+
+**Final run**, on the final script: `--live`, 14:21 reply (task `1797534723-spawn-36388e8a-179417c7`), exit 0:
+26 passed, 0 failed (floor 26), 3 kept, 16 live. The live cases below gave the same results in it.
+
+`scripts/test-test-sh-coverage.sh`, 13:46, after the `test.sh` changes: 38 passed, 0 failed (floor 38).
+
+| Live case | Result |
+|-----------|--------|
+| 1 — sandboxed, `AGENT_ROLE` unset | Exit 0, no failure; all 27 ran and passed; `TestPsListRunnerListsThisProcess` skipped, counted and named in the summary with the sandbox |
+| 2 — sandboxed, `AGENT_ROLE=test` | The same |
+| 3 — sandboxed, scratch clone, `TestExecCancelMidRun`'s assertion inverted | Exit 1; that test is the only failure, not skipped, and the summary names it |
+| Control — unsandboxed | Exit 0; none of the 27 skipped; the probe test ran and passed; 5090 tests, as many as case 1, none cached |
+
+Fixed: 27. On the skip road: one, `TestPsListRunnerListsThisProcess`, a new test of the production
+`ps` reader, not one of the 27.
+
+Earlier live runs the same day:
+
+| Reply | Result |
+|-------|--------|
+| First | Case 1 failed: codex appended the prompt sentence's full stop to the command (the worker's account). The prompt now puts the command on its own line |
+| 13:16 | Exit 0: 23 passed (floor 23), 13 live, before case 3 existed |
+| 13:24, 13:35, 13:45 | Exit 1, one failure each, while case 3 was being built: first its clone could not be made, because `tar` met the spec file this loop had moved |
+
+**Found and fixed here.** `test.sh`'s `failure_details` cleared the failing tests it had collected on any
+`ok` line, so another package's `ok` before the failing package's `FAIL` line left `FAIL bus` naming no
+test, which broke MUX-215's contract. The reset is removed and a hermetic check covers it.
+
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-250-suite-remedy-under-codex-workspace-write-sandbox | 11m | 2026-12-17 14:26 |
 
 ## Out of scope
 
@@ -141,7 +188,13 @@ Added to `scripts/test-codex-sandbox-suite.sh`, beside MUX-247's reproduction se
 
 ## Status
 
-**Backlog — unparked 2026-12-04** on the user's decisions relayed by edit: fix the fixtures where
+Complete — closed out 2026-12-17 at 21/21 by `55-defect-backlog-loop` run
+`1797462593-55-defect-backlog-loop-330a8828` and moved to `completed/`.
+
+Earlier: activated 2026-12-17 by the same run (Defects rank 2; rank 1, MUX-122, is parked) and moved
+to `drafts/`.
+
+Earlier: **unparked 2026-12-04** on the user's decisions relayed by edit: fix the fixtures where
 the refused operation is incidental and skip the rest by name, with the sandbox detected by a
 probe (see "Decisions"). The criteria and Phases 1 and 3 are rewritten to them. Nothing is built:
 the one ticked box is the recording of the decisions.
