@@ -139,38 +139,6 @@ func TestEpicStoryLoopNewStoryBranchesOffMain(t *testing.T) {
 	}
 }
 
-// An unknown outcome with no edge of its own is an unverified hold, which an
-// auto-approved run releases onto the success road (PR #315 review): a push,
-// branch switch or merge nobody saw succeed would be built on. Every git step
-// routes it to a hold auto-approve never passes.
-func TestEpicStoryLoopUnverifiedGitStepsWaitForAPerson(t *testing.T) {
-	g, byID := storyLoop(t)
-	steps := 0
-	for _, n := range g.Nodes {
-		if n.Role != "commit" || n.Action == "pr-read" || n.Action == "comment" {
-			continue
-		}
-		steps++
-		held := false
-		for _, e := range g.Edges {
-			if e.From != n.ID || edgeOutcome(e) != OutcomeUnknown {
-				continue
-			}
-			if gate := byID[e.To]; gate != nil && gate.Type == NodeWaitHuman && gate.NeverAutoApprove {
-				held = true
-			} else {
-				t.Errorf("%s's unknown outcome routes to %s, which auto-approve can pass", n.ID, e.To)
-			}
-		}
-		if !held {
-			t.Errorf("%s has no unknown edge to a never_auto_approve hold", n.ID)
-		}
-	}
-	if steps < 8 {
-		t.Errorf("%d git steps checked, want at least to-main, adopt-branch, create-branch, sync, pr-sync, ship, pr-push and merge", steps)
-	}
-}
-
 // Every started story crosses selected -> branch-lookup exactly once, so its
 // cap is the run's one story budget (PR #315 review: three return edges each
 // capped at 30, and the first story uncounted, allowed far more). No edge may

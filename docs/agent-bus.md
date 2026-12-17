@@ -2381,8 +2381,9 @@ directly: `branch-check` and `create-branch` lead to `refresh`, a condition node
 types). Fresh → `implement`. Stale or unmeasured → `sync-gate` (`wait_human`; its text carries the
 measurement as `${output:refresh}` — behind count, the spec-named files upstream touched, fetch age)
 → `sync` (commit `rebase`: run [`muxcode sync-main`](#muxcode-sync-main) and reply with its output)
-→ `refresh` again (cap 3). A sync that does not complete goes to `sync-conflict` (`wait_human`,
-`${output:sync}`), which a person resolves by hand before approving the re-measure (cap 3).
+→ `refresh` again (cap 3). A sync that does not complete, or whose outcome is unknown, goes to
+`sync-conflict` (`wait_human`, `never_auto_approve`, `${output:sync}`), which a person resolves by hand
+before approving the re-measure (cap 3).
 `loop-check` and `stuck-gate` re-enter the lap through `refresh`, so every phase is measured, and
 each evaluation writes a `branch-freshness` lifecycle row. `graph validate` rejects a template in
 which a `spawn`, or a `send`/`map` to edit, is reachable from `start` or a loop re-entry without
@@ -2390,9 +2391,21 @@ crossing a freshness check — every template carrying a builtin's name (one tha
 included) and any `requires_spec` template, following failure edges too
 ([Architecture](architecture.md#graph-orchestration-control-plane)).
 
+**`50-spec-to-pr` unproven git steps (MUX-259).** A git step that finishes with nothing proving what it
+did has an `unknown` outcome. Each of 50's routes it to a `wait_human` hold marked `never_auto_approve`,
+whose message carries the step's own report:
+
+| Step | Parks at | Approving it |
+|------|----------|--------------|
+| `create-branch` | `create-branch-unverified` | Goes on to `refresh` |
+| `sync` | `sync-conflict` | Measures freshness again |
+| `commit` | `commit-unverified` | Goes on to `tracker-phase-done`. Not `stuck-gate`, which would run the phase again after a commit that may have landed |
+| `push-pr` | `push-pr-unverified` | Goes on to `tracker-pr-opened` |
+
 **The freshness gate in the other builtins (MUX-166 Phase 5, 2026-11-25).** Every builtin that
 implements work carries the same check — `refresh`, `sync-gate`, `sync`, `sync-conflict`, both
-re-measure edges capped at 3 — in front of its worker:
+re-measure edges capped at 3, a failed or unproven sync parking at `sync-conflict` — in front of its
+worker:
 
 | Template | Where | What is measured against `origin/main` |
 |----------|-------|----------------------------------------|
@@ -2596,7 +2609,7 @@ See [Architecture](architecture.md#graph-orchestration-control-plane) for the me
 - **Runtime backstop**: a dispatch carries its run and node id (`Message.GraphRun`/`GraphNode`) and `CheckCommitAuthorityForMessage` reads the **raw** sender, so a git-mutating `daemon` send is judged on the upstream `wait_human` gate's recorded approval; with no provenance, an unreadable run or a hand-forged marker it is refused and logged `commit-authority-refused` — the backstop fails closed, because absence of evidence that a human approved is not evidence of approval. The daemon→edit normalization itself is untouched, so replies still reach edit and non-git daemon sends are unaffected.
 - **Delegated cancel**: when the gate authority names the cancelling agent, `graph cancel` files `graphs/<run>/cancel-request.json` (`ErrCancelDelegated`, `graph-cancel-delegated`, exit 0 "Cancel requested"); the daemon's graph tick (`ProcessCancelRequests`, `bus/cancel_request.go`) consumes it and cancels as that agent only if its **sealed** list names it; a request naming the user, the daemon or an unknown actor is refused (`graph-cancel-refused`).
 - **Workers**: `CheckGraphNodeAuthority` (`bus/graph_authority.go`, at `Send`) refuses a spawn's request to any role:action its still-running run holds as a send node, while peers the run does not own (run, plan, research) stay reachable. A graph spawn worker is persistent — it answers, then idles at its prompt until the next iteration re-seeds it, and `muxcode spawn list|status` show it as `parked` (`SpawnDisplayStatus`); it is not stuck, and `graph cancel` is how work is stopped. Executor redrives skip a busy pane (`graphAgentIdleFn`) — an un-receipted dispatch to a working agent whose listener died was redriven into its running turn twice.
-- **`55-defect-backlog-loop`**: its loop edge is capped by `max_iterations_from_backlog` (the ranked row count of the `Defects — prioritized` table at run creation, `BacklogDefectCount`) and resets every inner loop; its phase loop by `max_iterations_from_active_spec` (the phase count of the spec active when the edge fires — `edgeIterationLimits`; never frozen, since each defect's spec differs). Its nodes never use `${spec}`/`${spec_title}`, which freeze the launch text. The `implement`/`fix` workers verify through the run agent (the phase's `scripts/test-*.sh`), never `go test` — the graph's test node owns the suite. Time limits: see [Node time limits](#node-time-limits) (`nodeTimeoutSecs`, 600 s default).
+- **`55-defect-backlog-loop`**: the defects one run starts are capped by `max_iterations_from_backlog` on `activated → issue-started` (the ranked row count of the `Defects — prioritized` table at run creation, `BacklogDefectCount`), which every started defect crosses once; its two loop edges, `merge → select` and `merge-unverified → select`, reset every inner loop; its phase loop by `max_iterations_from_active_spec` (the phase count of the spec active when the edge fires — `edgeIterationLimits`; never frozen, since each defect's spec differs). Its nodes never use `${spec}`/`${spec_title}`, which freeze the launch text. The `implement`/`fix` workers verify through the run agent (the phase's `scripts/test-*.sh`), never `go test` — the graph's test node owns the suite. Time limits: see [Node time limits](#node-time-limits) (`nodeTimeoutSecs`, 600 s default).
 - **`57-epic-story-loop`**: its loop edge, `tracker-done → select`, is three edges — one per outcome, since the stage is advisory — each resetting every inner loop. The 30-story budget (`storyBudget`) is not on them but on `selected → branch-lookup`, the one edge every started story crosses exactly once and nothing resets; a cap on the return edges gave each outcome its own count and missed the first story. They carry a cap only because a resetting edge must have one. Its phase loop is capped as 55's is. `requires_jira_intent` (a graph field) refuses a launch whose intent is not exactly one Jira key, before any run is created.
 
 #### Branch-derived intent
@@ -2814,19 +2827,36 @@ loop works through existing defects and must not grow the backlog.
 | Finish | `finish` (plan, `defect-loop-done`) | Reached when nothing was activated: `NO-DEFECTS-REMAINING` confirmed exits zero and the run completes; any other report exits non-zero and the run fails |
 | Phase loop | `implement` (spawn) → `build` → `test` → `review` → `update-spec` (plan `verify-spec`) → `phases-left` | Nothing is committed. Failures route to `fix` → `build` (cap 10 per defect); `update-spec` verifies the phase the worker's report covers, not whichever phase is open, and reaches `phases-left` on success, failure **and** unknown — plan's verdict never decides phase routing; `phases-left` (`spec_phases_remaining`, read from the spec file — no reply token) → `implement` (`max_iterations_from_active_spec` — the active defect spec's phase count, read as the edge fires). There is no per-phase gate: a phase that never completes repeats until that cap is exhausted, then the run fails |
 | Close-out | `close-spec` (plan, `spec-complete` guard) | Status `Complete`, move to `completed/`, remove the Defects and In progress rows, renumber ranks, re-point the active spec. A refusal goes to no gate: `close-spec → criteria` (spawn, cap 2 per defect) hands the open items plan reported (`${output:close-spec}`) to the run's worker, which writes what they need or runs the verification they name through the run agent — committing nothing and ticking no box — then `criteria → build` → `test` → `review` → `update-spec` → `phases-left` → `close-spec` again. A refusal past the cap fails the run |
-| Ship | `ship-gate` → `ship` (commit) | The one gate per defect. Branch `<id>-<slug>` carrying the tree, commit, rebase onto `origin/main` (a conflict aborts, never self-resolved), push, PR titled `<id> <spec title>` with `Closes #<issue>` from the spec's Tracking line; a failure parks at `ship-stuck-gate` (retry, cap 2) |
+| Ship | `ship-gate` → `ship` (commit) | The one gate per defect. Branch `<id>-<slug>` carrying the tree, commit, rebase onto `origin/main` (a conflict aborts, never self-resolved), push, PR titled `<id> <spec title>` with `Closes #<issue>` from the spec's Tracking line; a failure or an unknown outcome parks at `ship-stuck-gate` (retry, cap 2) |
 | PR | `ci-watch` → `ci-green` → `read-comments` → `no-comments` | `ci-watch` is shared with `110-pr-merge` (`ciWatchNodeJSON`), the review read with `80-pr-review-fix`. Red CI or an actionable comment goes to `pr-fix` (spawn) → `pr-build` → `pr-test` → `pr-review` → `pr-push` → `pr-reply` → `ci-watch` (caps 4 and 3) |
 | Merge | `merge` (commit) → `select` | `gh pr merge`, branch deleted, `main` pulled, then the next defect |
 
-`merge → select` carries `max_iterations_from_backlog` and resets every inner loop edge, so each
-defect starts with full budgets. It also carries `clears_outputs: ["criteria"]`, so the acceptance
-worker's report from one defect is not handed to the next defect's `update-spec`. Unlike `110-pr-merge` there is no second gate or re-read before the
+**The defect budget** is `max_iterations_from_backlog` on `activated → issue-started`: every started
+defect crosses that edge once and nothing resets it, so one run starts at most as many defects as the
+backlog ranked at its creation, whichever road each merge took (the same shape as 57's cap on
+`selected → branch-lookup`).
+
+`merge → select` and `merge-unverified → select` reset every inner loop edge, so each defect starts
+with full loop budgets. Both carry `clears_outputs: ["criteria"]`, so the acceptance worker's report
+from one defect is not handed to the next defect's `update-spec`. Each also has a
+`max_iterations_from_backlog` of its own, because an edge that resets must be capped; those two counts
+are separate and are not the defect budget. Unlike `110-pr-merge` there is no second gate or re-read before the
 merge: `ship-gate` is approved before the PR exists and covers the unattended ship, PR fixes and
 merge for that one defect.
 
 Launched by the user with `--auto-approve`, the run asks for none of those approvals: the daemon
-releases `ship-gate` and the run's other gates itself, and only `ship-stuck-gate`, `sync-conflict`
-and `pr-sync-conflict` still wait for a person (next section).
+releases `ship-gate` and the run's other gates itself, and only the resolve-by-hand holds still wait for
+a person, every one `never_auto_approve` (next section). Each message carries the step's own report:
+
+| Hold | Parks on | Approving it |
+|------|----------|--------------|
+| `sync-conflict`, `pr-sync-conflict` | A sync that failed, or whose outcome is unknown | Measures freshness again |
+| `ship-stuck-gate` | A ship that failed, or whose outcome is unknown | Retries `ship`, which switches to an existing branch, skips an empty commit and reports an existing PR |
+| `to-main-unverified`, `pr-push-unverified` | That step's unknown outcome only; its failure fails the run | Goes on to `select`, `pr-reply` |
+| `merge-unverified` | `merge`'s unknown outcome only; its failure fails the run | Goes on to `select`, with the resets and cleared outputs of `merge → select`, under the same defect budget. It does not retry the merge: check that the PR merged and the checkout is on `main` first |
+
+Until MUX-259 (2026-12-17) an unknown outcome here took an unverified hold, which the daemon released
+onto the success road.
 
 **`57-epic-story-loop` shape.** Works the stories of one epic that are assigned to the current user
 and not Done, one per lap, from story to merged PR
@@ -2889,7 +2919,7 @@ Two definition fields carry it:
 | Field | On | Meaning |
 |-------|----|---------|
 | `auto_approvable` | The graph | Runs of it may be launched with `--auto-approve`. Of the builtins, `55-defect-backlog-loop` and `57-epic-story-loop` set it. A project or user template opts in the same way |
-| `never_auto_approve` | A `wait_human` node | The gate always waits for a person, even on an auto-approved run. A validation error on any other node type. Set on `ship-stuck-gate` (55, 57), on 57's `merge-stuck-gate` and `<step>-unverified` holds, and on the shared freshness gates `sync-conflict` and `pr-sync-conflict` — approving those means "I resolved it by hand", which the daemon cannot say |
+| `never_auto_approve` | A `wait_human` node | The gate always waits for a person, even on an auto-approved run. A validation error on any other node type. Set on `ship-stuck-gate` (55, 57), on 57's `merge-stuck-gate`, on the `<step>-unverified` holds of 50, 55 and 57, and on the freshness gates `sync-conflict` (50's included) and `pr-sync-conflict` — approving those means "I resolved it by hand", which the daemon cannot say |
 
 What the daemon does on such a run:
 

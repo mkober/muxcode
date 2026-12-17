@@ -48,7 +48,7 @@ var builtinGraphJSON = map[string]string{
     {"id": "refresh", "type": "condition", "conditions": {"branch_behind": {}, "upstream_touches_spec_files": false}},
     {"id": "sync-gate", "type": "wait_human", "message": "The branch is stale against origin/main — ${output:refresh}. Approve syncing: the commit agent fetches origin and rebases onto origin/main (a conflict aborts the rebase and parks the run with the conflict list), then freshness is measured again. Or cancel the run"},
     {"id": "sync", "type": "send", "role": "commit", "action": "rebase", "message": "Sync this branch with main: run muxcode sync-main as one standalone command in the repository and reply with its output verbatim — it fetches origin, rebases with --autostash onto origin/main, aborts a conflicting rebase, keeps uncommitted changes whose restore conflicted in the stash it names, and ends with the EXIT=<n> this node routes on. Do not resolve conflicts, drop a stash, commit or push"},
-    {"id": "sync-conflict", "type": "wait_human", "message": "The sync onto origin/main did not complete — ${output:sync}. Resolve it by hand: fix the conflicting files, leave no rebase in progress and no unmerged paths, and restore and drop any stash the report names. Then approve to measure freshness again, or cancel the run"},
+    {"id": "sync-conflict", "type": "wait_human", "never_auto_approve": true, "message": "The sync onto origin/main did not complete, or finished with nothing proving it did — ${output:sync}. Resolve it by hand: fix the conflicting files, leave no rebase in progress and no unmerged paths, and restore and drop any stash the report names. Then approve to measure freshness again, or cancel the run"},
     {"id": "implement", "type": "spawn", "role": "edit", "message": "Implement the active requirements spec's ${current_phase} (run: ${spec}). The phase is derived from the spec — if it is already complete, verify and report rather than re-implementing. Before reporting, if the phase has an integration script, run it through the run agent (muxcode send run run \"bash scripts/test-<feature>.sh\" --wait — never go test, the graph's test node owns the suite) and quote its counts and its task id", "message_no_open_phase": "No phase of the active requirements spec has an open item (run: ${spec}). ${phase_hold} Implement no new phase: verify the spec against the tree and report what, if anything, is left. Before reporting, if the spec has an integration script, run it through the run agent (muxcode send run run \"bash scripts/test-<feature>.sh\" --wait — never go test, the graph's test node owns the suite) and quote its counts and its task id"},
     {"id": "build", "type": "send", "role": "build", "action": "build", "message": "Run ./build.sh and report results"},
     {"id": "test", "type": "send", "role": "test", "action": "test", "message": "Run the repository's full test suite as one standalone command, nothing chained: ./test.sh if it exists, else make test if the Makefile defines a test target, else the suite command the repo itself uses (pnpm test, pytest, go test ./...). Report results"},
@@ -67,7 +67,10 @@ var builtinGraphJSON = map[string]string{
     {"id": "close-review", "type": "send", "role": "review", "action": "review", "message": "Review the latest changes on this branch"},
     {"id": "close-verify", "type": "send", "role": "plan", "action": "verify-spec", "message": "The active spec's close-out was refused and an acceptance worker has worked the open items. Check off every acceptance criterion and phase step its report below shows met, naming every item that stays open — the close-out is retried next. If the report names a handoff or decision file, read that file and record what it carries. ACCEPTANCE WORKER REPORT: ${output:criteria}"},
     {"id": "final-gate", "type": "wait_human", "message": "All phases complete and the spec closed out (status Complete, moved to completed/, backlog.md updated) — approve committing the close-out with any acceptance work it needed, pushing the branch and creating the PR"},
-    {"id": "push-pr", "type": "send", "role": "commit", "action": "commit", "message": "Stage and commit the spec close-out (the move to docs/requirements/completed/ and the backlog.md update) together with any uncommitted work the close-out's acceptance worker left, then push the branch and create a PR titled exactly \"${spec_title}\" covering every phase of the spec. If the closed-out spec has a **Tracking:** line naming a GitHub issue, put Closes #<that issue number> on its own line in the PR body so the issue links to the PR and closes on merge"}
+    {"id": "push-pr", "type": "send", "role": "commit", "action": "commit", "message": "Stage and commit the spec close-out (the move to docs/requirements/completed/ and the backlog.md update) together with any uncommitted work the close-out's acceptance worker left, then push the branch and create a PR titled exactly \"${spec_title}\" covering every phase of the spec. If the closed-out spec has a **Tracking:** line naming a GitHub issue, put Closes #<that issue number> on its own line in the PR body so the issue links to the PR and closes on merge"},
+    ` + unverifiedStepGate("create-branch", "refresh") + `,
+    ` + unverifiedStepGate("commit", "tracker-phase-done") + `,
+    ` + unverifiedStepGate("push-pr", "tracker-pr-opened") + `
   ],
   "edges": [
     ` + trackerConsentEdges("tracker-started") + `,
@@ -77,11 +80,13 @@ var builtinGraphJSON = map[string]string{
     {"from": "branch-check", "to": "branch-gate", "outcome": "failure"},
     {"from": "branch-gate", "to": "create-branch"},
     {"from": "create-branch", "to": "refresh"},
+    ` + unverifiedStepEdges("create-branch", "refresh") + `,
     {"from": "refresh", "to": "implement"},
     {"from": "refresh", "to": "sync-gate", "outcome": "failure"},
     {"from": "sync-gate", "to": "sync"},
     {"from": "sync", "to": "refresh", "max_iterations": 3},
     {"from": "sync", "to": "sync-conflict", "outcome": "failure"},
+    {"from": "sync", "to": "sync-conflict", "outcome": "unknown"},
     {"from": "sync-conflict", "to": "refresh", "max_iterations": 3},
     {"from": "implement", "to": "build"},
     {"from": "build", "to": "test"},
@@ -98,6 +103,7 @@ var builtinGraphJSON = map[string]string{
     {"from": "commit", "to": "tracker-phase-done"},
     ` + trackerStageEdges("tracker-phase-done", "loop-check") + `,
     {"from": "commit", "to": "stuck-gate", "outcome": "failure"},
+    ` + unverifiedStepEdges("commit", "tracker-phase-done") + `,
     {"from": "stuck-gate", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh"]},
     {"from": "loop-check", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh"]},
     {"from": "loop-check", "to": "close-spec", "outcome": "failure"},
@@ -114,7 +120,8 @@ var builtinGraphJSON = map[string]string{
     {"from": "close-verify", "to": "close-spec", "outcome": "failure"},
     {"from": "close-verify", "to": "close-spec", "outcome": "unknown"},
     {"from": "final-gate", "to": "push-pr"},
-    {"from": "push-pr", "to": "tracker-pr-opened"}
+    {"from": "push-pr", "to": "tracker-pr-opened"},
+    ` + unverifiedStepEdges("push-pr", "tracker-pr-opened") + `
   ]
 }`,
 
@@ -147,7 +154,10 @@ var builtinGraphJSON = map[string]string{
     {"id": "criteria", "type": "spawn", "role": "edit", "message": "Every phase of the active defect spec is done, but its close-out was refused — these items are still open: ${output:close-spec}. Satisfy each one: write the code or test it needs, or run the verification it names through the run agent (muxcode send run run \"bash scripts/test-<x>.sh\" --wait — never go test, the graph's test node owns the suite) and quote its counts and task id. Commit nothing, and never tick a box yourself: plan checks the spec after review. If an item cannot be met, say exactly why. If a build, test or review failed after your last change, fix that too — THE FAILURE TO FIX: ${failure_report}. A defect you find while working is fixed here, in this run, and named in your report — never filed as a new spec or issue: this loop works through the backlog, it does not grow it"},
     {"id": "ship-gate", "type": "wait_human", "message": "Defect fixed, reviewed, green and closed out on the working tree: ${output:close-spec} — approve shipping it unattended: create its branch, commit, rebase onto origin/main, push and open the PR; fix, push and reply to any CI failure or review comment; then, once CI is green with no unresolved comments, merge the PR, delete the branch, update main and move on to the next defect"},
     {"id": "ship", "type": "send", "role": "commit", "action": "commit", "message": "Ship the closed-out defect the active spec names (muxcode spec get): create and switch to a branch named after the spec's filename without .md (its <id>-<slug>), carrying every uncommitted change — if that branch already exists, switch to it. Stage and commit everything uncommitted, the fix and the spec close-out together, with a subject of the spec's id and title (nothing uncommitted = skip the commit). Fetch origin and rebase the branch onto origin/main; on a conflict run git rebase --abort, report the conflicting files and exit non-zero — never resolve a conflict yourself. Push the branch and create a PR titled exactly '<id> <spec title>' — if the spec has a **Tracking:** line naming a GitHub issue, put Closes #<that issue number> on its own line in the PR body. If a PR already exists for the branch, report it instead of creating another. Report the branch, commit sha, PR number and URL"},
-    {"id": "ship-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Shipping the defect failed: ${output:ship} — resolve it (a rebase conflict, a push or PR failure), then approve retrying the commit, rebase, push and PR, or cancel the run"},
+    {"id": "ship-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Shipping the defect failed, or finished with nothing proving it succeeded: ${output:ship} — check the branch, origin and the PR by hand and resolve it (a rebase conflict, a push or PR failure), then approve retrying the commit, rebase, push and PR — the retry switches to an existing branch, skips an empty commit and reports an existing PR — or cancel the run"},
+    ` + unverifiedStepGate("to-main", "select") + `,
+    ` + unverifiedStepGate("pr-push", "pr-reply") + `,
+    ` + unverifiedStepGate("merge", "select") + `,
     ` + ciWatchNodeJSON + `,
     {"id": "ci-green", "type": "condition", "conditions": {"output_token": "CI-GREEN"}},
     ` + prReviewReadNodesJSON + `,
@@ -167,8 +177,9 @@ var builtinGraphJSON = map[string]string{
     {"from": "on-main", "to": "main-gate", "outcome": "failure"},
     {"from": "main-gate", "to": "to-main"},
     {"from": "to-main", "to": "select"},
+    ` + unverifiedStepEdges("to-main", "select") + `,
     {"from": "select", "to": "activated"},
-    {"from": "activated", "to": "issue-started"},
+    {"from": "activated", "to": "issue-started", "max_iterations_from_backlog": true},
     ` + trackerStageEdges("issue-started", "refresh") + `,
     {"from": "activated", "to": "finish", "outcome": "failure"},
     ` + freshnessCheckEdges("", "implement") + `,
@@ -192,6 +203,7 @@ var builtinGraphJSON = map[string]string{
     {"from": "ship", "to": "issue-pr-opened"},
     ` + trackerStageEdges("issue-pr-opened", "ci-watch") + `,
     {"from": "ship", "to": "ship-stuck-gate", "outcome": "failure"},
+    {"from": "ship", "to": "ship-stuck-gate", "outcome": "unknown"},
     {"from": "ship-stuck-gate", "to": "ship", "max_iterations": 2},
     {"from": "ci-watch", "to": "ci-green"},
     {"from": "ci-green", "to": "read-comments"},
@@ -208,8 +220,11 @@ var builtinGraphJSON = map[string]string{
     {"from": "pr-review", "to": "pr-push"},
     {"from": "pr-review", "to": "pr-fix", "outcome": "failure"},
     {"from": "pr-push", "to": "pr-reply"},
+    ` + unverifiedStepEdges("pr-push", "pr-reply") + `,
     {"from": "pr-reply", "to": "ci-watch", "max_iterations": 3},
-    {"from": "merge", "to": "select", "max_iterations_from_backlog": true, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch"], "clears_outputs": ["criteria"]}
+    {"from": "merge", "to": "select", ` + nextDefectEdgeAttrs + `},
+    {"from": "merge", "to": "merge-unverified", "outcome": "unknown"},
+    {"from": "merge-unverified", "to": "select", ` + nextDefectEdgeAttrs + `}
   ]
 }`,
 
@@ -765,15 +780,26 @@ func storyStageNode(id, work string) string {
 	return `{"id": "` + id + `", "type": "send", "role": "plan", "action": "jira-write", "advisory": true, "message": "` + storyStageRules + work + `"}`
 }
 
-// unverifiedStepGate is the resolve-by-hand hold a git step of the epic story
-// loop parks at when it finishes with no authoritative result. Without its
-// unknown edge (unverifiedStepEdges) that outcome becomes an unverified hold,
-// which auto-approve releases onto the success road — past a push, branch
-// switch or pull nobody saw succeed. It is never_auto_approve, so a person
+// unverifiedStepGate is the resolve-by-hand hold a git step of 50, 55 or 57
+// parks at when it finishes with no authoritative result and has no fitting
+// failure hold to share (MUX-259). Without its unknown edge
+// (unverifiedStepEdges) that outcome becomes an unverified hold, which
+// auto-approve releases onto the success road — past a push, branch switch,
+// commit or merge nobody saw succeed. It is never_auto_approve, so a person
 // checks the checkout and approves going on to next.
 func unverifiedStepGate(step, next string) string {
 	return `{"id": "` + step + `-unverified", "type": "wait_human", "never_auto_approve": true, "message": "The ` + step + ` step finished with nothing proving what it did: ${output:` + step + `}. Check the checkout and origin by hand and finish or undo the step, then approve going on to ` + next + `, or cancel the run"}`
 }
+
+// nextDefectEdgeAttrs are the attributes of every edge 55-defect-backlog-loop
+// takes to its next defect — after a merge, or after a person resolves an
+// unproven one — starting the next defect's loops afresh. A resetting edge
+// must carry a cap of its own, but these caps are not the run's budget: two
+// return edges count one budget each, so alternating them would allow twice
+// the backlog (MUX-259 review). The budget is the backlog cap on
+// activated -> issue-started, which every started defect crosses exactly once
+// and nothing resets.
+const nextDefectEdgeAttrs = `"max_iterations_from_backlog": true, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch"], "clears_outputs": ["criteria"]`
 
 // unverifiedStepEdges routes step's unknown outcome to its hold, and the hold
 // to next.
@@ -894,13 +920,17 @@ func trackerStageEdges(id, next string) string {
 // the run's grant when the run fails or parks for a person (sendTrackerNotice).
 const trackerNoticeJSON = `"tracker_notice": "Keep the tracker in step under the run's tracker consent: comment on the story and on its GitHub issue that this run has stopped and needs a person — no status change. Tracker items: ${output:tracker-resolve}. A failed write: report its exact output.",`
 
-// freshnessCheckEdges wires freshnessCheckNodes(p, …) to the work it guards.
+// freshnessCheckEdges wires freshnessCheckNodes(p, …) to the work it guards. A
+// sync with no authoritative result parks at sync-conflict, as a failed one
+// does (MUX-259): an unknown outcome with no edge is an unverified hold, which
+// auto-approve releases onto the success road.
 func freshnessCheckEdges(p, work string) string {
 	return `{"from": "` + p + `refresh", "to": "` + work + `"},
     {"from": "` + p + `refresh", "to": "` + p + `sync-gate", "outcome": "failure"},
     {"from": "` + p + `sync-gate", "to": "` + p + `sync"},
     {"from": "` + p + `sync", "to": "` + p + `refresh", "max_iterations": 3},
     {"from": "` + p + `sync", "to": "` + p + `sync-conflict", "outcome": "failure"},
+    {"from": "` + p + `sync", "to": "` + p + `sync-conflict", "outcome": "unknown"},
     {"from": "` + p + `sync-conflict", "to": "` + p + `refresh", "max_iterations": 3}`
 }
 

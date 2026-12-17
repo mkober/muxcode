@@ -47,6 +47,28 @@ func mustTemplate(t *testing.T, name string) *Graph {
 	return g
 }
 
+// conflictReachedOnlyByAnUnfinishedSync asserts a sync's conflict hold is
+// entered from that sync alone, both when it failed and when nothing proved
+// its outcome (MUX-259) — an unproven sync with no edge of its own would take
+// the unverified hold, which auto-approve releases onto the success road.
+func conflictReachedOnlyByAnUnfinishedSync(t *testing.T, g *Graph, conflict, sync string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, e := range g.Edges {
+		if e.To != conflict {
+			continue
+		}
+		if o := edgeOutcome(e); e.From != sync || (o != OutcomeFailure && o != OutcomeUnknown) {
+			t.Errorf("%s: %s reachable from %s (%s) — only %s's failure or unknown outcome may reach it", g.Name, conflict, e.From, o, sync)
+		} else {
+			seen[o] = true
+		}
+	}
+	if !seen[OutcomeFailure] || !seen[OutcomeUnknown] {
+		t.Errorf("%s: %s must be reached from %s on both failure and unknown, got %v", g.Name, conflict, sync, seen)
+	}
+}
+
 // onlyReachedFrom asserts every edge into node comes from `from` on outcome.
 func onlyReachedFrom(t *testing.T, g *Graph, node, from, outcome string) {
 	t.Helper()
@@ -136,7 +158,7 @@ func TestSpecToPRImplementsOnlyAfterFreshnessCheck(t *testing.T) {
 	}
 	onlyReachedFrom(t, g, "sync-gate", "refresh", OutcomeFailure)
 	onlyReachedFrom(t, g, "sync", "sync-gate", OutcomeSuccess)
-	onlyReachedFrom(t, g, "sync-conflict", "sync", OutcomeFailure)
+	conflictReachedOnlyByAnUnfinishedSync(t, g, "sync-conflict", "sync")
 	if s := g.node("sync"); s.Role != "commit" || s.Action != "rebase" || !NodeRequiresGate(s) ||
 		!strings.Contains(s.Message, "muxcode sync-main") {
 		t.Errorf("sync = %s/%s (gated %v), want a gated commit/rebase running muxcode sync-main", s.Role, s.Action, NodeRequiresGate(s))
@@ -179,7 +201,7 @@ func TestWidenedTemplatesWorkOnlyAfterFreshnessCheck(t *testing.T) {
 		}
 		onlyReachedFrom(t, g, gate, check, OutcomeFailure)
 		onlyReachedFrom(t, g, sync, gate, OutcomeSuccess)
-		onlyReachedFrom(t, g, conflict, sync, OutcomeFailure)
+		conflictReachedOnlyByAnUnfinishedSync(t, g, conflict, sync)
 		if s := g.node(sync); s.Role != "commit" || s.Action != "rebase" || !NodeRequiresGate(s) ||
 			!strings.Contains(s.Message, "muxcode sync-main") {
 			t.Errorf("%s: %s = %s/%s, want a gated commit/rebase running muxcode sync-main", c.name, sync, s.Role, s.Action)
@@ -489,8 +511,9 @@ func TestDefectBacklogLoopTemplate(t *testing.T) {
 	for _, r := range outer.ResetsIterations {
 		resets[r] = true
 	}
+	runWide := map[string]bool{"merge->select": true, "merge-unverified->select": true, "activated->issue-started": true} // MUX-259: the roads to the next defect, and the budget
 	for _, e := range g.Edges {
-		if e.Capped() && e.From+"->"+e.To != "merge->select" && !resets[e.From+"->"+e.To] {
+		if e.Capped() && !runWide[e.From+"->"+e.To] && !resets[e.From+"->"+e.To] {
 			t.Errorf("merge->select does not reset %s->%s — the next defect would start on this one's spent budget", e.From, e.To)
 		}
 	}

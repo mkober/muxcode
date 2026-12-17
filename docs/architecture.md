@@ -917,7 +917,7 @@ when launching the run, and the daemon then releases each gate on that run under
 | The release | The gate parks first (`graph-gate-pending`), then `autoReleaseGate` writes the approval through `writeGateApproval` — the same audit row and marker, on one clock reading, as a person's. It is logged `graph-gate-approved` and announced to edit as an event; no `graph-approval` request is sent. A failed write logs `graph-auto-approve-failed` and edit is asked instead |
 | One check for both roads | `approvalDenial` judges an `auto-approve` marker by `autoApproveDenial` in place of `CheckGateApprovalAuthority`, then requires the matching `graph-gate-approved` row as for anyone. The commit and tracker-write backstop (`checkGraphGatedDispatch`) reads the same function, so it accepts these approvals and nothing looser |
 | Nobody can be `auto-approve` | `CheckGateApprovalAuthority` refuses that actor whatever `MUXCODE_GATE_AUTHORITY_ROLES` lists — an agent launched with `AGENT_ROLE=auto-approve` does not pass for the daemon |
-| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": `ship-stuck-gate` (55, 57), 57's `merge-stuck-gate` and `<step>-unverified` holds, and the shared freshness gates `sync-conflict` and `pr-sync-conflict` |
+| `never_auto_approve` | A `wait_human` node field (`autoApprovesGate`); a validation error on any other node type. Set where approving means "I resolved it by hand": `ship-stuck-gate` (55, 57), 57's `merge-stuck-gate`, the `<step>-unverified` holds of 50, 55 and 57, and the freshness gates `sync-conflict` (50's included) and `pr-sync-conflict` |
 | Unverified holds | `holdReleaseAllowed` adds the daemon on an auto-approved run to the user and the opted-in roles; the hold is still raised, logged (`graph-unverified-hold`) and audited on release |
 
 What it removes is what the user asked to remove: on such a run the commit, push, PR and merge
@@ -1462,8 +1462,9 @@ The first two fixed this way are recorded in MUX-251 (the private tmux socket le
 MUX-252 (`graph-failed`).
 
 **The defect loop: one gate per defect.** `55-defect-backlog-loop` wraps the phase loop in an outer
-loop over the backlog's prioritized defects, `merge → select`, capped by
-`max_iterations_from_backlog`. It differs from `50-spec-to-pr` in three deliberate ways:
+loop over the backlog's prioritized defects: `merge → select`, or `merge-unverified → select` once a
+person resolves an unproven merge. The number of defects is capped on `activated → issue-started`
+(`max_iterations_from_backlog`), which every started defect crosses once and nothing resets. It differs from `50-spec-to-pr` in three deliberate ways:
 
 - **Work happens on `main`'s working tree, uncommitted.** There is no per-phase commit and so no
   per-phase gate; the branch is created only at ship time, carrying the tree. A checkout that is not
@@ -1471,7 +1472,8 @@ loop over the backlog's prioritized defects, `merge → select`, capped by
 - **The gates were not removed, they were collapsed.** Every commit-role node still needs an upstream
   `wait_human` and approval is single-use, so each lap of the outer loop asks exactly once, at
   `ship-gate`, which dominates `ship`, `pr-push`, `pr-reply` and `merge`. The other two gates
-  (`main-gate`, `ship-stuck-gate`) are reached only on failure. A refused close-out has no gate:
+  (`main-gate`, `ship-stuck-gate`) are reached only on failure, or for `ship-stuck-gate` on an unproven
+  ship; the `<step>-unverified` holds only on an unproven step (MUX-259, below). A refused close-out has no gate:
   `close-spec → criteria` (cap 2 per defect, reset by `merge → select`) sends the open items to the
   run's worker and re-enters the phase loop at `build`, so the items are worked and re-verified
   before `close-spec` is asked again; a refusal past the cap fails the run.
@@ -1523,9 +1525,13 @@ loop, close-out and PR side, and differs where a story differs from a defect:
   push each missed a case (MUX-258, Phase 5 record). Only a branch origin lacks is rebased. The cost is
   merge commits from `main` on the story's branch.
 - **An unknown outcome never counts as success.** A git step with no authoritative result would
-  otherwise take an unverified hold, which `--auto-approve` releases onto the success road. Each of
-  57's git steps therefore routes `unknown` to a `never_auto_approve` hold of its own; the list is in
-  [Agent Bus CLI](agent-bus.md#muxcode-graph).
+  otherwise take an unverified hold, which `--auto-approve` releases onto the success road. Each git
+  step of 57, and since MUX-259 of `50-spec-to-pr` and `55-defect-backlog-loop`, therefore routes
+  `unknown` to a `never_auto_approve` hold: the step's resolve-by-hand gate where one fits, else a
+  `<step>-unverified` hold that goes on to the step's success target. The lists are in
+  [Agent Bus CLI](agent-bus.md#muxcode-graph). 50 is not `auto_approvable`; the mark keeps its holds safe
+  in a copy that is. The other templates' git steps have no `unknown` edge, apart from the shared
+  freshness `sync` in 60, 80 and 90.
 - **One story per tracker stage.** The grant lists the whole epic, so the grant alone would not stop
   a stage writing to the wrong story. Each stage names `story=${active_story}`, read from the active
   doc's filename, and never interpolates the resolve or selection report. It names
@@ -1622,7 +1628,7 @@ had written "8 behind" into the spec that morning — prose no instrument read. 
 | `BranchFreshness(repo, spec)` (`bus/branch_freshness.go`) | `git fetch origin +refs/heads/main:refs/remotes/origin/main` (30 s timeout; the explicit forced refspec so a narrowed `remote.origin.fetch` cannot leave a cached ref read as fresh), ahead/behind from `merge-base HEAD origin/main` — never `@{upstream}`, which read 0 behind on that run — and the upstream changes from `diff --name-status --no-renames -z` (a moved file reads deleted; paths literal), intersected with `SpecNamedFiles`: the Key files table's first column plus the current phase's backticked paths. With **no active spec** (60, 80 and 90 hold none) the overlap is measured against the files the branch itself changes since the merge base — tracked files differing from the base, committed, staged or not, plus untracked files git does not ignore (`branchChangedFiles`) — so it neither gates every run as unmeasured nor passes an overlap it never measured; `Freshness.OverlapSource` (`spec` \| `branch`) records which, and the summary then reads "upstream touches files this branch changes" rather than "spec files" |
 | Verdict | Stale on any overlap, whatever the count; with none, stale at `MUXCODE_FRESHNESS_MAX_BEHIND` (5) behind |
 | Fails closed (`Freshness.Unmeasured`) | A failed fetch, no merge base, a diff that cannot be listed, an unreadable spec, a fetch older than `MUXCODE_FRESHNESS_MAX_FETCH_AGE`, unmerged paths or a rebase in progress — each reads stale, never fresh |
-| `50-spec-to-pr` | `branch-check`/`create-branch` → `refresh` (condition: `branch_behind {}`, `upstream_touches_spec_files false`) → `implement`, or → `sync-gate` (`wait_human`, text carrying `${output:refresh}`) → `sync` (commit `rebase`, running `muxcode sync-main`) → `refresh` (cap 3), or on a failed sync → `sync-conflict` (`wait_human`, `${output:sync}`) → `refresh` (cap 3). `loop-check` and `stuck-gate` re-enter through `refresh`, resetting `fix->build`, `sync->refresh` and `sync-conflict->refresh`, so a run that goes stale mid-way parks too. A re-entered `sync-gate` needs a fresh approval (MUX-132) |
+| `50-spec-to-pr` | `branch-check`/`create-branch` → `refresh` (condition: `branch_behind {}`, `upstream_touches_spec_files false`) → `implement`, or → `sync-gate` (`wait_human`, text carrying `${output:refresh}`) → `sync` (commit `rebase`, running `muxcode sync-main`) → `refresh` (cap 3), or on a failed or unproven sync → `sync-conflict` (`wait_human`, `${output:sync}`) → `refresh` (cap 3). `loop-check` and `stuck-gate` re-enter through `refresh`, resetting `fix->build`, `sync->refresh` and `sync-conflict->refresh`, so a run that goes stale mid-way parks too. A re-entered `sync-gate` needs a fresh approval (MUX-132) |
 | Every other builtin that implements work (Phase 5, 2026-11-25) | The same four nodes, built once by `freshnessCheckNodes`/`freshnessCheckEdges` (`bus/graph_templates.go`) with an id prefix: `<p>refresh` (the same two conditions), `<p>sync-gate` (`wait_human`, `${output:<p>refresh}`), `<p>sync` (commit `rebase`, `muxcode sync-main`), `<p>sync-conflict` (`wait_human`, `${output:<p>sync}`); `sync → refresh` and `sync-conflict → refresh` capped at 3. **`55-defect-backlog-loop`** carries two: `activated` → `refresh` → `implement`, measuring `main` itself against `origin/main`, re-crossed on every phase (`phases-left` → `refresh`, capped by `max_iterations_from_active_spec`, resetting both sync loops) and on every new defect; and, on the PR side, `ci-green` and `no-comments` fail into `pr-refresh` → `pr-fix`, measuring the defect's PR branch. `merge` → `select` resets all four sync loops. **`60-integration-suite`**: `suite-failed` → `refresh` → `fix`, the current branch. **`80-pr-review-fix`** and **`90-ci-fix`**: `fix-gate` → `refresh` → `fix`, the PR branch; their push nodes (and 55's `pr-push`) push with `--force-with-lease` if a sync rebased the branch. No added node sets `timeout_secs` and none is a spawn — the sync sends run on the 600 s default, as 50's does |
 | Evidence | One `branch-freshness` lifecycle row per evaluation — info when fresh, warn when stale — naming the run and the numbers. A freshness condition records its summary as node output, which is how the gate text carries it; other conditions still record none |
 | `graph validate` (`validateFreshness`) | A node that implements work (`implementsWork`: a `spawn`, or a `send`/`map` to edit) reachable from `start` or from a loop re-entry without crossing a freshness check is an error naming the node. Held to it: every template carrying a **builtin's name** — a user or project template that shadows one included, since it runs in the builtin's place — and any `requires_spec` template; a user template with its own name and no `requires_spec` is not. Every edge is followed, failure edges included, so a worker released by a failing send (60's `suite` → `suite-failed` → `fix`) is held too. A loop re-entry is the target of a capped success edge whose source is not itself a worker: `fix` → `build` is inside the lap its worker already sat behind the check for. Until Phase 5 the rule covered `requires_spec` templates alone (`50-spec-to-pr`) |
