@@ -99,18 +99,19 @@ failure_details() {
 # skip_details <module> — the indented summary lines counting and naming the
 # module's skipped tests, each with the first line its test logged; silent when
 # none skipped. A skip whose reason names the sandbox is always named; other
-# skips fill the lines up to four.
+# skips fill the lines up to four. Reasons are keyed by the test that logged
+# them: `go test -v` prints a subtest's --- SKIP only after its parent ends.
 skip_details() {
   local log="$LOG_DIR/$1.log"
   [ -n "$LOG_DIR" ] && [ -f "$log" ] || return 0
   awk '
-    /^=== / { reason = ""; next }
-    /^[[:space:]]+[^[:space:]]+\.go:[0-9]+: / { if (reason == "") { reason = $0; sub(/^[[:space:]]+/, "", reason) }; next }
+    /^=== (RUN|CONT|NAME) / { cur = $3; next }
+    /^[[:space:]]+[^[:space:]]+\.go:[0-9]+: / { if (cur != "" && !(cur in reason)) { reason[cur] = $0; sub(/^[[:space:]]+/, "", reason[cur]) }; next }
     /^[[:space:]]*--- SKIP: / {
-      line = "  SKIP " $3 (reason ? ": " reason : "")
+      r = ($3 in reason) ? reason[$3] : ""
+      line = "  SKIP " $3 (r != "" ? ": " r : "")
       if (length(line) > 120) line = substr(line, 1, 117) "..."
-      if (reason ~ /sandbox/) sbx[++s] = line; else other[++o] = line
-      reason = ""
+      if (r ~ /sandbox/) sbx[++s] = line; else other[++o] = line
       next
     }
     END {

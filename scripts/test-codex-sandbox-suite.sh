@@ -22,7 +22,8 @@
 #     the module, still fails under the refusal — never a skip
 #   - test.sh, run from a scratch copy with a go stub replaying those real
 #     transcripts, counts and names the skip — still named behind five
-#     ordinary skips; the forced failure's transcript behind those skips, with
+#     ordinary skips; subtest skips go test prints after their parent each
+#     keep their own reason; the forced failure's transcript behind those skips, with
 #     another package's ok line before its FAIL line as `go test ./...` prints
 #     it, is summarised as failed, the skips counted and the failing test named
 #     last; negative control: with no skip the summary carries no skip line
@@ -74,7 +75,7 @@ PASS=0
 FAIL=0
 KEPT_PASS=0
 LIVE_PASS=0
-EXPECTED_PASS=26
+EXPECTED_PASS=27
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq is required"; exit 2; }
 command -v go >/dev/null 2>&1 || { echo "SKIP: go is required"; exit 2; }
@@ -450,6 +451,24 @@ if grep -qx '  skipped 6' <<<"$out" && grep -q "^  SKIP $PROBE_TEST: .*$PROBE_RE
   ok "behind five ordinary skips, the sandbox skip is still named in the summary"
 else
   fail "summary with five ordinary skips ahead of the sandbox one: $(tr '\n' ';' <<<"$out")"
+fi
+cat >"$WORK/subtest-skips.log" <<'EOF'
+=== RUN   TestParent
+=== RUN   TestParent/plain
+    p_test.go:10: an ordinary reason
+=== RUN   TestParent/sbx
+    p_test.go:20: sandbox: the process table is unreadable here (ps: refused)
+--- PASS: TestParent (0.00s)
+    --- SKIP: TestParent/plain (0.00s)
+    --- SKIP: TestParent/sbx (0.00s)
+PASS
+EOF
+out=$(summary_of "$WORK/subtest-skips.log")
+if grep -qx '  SKIP TestParent/sbx: p_test.go:20: sandbox: the process table is unreadable here (ps: refused)' <<<"$out" &&
+  grep -qx '  SKIP TestParent/plain: p_test.go:10: an ordinary reason' <<<"$out"; then
+  ok "subtest skips printed after their parent each keep their own reason, the sandbox one named"
+else
+  fail "summary of deferred subtest skips: $(tr '\n' ';' <<<"$out")"
 fi
 {
   cat "$WORK/many-skips.log"

@@ -147,8 +147,14 @@ staged changes. It is now built by `snapshot_tree`, with two hermetic checks (fl
 | 14:11 (task `1797534074-spawn-36388e8a-30af76bf`) | `--live` | Exit 1: all 16 live checks passed, but 25 of 26 hermetic ones — the snapshot of a dirty tree failed |
 | 14:11 (task `1797534677-spawn-36388e8a-30e725d1`) | hermetic, after the fix to `snapshot_tree` | Exit 0: 26 passed, 0 failed (floor 26), 3 kept |
 
-**Final run**, on the final script: `--live`, 14:21 reply (task `1797534723-spawn-36388e8a-179417c7`), exit 0:
-26 passed, 0 failed (floor 26), 3 kept, 16 live. The live cases below gave the same results in it.
+**Final live run**, on the script as first shipped: `--live`, 14:21 reply (task
+`1797534723-spawn-36388e8a-179417c7`), exit 0: 26 passed, 0 failed (floor 26), 3 kept, 16 live. The live
+cases below gave the same results in it.
+
+**After the PR #320 review**: `test.sh` gives each skipped subtest its own logged reason; before, a subtest
+whose `--- SKIP` line `go test -v` printed after its parent lost it. Hermetic run, 14:49 (task
+`1797536950-spawn-36388e8a-a69f035c`), exit 0: 27 passed, 0 failed (floor 27), 3 kept. The live section
+was not re-run for this change.
 
 `scripts/test-test-sh-coverage.sh`, 13:46, after the `test.sh` changes: 38 passed, 0 failed (floor 38).
 
