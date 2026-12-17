@@ -14,6 +14,12 @@
 # failure "  vet <file:line: finding>" (at most three) — so the failure is named
 # inside the summary, the part a history row's output tail keeps (MUX-215:
 # twice on 2026-11-13 a failure passed on rerun and nothing named the test).
+# A module whose tests skipped any test adds "  skipped <n>" and
+# "  SKIP <test>: <reason>" lines — every skip whose reason names the sandbox,
+# then others up to four lines — so a test that did not run is counted and
+# named: under Codex's workspace-write sandbox a test needing the process
+# table skips (MUX-250). These come before a failed module's log and FAIL
+# lines, keeping the failure last. A run with no skip carries no such line.
 # Each module's full vet and test output is saved to <log dir>/<module>.log;
 # MUXCODE_TEST_LOG_DIR sets the log root (default /tmp/muxcode-test-logs).
 # Exits 0 only when every module passed; 1 on any failure, or when tools/ holds
@@ -61,6 +67,9 @@ go_step() {
 # failure_details <module> <vet|test> — the indented summary lines that name a
 # failure: the log path, then the failing packages and tests (or vet findings)
 # read from the module's log. Short and few, so the summary stays a summary.
+# Failing tests are collected up to their package's FAIL line; another
+# package's "ok" line can land in between under `go test ./...` and must not
+# clear them — it once left "FAIL bus" naming no test (MUX-250).
 failure_details() {
   local log="$LOG_DIR/$1.log" modpath
   [ -n "$LOG_DIR" ] && [ -f "$log" ] || return 0
@@ -81,10 +90,37 @@ failure_details() {
       tests = ""
       next
     }
-    $1 == "ok" { tests = "" }
     END {
       for (i = 1; i <= k && i <= 4; i++) print out[i]
       if (k > 4) print "  ... " (k - 4) " more failing package(s), see the log"
+    }' "$log"
+}
+
+# skip_details <module> — the indented summary lines counting and naming the
+# module's skipped tests, each with the first line its test logged; silent when
+# none skipped. A skip whose reason names the sandbox is always named; other
+# skips fill the lines up to four. Reasons are keyed by the test that logged
+# them: `go test -v` prints a subtest's --- SKIP only after its parent ends.
+skip_details() {
+  local log="$LOG_DIR/$1.log"
+  [ -n "$LOG_DIR" ] && [ -f "$log" ] || return 0
+  awk '
+    /^=== (RUN|CONT|NAME) / { cur = $3; next }
+    /^[[:space:]]+[^[:space:]]+\.go:[0-9]+: / { if (cur != "" && !(cur in reason)) { reason[cur] = $0; sub(/^[[:space:]]+/, "", reason[cur]) }; next }
+    /^[[:space:]]*--- SKIP: / {
+      r = ($3 in reason) ? reason[$3] : ""
+      line = "  SKIP " $3 (r != "" ? ": " r : "")
+      if (length(line) > 120) line = substr(line, 1, 117) "..."
+      if (r ~ /sandbox/) sbx[++s] = line; else other[++o] = line
+      next
+    }
+    END {
+      if (!(s + o)) exit
+      print "  skipped " (s + o)
+      for (i = 1; i <= s; i++) print sbx[i]
+      room = 4 - s; if (room < 0) room = 0; if (room > o) room = o
+      for (i = 1; i <= room; i++) print other[i]
+      if (o > room) print "  ... " (o - room) " more skipped test(s), see the log"
     }' "$log"
 }
 
@@ -101,10 +137,12 @@ for name in "${modules[@]}"; do
     failed=$((failed + 1))
   elif ! go_step "$name" test -v ./...; then
     summary+=("$name: failed (go test)")
+    while IFS= read -r line; do summary+=("$line"); done < <(skip_details "$name")
     while IFS= read -r line; do summary+=("$line"); done < <(failure_details "$name" test)
     failed=$((failed + 1))
   else
     summary+=("$name: passed")
+    while IFS= read -r line; do summary+=("$line"); done < <(skip_details "$name")
     passed=$((passed + 1))
   fi
 done

@@ -313,6 +313,16 @@ Provider comparison:
 
 Changing either changes `codexSandboxArgs`, so the sandbox fingerprint changes and the agent-defs watchdog reloads the running Codex agents onto the new policy after the next install or restart (`TestLaunchSandboxFingerprint_FollowsSandboxArgs`). `scripts/probe-xcode-sandbox.sh` pins `MUXCODE_{BUILD,TEST}_CODEX_SANDBOX=workspace-write` because it measures the opt-in.
 
+**What `./test.sh` does under the opt-in** (`workspace-write` for the test role, [MUX-250](requirements/completed/MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md)). The sandbox refuses process-table reads (`ps`, `pgrep`), which failed 27 `bus` tests until 2026-12-17 ([MUX-247](requirements/completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md)). The full suite now passes there: measured 2026-12-17 with real `codex exec` runs (codex-cli 0.162.1), with `AGENT_ROLE` unset and as the test agent, running the same 5090 tests as an unsandboxed control.
+
+| Tests | Under the sandbox |
+|-------|-------------------|
+| 24 that create or cancel a graph run | Run: they pin the actor (`pinActor(t, "")`), so none reads the process table to learn who is acting |
+| 3 process fixtures (reaper, cleanup) | Run: each checks its setup through a ready marker the holder's command writes, not `ps` or `pgrep` |
+| `TestPsListRunnerListsThisProcess` (`bus/sandbox_probe_test.go`) | Skipped: it tests the production `ps` reader, so it needs the real table. Its reason starts `sandbox: the process table is unreadable here` |
+
+The skip is decided by a probe that runs `ps`, never by an environment variable: with `MUXCODE_CODEX_SANDBOX=workspace-write` set and `ps` readable, nothing is skipped for the sandbox. [`./test.sh`'s summary](integration-tests.md#the-unit-suite-testsh) counts skipped tests.
+
 **Under the `workspace-write` opt-in** — everything below describes it, `codexWorkspaceWriteArgs`, byte-identical to the pre-decision launch — writes inside the workspace succeed, writes outside are refused, and outbound network is **off by default** (DNS resolution fails with `[Errno 8]`). muxcode widens it per role, and only once a role's failure has been observed (`bus/provider_codex.go`):
 
 | Role | Grant | Why |

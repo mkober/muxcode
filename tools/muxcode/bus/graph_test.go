@@ -545,6 +545,7 @@ func TestListGraphTemplatesIncludesBuiltins(t *testing.T) {
 // in-flight task the run does NOT reference must survive — cancel kills
 // only its own (negative control).
 func TestCancelGraphRunExpiresTasks(t *testing.T) {
+	pinActor(t, "")
 	session := "graph-cancel-expiry-test"
 	t.Cleanup(func() { _ = os.RemoveAll(BusDir(session)) })
 	if err := os.MkdirAll(BusDir(session), 0755); err != nil {

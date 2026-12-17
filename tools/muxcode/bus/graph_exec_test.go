@@ -2332,6 +2332,7 @@ func TestExecCappedLoopExhaustion(t *testing.T) {
 }
 
 func TestExecCancelMidRun(t *testing.T) {
+	pinActor(t, "")
 	run := createTestRun(t, linearGraph())
 	step(t, runTestSession, run.ID)
 
@@ -3148,6 +3149,7 @@ func TestExecRetryBelowParallelGateCutRearmsAll(t *testing.T) {
 // clearer message than a failed node — is an open design question recorded on
 // MUX-144, not settled here.
 func TestExecRetryBelowNeverApprovedGateUnaffected(t *testing.T) {
+	pinActor(t, "")
 	g := &Graph{
 		Name:  "t",
 		Start: "a",

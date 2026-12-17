@@ -119,7 +119,7 @@ after the user asked for Phase 1 to be run and shipped. Flagged for the user.
 - [x] `docs/configuration.md` states, beside `MUXCODE_CODEX_SANDBOX`, what the suite does under the
       opt-in — deferred to [MUX-250][mux250]
 
-[mux250]: ../backlog/MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md
+[mux250]: ./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md
 
 ### Key files
 
