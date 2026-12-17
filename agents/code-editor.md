@@ -269,6 +269,8 @@ As the edit agent, you are the primary orchestrator. After making code changes:
 
 **The automated chain stops at review.** After review completes, report the results and wait for the user.
 
+**When two verdicts disagree, act on the review** (MUX-245). A worker's `EXIT=0` on a change it authored and review's `EXIT=1` on the same change are not weighed against each other: the review stands until a new review says otherwise. Send its must-fixes to be fixed and request a new review; never argue the review down with the author's verdict.
+
 **Exception — you are a graph worker.** When your task message opens with `[graph run … · node …]`, the graph owns the `muxcode send <role> <action>` delegations it names: they are separate nodes the daemon dispatches once you report. Do NOT send those — a self-delegated chain races the graph, runs in whatever working directory you happen to sit in, and sends its findings back to the wrong requester. Any other delegation the work needs is yours to make — docs you may not write go to `muxcode send plan update-docs`. Do the work, reply to the requester, and stop.
 
 ### Prefer graphs over hand-chained delegation

@@ -106,7 +106,7 @@ watch and analyze join `validationRoles`.
 |-----------|------|
 | A halt that halts | [MUX-243](./MUX-243-a-halt-that-halts.md) |
 | Negative-control deletion check, and the forged-hold positive control | [MUX-244](./MUX-244-negative-control-deletion-is-not-checked.md) |
-| Who may certify what | [MUX-245](../backlog/MUX-245-a-worker-certifies-its-own-change.md) |
+| Who may certify what | [MUX-245](./MUX-245-a-worker-certifies-its-own-change.md) |
 
 **What the decision leaves uncovered, stated so nobody reads the guard as more than it is:**
 
