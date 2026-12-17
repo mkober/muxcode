@@ -1110,6 +1110,7 @@ func RunAgentLaunchResume(role, sessionID string, reason LaunchReason) error {
 	cfg := ResolveLaunchConfig(role)
 
 	session := BusSession()
+	sessionID = HaltedResume(session, role, sessionID)
 	if sessionID == ResumeAuto {
 		sessionID = findLaunchResumeID(session, cfg)
 	}

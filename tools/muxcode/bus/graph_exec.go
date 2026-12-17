@@ -2011,6 +2011,9 @@ func harvestRunningNode(session string, run *GraphRun, g *Graph, n *Node, st *Gr
 	if (n.Type == NodeSpawn || n.Type == NodeMap) && retryPendingStops(session, run, n, st.TaskID) {
 		return
 	}
+	if n.Type == NodeSend && haltParked(session, run, n, st) {
+		return
+	}
 	if n.TimeoutSec > 0 && st.StartedAt > 0 && now-st.StartedAt > int64(n.TimeoutSec) {
 		reason := explicitTimeoutReason(session, n, st, now)
 		if n.Type == NodeSend {

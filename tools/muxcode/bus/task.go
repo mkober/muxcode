@@ -57,7 +57,10 @@ func TaskPath(session, msgID string) string {
 
 // CreateTask writes a new in-flight task entry, carrying m's graph run and
 // node so a graph dispatch's task records which node owns it.
-// Called by --wait in cmd/send.go after the message is sent.
+// Called by --wait in cmd/send.go after the message is sent. A request a halt
+// already stopped (MUX-243) gets its task born withdrawn, timed out; the check
+// and the write hold the recipient's halt lock, so no halt falls between them.
+// A withdrawal mark that cannot be read is an error and no task is written.
 func CreateTask(session string, m Message, timeout int) error {
 	t := Task{
 		ID:        m.ID,
@@ -70,6 +73,18 @@ func CreateTask(session string, m Message, timeout int) error {
 		Timeout:   timeout,
 		GraphRun:  m.GraphRun,
 		GraphNode: m.GraphNode,
+	}
+	unlock, err := haltLock(session, WindowForRole(m.To))
+	if err != nil {
+		return fmt.Errorf("halt lock: %w", err)
+	}
+	defer unlock()
+	reason, withdrawn, err := haltWithdrawnFor(session, m.ID)
+	if err != nil {
+		return err
+	}
+	if withdrawn {
+		t.Status, t.Withdrawn = TaskTimedOut, reason
 	}
 	return writeTask(session, t)
 }
@@ -112,10 +127,16 @@ const taskCancelledReason = "graph cancel"
 // too (withdrawTask), so neither is read as an ordinary timeout the addressee
 // still owes (PendingWork).
 func cancelTask(session, taskID string) error {
-	if err := expireTaskWith(session, taskID, func(t *Task) { t.Withdrawn = taskCancelledReason }); err != nil {
+	return stopTask(session, taskID, taskCancelledReason)
+}
+
+// stopTask withdraws a task for reason whether it is still in flight (timing
+// it out) or already timed out on its own clock; cancelTask and HaltAgent.
+func stopTask(session, taskID, reason string) error {
+	if err := expireTaskWith(session, taskID, func(t *Task) { t.Withdrawn = reason }); err != nil {
 		return err
 	}
-	return withdrawTask(session, taskID, taskCancelledReason)
+	return withdrawTask(session, taskID, reason)
 }
 
 // withdrawTask records reason as the Withdrawn of a task that timed out on

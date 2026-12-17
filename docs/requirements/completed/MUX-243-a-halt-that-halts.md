@@ -78,24 +78,25 @@ Two things the decisions rest on that Phase 1 still has to measure:
 
 Restated 2026-12-04 to the user's decisions.
 
-- [ ] What survives `muxcode reload <role>`, a daemon health restart and `muxcode resume` is
+- [x] What survives `muxcode reload <role>`, a daemon health restart and `muxcode resume` is
       recorded here from a measurement, per provider: in-flight tasks, inbox rows, graph re-sends,
-      the provider's own session
+      the provider's own session — deferred to
+      [MUX-260](../backlog/MUX-260-measure-halt-and-relaunch-per-provider.md)
 - [x] The five questions above are answered by the user and recorded in a Decisions section —
       2026-12-04
-- [ ] `muxcode halt <role>` stops the role's in-flight tasks, empties its pending inbox and
+- [x] `muxcode halt <role>` stops the role's in-flight tasks, empties its pending inbox and
       interrupts its running turn; the agent is left alive and idle
-- [ ] A subsequent reload does not resurrect the halted work: none of it is kept, delivered or
+- [x] A subsequent reload does not resurrect the halted work: none of it is kept, delivered or
       re-sent
-- [ ] A halt of a role doing a graph run's work parks that run at a gate naming the halt;
+- [x] A halt of a role doing a graph run's work parks that run at a gate naming the halt;
       approving the gate retries the node, and the run can be cancelled instead
-- [ ] `muxcode halt` is accepted from the user and from edit, and refused from any other agent,
+- [x] `muxcode halt` is accepted from the user and from edit, and refused from any other agent,
       naming who asked
-- [ ] A halted Claude role that is relaunched starts a fresh conversation, not `--resume`
-- [ ] A halt is attributable: a lifecycle row naming the actor, the role and what was stopped
-- [ ] Negative control: a reload with no halt keeps and re-sends work exactly as MUX-196 left it
-- [ ] Negative control: a Claude role relaunched with no halt is resumed, as today
-- [ ] Docs: `docs/agent-bus.md` and `CLAUDE.md` describe the halt and how it differs from
+- [x] A halted Claude role that is relaunched starts a fresh conversation, not `--resume`
+- [x] A halt is attributable: a lifecycle row naming the actor, the role and what was stopped
+- [x] Negative control: a reload with no halt keeps and re-sends work exactly as MUX-196 left it
+- [x] Negative control: a Claude role relaunched with no halt is resumed, as today
+- [x] Docs: `docs/agent-bus.md` and `CLAUDE.md` describe the halt and how it differs from
       `graph cancel`, `spawn stop` and `agent-health --stop`
 
 ### Key files
@@ -112,64 +113,126 @@ Restated 2026-12-04 to the user's decisions.
 
 ### Phase 1: Measure and decide
 
-- [ ] Measure what survives each relaunch road for Claude, hook-road Codex and OpenCode, against a
-      scratch daemon; record the table here
 - [x] Put the five questions to the user with that table; record the answers as
       `## Decisions (user, <date>)` and rewrite Phase 2 to them — answered 2026-12-04, ahead of the
       table, and Phase 2 rewritten the same day. If the measurement contradicts a decision, it
       goes back to the user
-- [ ] Record how a running turn is interrupted for each provider and whether the agent is left
-      idle and deliverable; and which relaunch roads must read the halted state
+
+Steps 1 and 3 — the per-provider measurement — are deferred to
+[MUX-260](../backlog/MUX-260-measure-halt-and-relaunch-per-provider.md); see [Deferred](#deferred).
+
+#### Phase 1 record
+
+Recorded 2026-12-16. Claude's `reload` and `kill` rows are measured by `scripts/test-halt.sh`
+against the claude-stub. The other Claude roads, and everything for Codex and OpenCode, are **read
+from the code**, not measured.
+
+| Road | Claude, no halt | Codex / OpenCode, no halt | Halted Claude role |
+|------|-----------------|---------------------------|--------------------|
+| `muxcode reload` | Fresh; unread inbox kept | Fresh; unread inbox kept | Fresh, nothing kept or re-sent (measured) |
+| `muxcode kill` | Resumed | Fresh | Fresh (measured) |
+| Daemon health restart | Resumed | Fresh | Fresh (code) |
+| `muxcode resume` | Resumed | Refused (`ErrResumeRefused`) — not a relaunch road; use `reload` | Fresh (code) |
+| Frozen-agent watchdog | Resumed, through the kill | Not applied — Claude only | Fresh (code) |
+
+- **One check covers every road that relaunches.** Each types `muxcode agent launch`, and
+  `RunAgentLaunchResume` reads the halted state in one place (`HaltedResume`). `muxcode resume` and
+  the frozen-agent watchdog are Claude-only; `muxcode resume` refuses any other provider before it
+  touches the pane.
+- **The interrupt key** is Escape for every provider. The claude-stub is left alive, idle and taking
+  new work. Codex and OpenCode give no idle evidence, so `muxcode halt` on either always exits 1 as
+  "not confirmed stopped", with the tasks and inbox already stopped.
+- **When a halt ends:** when the role is next sent a request other than its own startup or a system
+  action. This is plan's reading of Decision 5, still the user's to correct.
 
 ### Phase 2: The halt
 
 Rewritten 2026-12-04 to the user's decisions.
 
-- [ ] `muxcode halt <role>`: cancel the role's in-flight tasks, empty its pending inbox and
+- [x] `muxcode halt <role>`: cancel the role's in-flight tasks, empty its pending inbox and
       interrupt its running turn, leaving the agent alive and idle
-- [ ] Authority: the user and edit may halt; any other agent is refused, naming who asked
-- [ ] The halted state survives a reload: the stopped work is neither kept nor re-sent
-- [ ] A graph-owned dispatch: the run parks at a gate naming the halt; approval retries the node
-- [ ] A halted Claude role is relaunched fresh, not resumed, by every relaunch road Phase 1 lists
-- [ ] Lifecycle row naming actor, role and the tasks stopped
-- [ ] Negative control: a reload with no halt behaves as before (`test-reload-keeps-dispatch` and
+- [x] Authority: the user and edit may halt; any other agent is refused, naming who asked
+- [x] The halted state survives a reload: the stopped work is neither kept nor re-sent
+- [x] A graph-owned dispatch: the run parks at a gate naming the halt; approval retries the node
+- [x] A halted Claude role is relaunched fresh, not resumed, by every relaunch road Phase 1 lists
+- [x] Lifecycle row naming actor, role and the tasks stopped
+- [x] Negative control: a reload with no halt behaves as before (`test-reload-keeps-dispatch` and
       `test-reload-defers-dispatch` still pass unchanged)
-- [ ] Unit tests: each of the three things stopped; the refusal for another agent; the halted
+- [x] Unit tests: each of the three things stopped; the refusal for another agent; the halted
       work not re-sent; the gate; the fresh relaunch and its control
 
 ### Phase 3: Docs
 
-- [ ] `docs/agent-bus.md`: the command or action, and the table of what each stop mechanism stops
-- [ ] `CLAUDE.md`: one clause under "Keep agents deliverable"
+- [x] `docs/agent-bus.md`: the command or action, and the table of what each stop mechanism stops
+- [x] `CLAUDE.md`: one clause under "Keep agents deliverable"
 
 ### Phase 4: Integration test
 
-- [ ] Create `scripts/test-halt.sh` (hermetic: muxcode and the claude-stub built from the tree, a
+- [x] Create `scripts/test-halt.sh` (hermetic: muxcode and the claude-stub built from the tree, a
       private tmux server, a scratch daemon): a stub agent holding an unread request and one it read
       and never answered is halted → neither is delivered or re-sent afterwards
-- [ ] Halt → `muxcode reload <role>` → the relaunched agent receives none of the halted work
-- [ ] The halted stub is still running after the halt, idle, and takes a new request
-- [ ] A halt sent as another agent is refused and stops nothing
-- [ ] A halt of a role working a graph node parks the run at a gate naming the halt; approving it
+- [x] Halt → `muxcode reload <role>` → the relaunched agent receives none of the halted work
+- [x] The halted stub is still running after the halt, idle, and takes a new request
+- [x] A halt sent as another agent is refused and stops nothing
+- [x] A halt of a role working a graph node parks the run at a gate naming the halt; approving it
       dispatches the node again
-- [ ] A halted Claude stub relaunched is launched without `--resume`; relaunched with no halt, it
+- [x] A halted Claude stub relaunched is launched without `--resume`; relaunched with no halt, it
       is launched with it
-- [ ] Negative control: the same reload with no halt delivers the unread request (MUX-196's keep)
-- [ ] Control: a muxcode built from a scratch copy with the halted check removed lets the reload
+- [x] Negative control: the same reload with no halt delivers the unread request (MUX-196's keep)
+- [x] Control: a muxcode built from a scratch copy with the halted check removed lets the reload
       resurrect the work, which the second test rejects
-- [ ] Coverage floor so a skipped section cannot report green
-- [ ] Run the script and record pass/fail counts in this spec
+- [x] Coverage floor so a skipped section cannot report green
+- [x] Run the script and record pass/fail counts in this spec
+
+#### Phase 4 run
+
+Recorded 2026-12-16 from the run agent's history rows; plan ran nothing.
+
+| Script | Result |
+|--------|--------|
+| `test-halt.sh`, re-run twice on the same code, before and after a docs-only fix (tasks `1797465700-spawn-36388e8a-41914b57`, `1797465946-spawn-36388e8a-3a7e3dcb`) | Both 85 passed, 0 failed, floor 85 |
+| `test-halt.sh`, after the review fixes (task `1797463906-spawn-36388e8a-64d4e057`) | 85 passed, 0 failed, floor 85 |
+| `test-halt.sh`, the run before it (task `1797463763-spawn-36388e8a-b915b40c`) | 83 passed, 2 failed of 85 — section J read spinner rows section H left in the pane; J now runs before H |
+| `test-halt.sh`, before the review fixes (task `1797463058-spawn-36388e8a-29b5182f`) | 79 passed, 0 failed, floor 79 |
+| `test-reload-keeps-dispatch.sh`, unchanged (task `1797463163-spawn-36388e8a-1f2150c7`) | 60 passed, 0 failed, floor 60 |
+| `test-reload-defers-dispatch.sh`, unchanged (task `1797463259-spawn-36388e8a-2ee0b132`) | 46 passed, 0 failed, floor 46 |
+
+The two reload scripts ran before the review fixes and were not re-run after them. On the final
+tree, `./test.sh` passed in both modules and the review had no findings.
+
+Limits: every halt measured was of the claude-stub — no real Claude, Codex or OpenCode agent was
+halted. The script cancels its run only after the halt gate was approved, so cancelling one still
+parked rests on `graph cancel` working on any running run.
+
+### Deferred
+
+User decision 2026-12-16, relayed by edit: the per-provider measurement moves to
+[MUX-260](../backlog/MUX-260-measure-halt-and-relaunch-per-provider.md). The ticks below, and the
+one on the first acceptance criterion, mean handed off, not measured.
+
+- [x] Phase 1, step 1: measure what survives each relaunch road for Claude, hook-road Codex and
+      OpenCode, against a scratch daemon; record the table here — deferred to
+      [MUX-260](../backlog/MUX-260-measure-halt-and-relaunch-per-provider.md)
+- [x] Phase 1, step 3: record how a running turn is interrupted for each provider and whether the
+      agent is left idle and deliverable; and which relaunch roads must read the halted state —
+      deferred to [MUX-260](../backlog/MUX-260-measure-halt-and-relaunch-per-provider.md)
 
 ## Time Tracking
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
 | graph-gate-auto-approve | 3m | 2026-12-10 11:28 |
+| MUX-243-a-halt-that-halts | 1h 34m | 2026-12-16 19:09 |
 
 ## Status
 
-In Progress — activated 2026-12-10 by `55-defect-backlog-loop`'s `select` node. Nothing is built
-yet: the two ticked boxes are the decisions themselves.
+Complete — closed out 2026-12-16 at 34/34 by `55-defect-backlog-loop` run
+`1797462593-55-defect-backlog-loop-330a8828` and moved to `completed/`. 31 items were verified; three,
+the per-provider measurement, are deferred to
+[MUX-260](../backlog/MUX-260-measure-halt-and-relaunch-per-provider.md) on the user's decision of the
+same day.
+
+Earlier: activated 2026-12-10 by `55-defect-backlog-loop`'s `select` node.
 
 Earlier: **unparked 2026-12-04** on the user's decisions relayed by edit: all five design
 questions are answered (see "Decisions"), and the criteria, Phase 2 and Phase 4 are rewritten to

@@ -783,6 +783,112 @@ Lifecycle rows, source `manual` with `(by <actor>)`: `agent-kill` (pid and comma
 `agent-killed` naming the signal that ended it, or `agent-kill-failed`; then the relaunch's own
 rows. The daemon's watchdog writes the same rows with source `daemon` and its evidence.
 
+### `muxcode halt`
+
+```bash
+muxcode halt <role>
+```
+
+Stops a role's work and leaves the agent alive and idle (MUX-243). Before it, "halt" was an
+ordinary bus request the agent could ignore, and a reload handed the work back.
+
+In order:
+
+| Step | What happens |
+|------|--------------|
+| 1. Mark | Writes the halted marker `<bus dir>/halted/<role>.json` — `{at, nonce, by, tasks, inbox}` — first, so a relaunch racing the halt already starts fresh. The nonce tells one halt's marker from the next |
+| 2. Tasks | Withdraws every task the role owes, in flight or timed out on its own clock, with `withdrawn: "halt by <actor>"`. No `cleared_by` is set, so no relaunch re-sends one |
+| 3. Inbox | Removes every row in the role's inbox unread; each delivery is marked expired |
+| 4. Turn | Interrupts the running turn — Escape, then the `C-e` absorber (`TmuxDismissOverlay`) — and waits up to 10 s for the provider to read idle |
+| 5. Record | One `agent-halted` lifecycle row: `<role>: by <actor>; tasks withdrawn […]; inbox removed […]; turn interrupted=yes\|no, idle=yes\|no` |
+
+**Exit status — stopped is not the same as confirmed.** The tasks and the inbox are stopped
+first, whatever happens to the turn. The command then exits 1 ("the running turn was not
+confirmed stopped", `ErrHaltTurnUnconfirmed`) when it cannot confirm the turn ended, with the
+`agent-halted` row carrying `idle=no; incomplete: …`:
+
+| Case | Exit |
+|------|------|
+| The agent read idle within 10 s of the interrupt | 0 |
+| The agent still read as working after 10 s — it ignored the interrupt | 1; the work is stopped |
+| A provider that gives no idle evidence (Codex, OpenCode) | **Always 1**; the work is stopped, and whether the turn ended cannot be read |
+| The interrupt could not be sent | 1; the work is stopped |
+
+Which provider a role has is resolved as `muxcode agent launch` resolves it: the command loads the
+shell config first, and an exported variable such as `MUXCODE_BUILD_CLI` still wins over the file.
+Without the load, a role set to Claude only in the config file could be taken for Codex, and its halt
+reported unconfirmed.
+
+**One lock for a halt and for work delivery.** A halt and the delivery of new work to the role
+take the same per-role lock, `<bus dir>/halted/<role>.lock`, so a request cannot land between a
+halt's steps. A work delivery that cannot take it is **refused** — the send fails, nothing
+reaches the inbox, and `halt-lock-failed` is logged. An unreadable halted
+marker counts as halted — it can only mean a halt.
+
+- **The interrupt is sent under the lock.** No request delivered after the cutoff can start a
+  turn the interrupt would then hit. The idle wait runs outside the lock.
+- **Each removed request is marked withdrawn by id**, at `<bus dir>/halted/withdrawn/<id>`. A
+  task its sender creates for it afterwards is born withdrawn (`CreateTask`), so a `--track`
+  or `--wait` send that raced the halt does not leave a live task behind.
+- **A delivery ledger finds work that has no task yet.** Every work request delivered to a role
+  is appended, under the role's halt lock and **before** its inbox row is written, to
+  `<bus dir>/halted/<role>.ledger` — one
+  `<id> <unix>` line each; past 256 KB, entries older than an hour are trimmed. A halt marks
+  withdrawn every ledger entry of the last hour that has no task and was not removed from the
+  inbox, then empties the ledger. An unreadable ledger or a malformed line makes the halt
+  incomplete (exit 1) and keeps the ledger. A ledger entry that cannot be written **refuses**
+  the delivery (`halt-ledger-failed`): work a halt could not find is never delivered. If the
+  inbox row then fails to append — a full inbox, say — the ledger is truncated back, so a
+  retry is clean. A rolled-back first delivery removes the ledger altogether (absent stays
+  absent), and an empty ledger reads as zero entries, not as a malformed one.
+- **`CreateTask` takes the recipient's halt lock.** Its check and its write happen under it, so
+  a task is published wholly before a halt's cutoff or wholly after — never across it.
+- **A bad withdrawal mark fails closed.** A mark that cannot be read, or that carries no
+  reason, makes `CreateTask` fail without writing a task.
+
+**Who may halt:** the user and edit only (`BusActorVerified`). Any other actor is refused before
+anything changes, with a `halt-refused` row naming who asked. An unknown role, a hosted role
+(halt its host window) and a spawn worker are refused too.
+
+**While the marker stands**, every relaunch road — `reload`, the health restart,
+`muxcode resume`, `muxcode kill`, the frozen-agent watchdog — launches the agent fresh:
+`muxcode agent launch` drops `--resume` and logs `resume-halted`. `muxcode resume` and the
+frozen-agent watchdog are Claude-only roads; `muxcode resume` refuses any other provider before
+touching the pane, so use `muxcode reload` there. The halt ends when the role
+is next sent a request that is not its own startup or a system action (`halt-cleared`).
+
+**A graph run.** A send node whose dispatch was halted neither fails nor is re-sent. The run
+parks at a gate (pending marker reason `halted`, row `graph-halt-hold`) and edit gets one
+`graph-approval` request naming the halt.
+
+| Way out | Effect |
+|---------|--------|
+| `muxcode graph approve <run> <node>` | Retries the node on a fresh dispatch with its full timeout (`graph-halt-released`). The approval is single-use |
+| `muxcode graph cancel <run>` | Ends the run |
+
+`--auto-approve` does not release this gate: it waits for an approval on any run.
+
+The gate is bound to the dispatch that was withdrawn. An approval left over from an earlier
+halt of the same node is purged and the gate raised anew, so it cannot release a later halt.
+Edit's approval request has a stable id and is re-sent only if it was not delivered.
+
+The approved retry is recorded step by step in `<node>.retry`, in the run's approvals
+directory: request sent, task created, node pointed at it. A failed step logs
+`graph-halt-retry-failed` and resumes on the next tick with the same message; an existing task
+is never overwritten.
+
+**What each stop mechanism stops:**
+
+| Mechanism | Scope | Tasks | Inbox | Running turn | Agent process | Relaunch |
+|-----------|-------|-------|-------|--------------|---------------|----------|
+| `muxcode halt <role>` | One role's work | Withdrawn | Emptied | Interrupted | Kept alive, idle | Fresh, nothing re-sent, until next work |
+| `muxcode graph cancel <run>` | One graph run | The run's dispatches withdrawn | Untouched | Untouched | Untouched | n/a |
+| `muxcode spawn stop` | One spawn worker | The worker's | n/a | Ended with the worker | Ended | None |
+| `muxcode agent-health --stop <role>` | Keeps a dead agent down | Untouched | Untouched | n/a | Not restarted | Blocked until `--start` |
+
+Core code: `bus/halt.go` (`HaltAgent`, `CheckHaltAuthority`, `HaltedResume`, `ClearHaltOnWork`),
+`bus/graph_halt.go` (`haltParked`), `cmd/halt.go`. End-to-end test: `scripts/test-halt.sh`.
+
 ### `muxcode delivery-ack`
 
 Roll the **receipt-based delivery cutover** ([delivery-acknowledgement](architecture.md#delivery-tracking)) — now the **default** — on or off at runtime, no daemon restart.
@@ -1957,6 +2063,22 @@ MUX-241's rows — the frozen-agent watchdog, `muxcode kill` and the guard's war
 
 They are described in [Architecture → Frozen-agent watchdog](architecture.md#frozen-agent-watchdog);
 the end-to-end test is `scripts/test-frozen-agent-recovery.sh`.
+
+MUX-243's rows — [`muxcode halt`](#muxcode-halt):
+
+| Source | Event | Level | When |
+|--------|-------|-------|------|
+| (actor) | agent-halted | warn | A halt ran: `<role>: by <actor>; tasks withdrawn [ids]; inbox removed [ids]; turn interrupted=yes\|no, idle=yes\|no`, with `; incomplete: <errors>` when a step failed |
+| (actor) | halt-refused | warn | A halt from anyone but the user or edit, refused before anything changed: `<role>: only the user and edit may halt an agent; <who> asked` |
+| launch | resume-halted | info | A launch of a halted role dropped its `--resume`: `<role>: halted by <actor> — launching fresh, not resuming` |
+| bus | halt-cleared | info | The halt ended because the role was given work: `<role>: halted by <actor>, now given work: <from>→<to>:<action> (<id>)` |
+| daemon | graph-halt-hold | warn | A graph send node's dispatch was halted; the run is parked at a gate and edit asked to approve or cancel |
+| daemon | graph-halt-released | info | That gate was approved and the node dispatched again |
+| daemon | graph-halt-notify-failed | warn | The `graph-approval` request for a halted node could not be sent to edit; retried next tick |
+| daemon | graph-halt-retry-failed | warn | A step of re-dispatching an approved halted node failed; retried next tick |
+| bus | halt-lock-failed | warn | A work delivery could not take the role's halt lock and was refused: `<role>: <action> (<id>): <error>` |
+| bus | halt-ledger-failed | warn | A work delivery's ledger entry could not be written, and the delivery was refused — or the entry could not be taken back after a failed inbox append (`undo:`): `<role>: <action> (<id>): <error>` |
+| bus | halt-clear-failed | warn | The halted marker could not be removed when the role was given work |
 
 **Rotation:** 1000 entries per file (configurable via `MUXCODE_LIFECYCLE_LOG_MAX` env var).
 
