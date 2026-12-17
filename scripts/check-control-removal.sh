@@ -28,10 +28,17 @@
 #          - a block opened by a comment naming a "negative control" after the
 #            file header, running to the next blank line after code
 #
-# Assertion lines: Go `if` conditions, t.Error/Fatal/Fail/Skip calls and
-# assert/require/expect/check/must<Name>( helper calls (a call's first line); bash
-# `if`/`elif`/`[`/`[[` tests, `grep -q`, and ok/fail/pass/check/assert/expect
-# calls. Changes elsewhere in a control (setup, comments) are not flagged.
+# Assertion lines: Go `if` conditions, `else` branches, t.Error/Fatal/Fail/Skip
+# calls and assert/require/expect/check/must<Name>( helper calls (a call's
+# first line), each with its brace depth; bash `if`/`elif`/`else`/`fi`/`[`/`[[`
+# lines, `grep -q`, and ok/bad/fail/pass/check/assert/expect calls. They are
+# compared in order, so moving an assertion into another branch or out of its
+# block is a change. A Go control ends at its own closing brace, found by a
+# scan that skips strings, rune literals, raw strings and comments. Changes
+# elsewhere in a control (setup, comments) are not flagged.
+#
+# Paths are diffed with rename detection off, so a control lost in a renamed
+# file is reported under its old path.
 #
 # The diff is the base (default: merge-base of HEAD and main, else
 # origin/main) against the working tree, untracked files included. Read-only:
@@ -85,17 +92,41 @@ extract_controls() {
     function word(s, w) { return s ~ ("(^|[^A-Za-z0-9_])" w "([^A-Za-z0-9_]|$)") }
     function emit(line) { emitk(key, line) }
     function emitk(k, line) { printf "%s\t%s\t%s\n", k, file, line }
+    function scan(s,   i, n, c, q) {
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (inraw) { if (c == "`") inraw = 0; continue }
+        if (inblk) { if (c == "*" && substr(s, i + 1, 1) == "/") { inblk = 0; i++ }; continue }
+        if (c == "/" && substr(s, i + 1, 1) == "/") return
+        if (c == "/" && substr(s, i + 1, 1) == "*") { inblk = 1; i++; continue }
+        if (c == "`") { inraw = 1; continue }
+        if (c == "\"" || c == "\047") {
+          q = c
+          for (i++; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") i++; else if (c == q) break }
+          continue
+        }
+        if (c == "{") depth++
+        else if (c == "}") depth--
+      }
+    }
     BEGIN { dir = file; sub(/\/[^\/]*$/, "", dir); if (dir == file) dir = "." }
     mode == "go" {
+      instr = inraw || inblk; d = depth; scan($0)
+      if (instr) { if (key != "" && depth <= 0) key = ""; next }
+      if (key != "" && $0 ~ /^func /) key = ""
       if (key != "") {
-        if ($0 ~ /^}/) { key = ""; next }
-        if ($0 ~ /^[ \t]*(} else )?if / || $0 ~ /t\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow|Skip|Skipf)\(/ ||
-            $0 ~ /(^|[^A-Za-z0-9_.])(assert|require|expect|check|must)[A-Z][A-Za-z0-9_]*\(/) emit(norm($0))
+        if ($0 ~ /^[ \t]*(} else )?if / || $0 ~ /^[ \t]*}?[ \t]*else[ \t]*{/ ||
+            $0 ~ /t\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow|Skip|Skipf)\(/ ||
+            $0 ~ /(^|[^A-Za-z0-9_.])(assert|require|expect|check|must)[A-Z][A-Za-z0-9_]*\(/) emit(norm($0) " [depth " d "]")
+        if (depth <= 0) key = ""
         next
       }
       if ($0 ~ /^\/\//) { if ($0 ~ /^\/\/[ \t]*muxcode:control([ \t]|$)/) tagged = 1; next }
       if (tagged && match($0, /^func Test[A-Za-z0-9_]*\(/)) {
         key = dir "/" substr($0, 6, RLENGTH - 6); emit("@present")
+        depth = 0; inraw = 0; inblk = 0; scan($0)
+        if (depth <= 0) key = ""
       }
       tagged = 0; next
     }
@@ -128,8 +159,8 @@ extract_controls() {
       if ($0 ~ /\\$/) { cont = cont substr($0, 1, length($0) - 1) " "; next }
       line = norm(cont $0); cont = ""; code = 1; opening = 0
       if (bkey != "") bcode = 1
-      if (line ~ /^(if|elif|while) / || line ~ /\[\[? / || line ~ /grep -q/ ||
-          word(line, "(ok|fail|pass|check|assert[a-z_]*|expect[a-z_]*)")) {
+      if (line ~ /^(if|elif|while) / || line ~ /^(else|fi)([ ;]|$)/ || line ~ /\[\[? / || line ~ /grep -q/ ||
+          word(line, "(ok|bad|fail|pass|check|assert[a-z_]*|expect[a-z_]*)")) {
         if (key != "") emit(line)
         if (bkey != "") emitk(bkey, line)
       }
@@ -142,7 +173,7 @@ extract_controls() {
   '
 }
 
-git diff --name-only "$BASE" -- > "$TMP/changed" || die "git diff against $BASE failed"
+git diff --name-only --no-renames "$BASE" -- > "$TMP/changed" || die "git diff against $BASE failed"
 git ls-files --others --exclude-standard >> "$TMP/changed" || die "git ls-files failed"
 sort -u "$TMP/changed" > "$TMP/sorted" || die "sorting the changed files failed"
 grep -E '(_test\.go|(^|/)scripts/test-[^/]*\.sh)$' "$TMP/sorted" > "$TMP/files"
@@ -164,8 +195,8 @@ done < "$TMP/files"
 
 awk -F '\t' '
   function count(arr, p) { return (p in arr) ? arr[p] : 0 }
-  FILENAME == ARGV[1] { okey[$1] = $2; oc[$1 SUBSEP $3]++; next }
-  { nkey[$1] = $2; nc[$1 SUBSEP $3]++ }
+  FILENAME == ARGV[1] { okey[$1] = $2; oc[$1 SUBSEP $3]++; if ($3 != "@present") os[$1, ++on[$1]] = $3; next }
+  { nkey[$1] = $2; nc[$1 SUBSEP $3]++; if ($3 != "@present") ns[$1, ++nn[$1]] = $3 }
   END {
     for (k in nkey) if (!(k in okey)) added[k] = nkey[k]
     for (k in okey) if (!(k in nkey)) removed[k] = okey[k]
@@ -180,7 +211,11 @@ awk -F '\t' '
       diff = ""
       for (p in oc) { split(p, kp, SUBSEP); if (kp[1] == k && count(oc, p) > count(nc, p)) diff = diff "\n    - " kp[2] }
       for (p in nc) { split(p, kp, SUBSEP); if (kp[1] == k && count(nc, p) > count(oc, p)) diff = diff "\n    + " kp[2] }
-      if (diff != "") { printf "MUST-FIX control-changed %s (%s): assertion lines differ%s\n", k, nkey[k], diff; must++ }
+      if (diff != "") { printf "MUST-FIX control-changed %s (%s): assertion lines differ%s\n", k, nkey[k], diff; must++; continue }
+      for (i = 1; i <= count(on, k); i++) if (os[k, i] != ns[k, i]) {
+        printf "MUST-FIX control-changed %s (%s): assertion order or nesting differs at assertion %d\n    - %s\n    + %s\n", k, nkey[k], i, os[k, i], ns[k, i]
+        must++; break
+      }
     }
     printf "CONTROLS: %d must-fix\n", must + 0
     exit (must > 0)

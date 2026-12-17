@@ -150,7 +150,8 @@ Recorded 2026-12-16 from the run agent's history rows; plan ran nothing.
 
 | Script | Result |
 |--------|--------|
-| `test-control-removal-check.sh`, final tree, with `muxcode:control-end` (2026-12-16 20:14) | 47 passed, 0 failed, floor 47 |
+| `test-control-removal-check.sh`, after the PR #318 review fixes: branch and nesting order, raw strings, renames (2026-12-17) | 56 passed, 0 failed, floor 56 |
+| `test-control-removal-check.sh`, tree at close-out, with `muxcode:control-end` (2026-12-16 20:14) | 47 passed, 0 failed, floor 47 |
 | `test-control-removal-check.sh`, with the new script forms and the section I fix (2026-12-16 20:11) | 45 passed, 0 failed, floor 45 |
 | `test-control-removal-check.sh`, after the first review's fixes (task `1797469335-spawn-36388e8a-ffe82303`) | 37 passed, 0 failed, floor 37 |
 | `test-control-removal-check.sh`, before them (task `1797469014-spawn-36388e8a-f0309659`) | 30 passed, 0 failed, floor 30 |

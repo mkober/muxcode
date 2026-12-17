@@ -74,17 +74,19 @@ control":
 
 A comment in the file header never counts: when the header names a control that its section does not,
 tag the section. On 2026-12-16 the check recognised 195 script controls — 113 sections, 64 check lines
-and 18 blocks — not counting its own test script.
+and 18 blocks — not counting its own test script, which carries 26 more (the 221 its section I reports on
+2026-12-17).
 
 **The check.** `bash scripts/check-control-removal.sh [--base <rev>]` compares the base with the
 working tree, untracked files included, over the changed `*_test.go` and `scripts/test-*.sh` files. The
 base defaults to the merge-base of HEAD and `main`, else `origin/main`. It changes nothing in the
-checkout (git and awk only).
+checkout (git and awk only). Paths are collected with rename detection off (`--no-renames`), so a
+control lost in a renamed test file is reported under its old path.
 
 | Output | Meaning |
 |--------|---------|
 | `MUST-FIX control-removed <key> (<file>)` | Deleted, renamed or untagged, and no tagged control added in the diff is left to pair with it |
-| `MUST-FIX control-changed <key> (<file>)` | Its assertion lines differ, listed as `- old` and `+ new` |
+| `MUST-FIX control-changed <key> (<file>)` | Its assertion lines differ, listed as `- old` and `+ new`; or the same lines come in another order, reported as `assertion order or nesting differs` at the first one out of place |
 | `REPLACED <key> (<file>) by <new key>` | Removed, and paired with a tagged control the diff adds — one for one, the same file preferred. A removal left unpaired is a must-fix |
 | `CONTROLS: <n> must-fix` | The total |
 
@@ -97,12 +99,20 @@ cannot read. On exit 2 it prints no `CONTROLS:` line, so a failure never reads a
 
 | Where | Lines compared |
 |-------|----------------|
-| Go | `if` conditions; `t.Error`, `Errorf`, `Fatal`, `Fatalf`, `Fail`, `FailNow`, `Skip` and `Skipf` calls; helper calls named `assert…`, `require…`, `expect…`, `check…` or `must…` followed by a capital, such as `assertHeld(` |
-| Scripts | `if`, `elif`, `while`, `[` and `[[` tests, `grep -q`, and the words `ok`, `fail`, `pass`, `check`, `assert*` and `expect*` |
+| Go | `if` conditions; `else` branches; `t.Error`, `Errorf`, `Fatal`, `Fatalf`, `Fail`, `FailNow`, `Skip` and `Skipf` calls; helper calls named `assert…`, `require…`, `expect…`, `check…` or `must…` followed by a capital, such as `assertHeld(`. Each line carries its brace depth |
+| Scripts | `if`, `elif`, `else`, `fi`, `while`, `[` and `[[` tests, `grep -q`, and the words `ok`, `bad`, `fail`, `pass`, `check`, `assert*` and `expect*` |
 
-Setup and comment edits inside a control are not flagged.
+Lines are compared in order. Moving an assertion into a new `else` branch, moving it out of its block and
+swapping the `then` and `else` assertions are each a `control-changed` must-fix. Setup and comment edits
+inside a control are not flagged.
 
-**It blocks** (user decision, 2026-12-04). The review agent runs the check on every review. Each
+A Go control ends at its own closing brace, found by a scan that skips strings, rune literals, raw
+strings and comments: a line starting with `}` inside a raw string does not end it, and raw-string text
+is never an assertion.
+
+**It blocks** (user decision, 2026-12-04). The review agent runs the check on every review in a repository
+that has the script, which is muxcode itself: it is not installed into other projects. Where it is absent,
+the reviewer skips the run without a finding and applies the rule by reading the diff. Each
 `MUST-FIX` is a must-fix finding and the review ends `EXIT=1`; a `REPLACED` control is not, and the
 review names its replacement. A changed assertion always blocks. To change a control on purpose,
 replace it: remove it and add a new tagged control in the same diff. Rewording a script
@@ -198,7 +208,7 @@ MUX-247; a reader of `./test.sh` suite logs, judged by its own hermetic negative
 
 ### `test-control-removal-check`
 
-MUX-244; hermetic — a scratch git repository under `/tmp` holding copies of `tools/muxcode/bus/graph_exec_test.go` and `scripts/test-branch-freshness-gate.sh`, no daemon or tmux, requires git. Runs `scripts/check-control-removal.sh` ([Control tests](#control-tests)) over one change at a time. Sections: A — negative control: the unmodified tree raises nothing; B — deleting the tagged control, and untagging it, are must-fixes naming it; C — flipping its expected state from running to pending is a must-fix showing the old and new assertion, and so is inverting an `assertHeld(...)` helper call; D — deleting it beside a tagged replacement, in a tracked or an untracked file, is not a must-fix and names the replacement, while one replacement for two removals leaves the second a must-fix; E — negative controls: an added test, a deleted untagged test, an edited untagged assertion and a setup line inside the control raise nothing; F — a bash control section: a changed assertion and a removed header are flagged, an added section is not; G — committed branch changes are seen against the default base, and `main` itself is clean; H — an unknown argument, a bad base and a run outside a repository exit 2; J — a `git` stand-in that fails `diff`, `ls-files`, `ls-tree` or `show`, and an unreadable changed file, each exit 2 with no `CONTROLS:` line, and a lone or empty `--base` exits 2, the lone one within 5 s; K — the script forms, in a fixture script: a tag covers its section past the divider and banner, a mid-section tag covers its span up to `# muxcode:control-end` and nothing after it, and an echo banner, a check line with its continuation and a comment-led block naming a negative control are each flagged when their condition flips; negative controls: the next banner ends a tagged section, a blank line ends a block, a header comment is no control; I — in the real tree, the tagged Go control and at least 150 script controls are recognised, section and block keys are unique, and every script naming a negative control has one recognised; floor 47
+MUX-244; hermetic — a scratch git repository under `/tmp` holding copies of `tools/muxcode/bus/graph_exec_test.go` and `scripts/test-branch-freshness-gate.sh`, no daemon or tmux, requires git. Runs `scripts/check-control-removal.sh` ([Control tests](#control-tests)) over one change at a time. Sections: A — negative control: the unmodified tree raises nothing; B — deleting the tagged control, and untagging it, are must-fixes naming it; C — flipping its expected state from running to pending is a must-fix showing the old and new assertion, and so is inverting an `assertHeld(...)` helper call; D — deleting it beside a tagged replacement, in a tracked or an untracked file, is not a must-fix and names the replacement, while one replacement for two removals leaves the second a must-fix; E — negative controls: an added test, a deleted untagged test, an edited untagged assertion and a setup line inside the control raise nothing; F — a bash control section: a changed assertion and a removed header are flagged, an added section is not; G — committed branch changes are seen against the default base, and `main` itself is clean; H — an unknown argument, a bad base and a run outside a repository exit 2; J — a `git` stand-in that fails `diff`, `ls-files`, `ls-tree` or `show`, and an unreadable changed file, each exit 2 with no `CONTROLS:` line, and a lone or empty `--base` exits 2, the lone one within 5 s; K — the script forms, in a fixture script: a tag covers its section past the divider and banner, a mid-section tag covers its span up to `# muxcode:control-end` and nothing after it, and an echo banner, a check line with its continuation and a comment-led block naming a negative control are each flagged when their condition flips; negative controls: the next banner ends a tagged section, a blank line ends a block, a header comment is no control; a changed `bad` call and swapped `then`/`else` assertions are must-fixes; L — Go structure: an assertion after a raw string holding a `}` line is still the control's, and moving an assertion into a new `else` branch, moving it out of its block and dropping a control from a renamed file are must-fixes; negative controls: the next untagged test, raw-string text and a pure rename raise nothing; I — in the real tree, the tagged Go control and at least 150 script controls are recognised, section and block keys are unique, and every script naming a negative control has one recognised; floor 56
 
 ### `test-diagnose-dead-agent`
 

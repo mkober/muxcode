@@ -32,13 +32,20 @@
 #      block naming a negative control are controls; the next banner and a
 #      blank line end them, and a header comment is not one (negative controls);
 #      a tag mid-section covers its span up to `# muxcode:control-end`, and
-#      code after the end marker is not covered (negative control)
+#      code after the end marker is not covered (negative control); a changed
+#      `bad` call is an assertion; swapping a section's then and else
+#      assertions is an order change
+#   L  Go structure: an assertion after a raw string holding a `}` line stays
+#      the control's, while the next untagged test and raw-string text are not
+#      (negative controls); moving an assertion into a new else branch or out
+#      of its block is a must-fix; a pure rename raises nothing (negative
+#      control), a control dropped from a renamed file is a must-fix
 #   I  every script naming a negative control has one recognised
 #
 # Usage: bash scripts/test-control-removal-check.sh
 set -uo pipefail
 
-FLOOR=47
+FLOOR=56
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECK="$REPO/scripts/check-control-removal.sh"
 command -v git >/dev/null 2>&1 || { echo "  FAIL  git not available"; exit 1; }
@@ -70,7 +77,42 @@ mkdir -p "$SCR/tools/muxcode/bus" "$SCR/scripts"
 cp "$REPO/$GOF" "$SCR/$GOF"
 cp "$REPO/$SHF" "$SCR/$SHF"
 HLP=tools/muxcode/bus/helper_control_test.go
-printf 'package bus\n\nimport "testing"\n\n// muxcode:control\nfunc TestHelperControl(t *testing.T) {\n\ts := "running"\n\tassertHeld(t, s, "running")\n}\n' > "$SCR/$HLP"
+cat > "$SCR/$HLP" <<'EOF'
+package bus
+
+import "testing"
+
+// muxcode:control
+func TestHelperControl(t *testing.T) {
+    s := "running"
+    assertHeld(t, s, "running")
+}
+
+// muxcode:control
+func TestRawControl(t *testing.T) {
+    want := `{
+}
+if raw text {
+`
+    if want == "" {
+        t.Error("raw: empty")
+    }
+}
+
+func TestAfterRaw(t *testing.T) {
+    if 1 != 1 {
+        t.Error("after raw")
+    }
+}
+
+// muxcode:control
+func TestElseControl(t *testing.T) {
+    s := "running"
+    if s != "running" {
+        t.Error("else: not running")
+    }
+}
+EOF
 FIX=scripts/test-fixture-controls.sh
 cat > "$SCR/$FIX" <<'EOF'
 #!/usr/bin/env bash
@@ -102,6 +144,13 @@ echo "-- Z: plain section with a tagged span"
 [ 7 -eq 7 ] && ok "Z: seven" || fail "Z: seven"
 # muxcode:control-end
 [ 8 -eq 8 ] && ok "Z: eight, after the span" || fail "Z: eight"
+
+# muxcode:control S: if/else order
+if [ 9 -eq 9 ]; then
+  ok "S: nine"
+else
+  bad "S: nine"
+fi
 EOF
 cd "$SCR" || exit 1
 git init -q && git add -A && git commit -qm base || { echo "  FAIL  scratch repository setup"; exit 1; }
@@ -111,7 +160,7 @@ grep -q '^// muxcode:control$' "$GOF" && grep -q "^func $CTL(" "$GOF" \
 
 # check [args] — run the check in the scratch repo; output in $OUT, exit in $RC.
 check() { OUT=$(bash "$CHECK" "$@" 2>&1); RC=$?; }
-reset_tree() { git checkout -q -- . && git clean -qfd; }
+reset_tree() { git reset -q --hard && git clean -qfd; }
 # del_func <name> <file> — delete a Go func, its doc comment left behind.
 del_func() { awk -v n="$1" '$0 ~ "^func " n "\\(" {skip=1} skip && /^}/ {skip=0; next} !skip' "$2" > "$2.new" && mv "$2.new" "$2"; }
 # in_func <name> <file> <sed-expr> — apply a sed expression inside one func only.
@@ -295,9 +344,47 @@ reset_tree
 flips '\[ 8 -eq 8 \]' '[ 8 -eq 0 ]'
 [ "$RC" -eq 0 ] && lacks && ok "K: muxcode:control-end closes the span (negative control)" || { bad "K: code after control-end flagged (exit $RC)"; show; }
 reset_tree
+flips 'bad "S: nine"' 'bad "S: nine, changed"'
+[ "$RC" -eq 1 ] && has "MUST-FIX control-changed $FIX#S: if/else order" && ok "K: a bad call is an assertion" || { bad "K: a changed bad call missed (exit $RC)"; show; }
+reset_tree
+sed -e 's/ok "S: nine"/@SWAP@/' -e 's/bad "S: nine"/ok "S: nine"/' -e 's/@SWAP@/bad "S: nine"/' "$FIX" > "$FIX.new" && mv "$FIX.new" "$FIX"
+check --base HEAD
+[ "$RC" -eq 1 ] && has "MUST-FIX control-changed $FIX#S: if/else order" && has "order or nesting differs" \
+  && ok "K: swapping the then and else assertions is a must-fix" || { bad "K: a then/else swap missed (exit $RC)"; show; }
+reset_tree
 eval "$(sed -n '/^extract_controls() {/,/^}/p' "$CHECK")" # bash 3.2 cannot source <(...)
 extract_controls sh "$FIX" < "$FIX" | grep -qi 'header mentions' \
   && bad "K: the file header was taken for a control" || ok "K: a header comment naming a negative control is not a control"
+
+echo "-- L: Go structure — raw strings, branches, nesting, renames"
+# hlp <sed-expr> — edit the Go helper fixture, run the check.
+hlp() { sed "$1" "$HLP" > "$HLP.new" && mv "$HLP.new" "$HLP"; check --base HEAD; }
+hlp 's/if want == "" {/if want != "" {/'
+[ "$RC" -eq 1 ] && has "MUST-FIX control-changed tools/muxcode/bus/TestRawControl" \
+  && ok "L: an assertion after a raw string holding a \"}\" line is still the control's" || { bad "L: raw-string control truncated (exit $RC)"; show; }
+reset_tree
+hlp 's/if 1 != 1 {/if 1 == 1 {/'
+[ "$RC" -eq 0 ] && lacks && ok "L: the control ends at its own closing brace — the next untagged test is not part (negative control)" || { bad "L: an untagged test after the control flagged (exit $RC)"; show; }
+reset_tree
+hlp 's/^if raw text {$/if other text {/'
+[ "$RC" -eq 0 ] && lacks && ok "L: raw-string text is not an assertion (negative control)" || { bad "L: raw-string text flagged (exit $RC)"; show; }
+reset_tree
+awk '/else: not running/ {print "    } else {"} {print}' "$HLP" > "$HLP.new" && mv "$HLP.new" "$HLP"
+check --base HEAD
+[ "$RC" -eq 1 ] && has "MUST-FIX control-changed tools/muxcode/bus/TestElseControl" && ok "L: moving an assertion into a new else branch is a must-fix" || { bad "L: else-branch inversion missed (exit $RC)"; show; }
+reset_tree
+awk '/else: not running/ {h = $0; next} {print} h != "" && /^    }$/ {print h; h = ""}' "$HLP" > "$HLP.new" && mv "$HLP.new" "$HLP"
+check --base HEAD
+[ "$RC" -eq 1 ] && has "MUST-FIX control-changed tools/muxcode/bus/TestElseControl" && ok "L: moving an assertion out of its block is a must-fix" || { bad "L: block escape missed (exit $RC)"; show; }
+reset_tree
+REN=tools/muxcode/bus/renamed_control_test.go
+git mv "$HLP" "$REN"
+check --base HEAD
+[ "$RC" -eq 0 ] && lacks && ok "L: a pure rename raises nothing (negative control)" || { bad "L: a pure rename flagged (exit $RC)"; show; }
+del_func TestElseControl "$REN"
+check --base HEAD
+[ "$RC" -eq 1 ] && has "MUST-FIX control-removed tools/muxcode/bus/TestElseControl" && ok "L: a control dropped from a renamed file is a must-fix" || { bad "L: a control lost in a rename missed (exit $RC)"; show; }
+reset_tree
 
 echo "-- I: the real tree's controls are recognised"
 n=$(extract_controls go "$GOF" < "$REPO/$GOF" | awk -F '\t' '$3 == "@present"' | wc -l | tr -d ' ')
