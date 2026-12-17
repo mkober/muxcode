@@ -163,6 +163,7 @@ AGENT_ROLE=review "$MUX" send edit review-result "Review complete: pass 3, nothi
 sleep 4
 check "D: a completion with nothing moved since review 2 fired none" [ "$(vs_count)" -eq 2 ]
 
+# muxcode:control C: an edit-window code write still regresses and routes
 # --- C. docs write after review vs an edit-window code write -----------------
 echo "-- C: the workflow after a review"
 check "C: the review left the workflow at reviewed" [ "$(wf state)" = reviewed ]
@@ -174,6 +175,7 @@ write edit e.go 'package x // e, a path no earlier section wrote'
 check "C: an edit-window code write regressed reviewed -> editing" regressed_from_reviewed
 check "C: and routed to analyze" wait_routed "$REPO/e.go"
 
+# muxcode:control D: exactly one verify-spec per review completion
 # --- D. one verify-spec per completion ---------------------------------------
 echo "-- D: MUX-007 gate"
 sleep 2

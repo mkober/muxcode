@@ -326,6 +326,7 @@ check "J: ... for want of idle evidence" grep -q "no idle evidence" "$WORK/halt-
 N6=$(send halt-j2-new)
 check "J: new work ends the control's halt" wait_for 15 receipted "$N6"
 
+# muxcode:control H: a turn the interrupt does not end is never reported halted
 # ── H: a turn the interrupt does not end ────────────────────────
 echo "-- H: halt a stub whose turn ignores the interrupt"
 echo 1 >"$WORK/busy-build"

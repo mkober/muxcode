@@ -192,6 +192,7 @@ cat > "$WORK/ungated.json" <<EOF
  "edges": []}
 EOF
 
+# muxcode:control 1: validateGates still rejects an ungated commit graph
 # --- 1. validateGates: the structural half must not regress ----------------
 if "$MUX" graph validate "$WORK/ungated.json" >"$WORK/ungated.out" 2>&1; then
   bad "an ungated commit graph validated — the structural gate rule has regressed"

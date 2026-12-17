@@ -152,7 +152,7 @@ The intent and launched-by lines are clamped with `fitWidth`. A line that fits i
 
 ### 3. Test the negative case, or the test proves nothing
 
-Every degradation assertion needs its opposite. "Narrow pane falls back" must be paired with "wide pane renders the grid".
+Every degradation assertion needs its opposite. "Narrow pane falls back" must be paired with "wide pane renders the grid". Tag these controls, and never remove or invert one — the project-wide rule is [Control tests](integration-tests.md#control-tests).
 
 **Why (MUX-031, MUX-014):** a fallback that *always* fires passes the positive assertion. A gate queue that flags *everything* passes "commit-downstream gate is flagged". The discriminators are `wide pane renders the grid (negative control)` and `benign gate is not flagged`. In MUX-014, two assertions passed because the code path was never reached at all — the pass count was 15/22 and the failure was invisible in the count.
 

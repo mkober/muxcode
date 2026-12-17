@@ -53,6 +53,8 @@ On question 4: a seam that replaces an **external boundary** — tmux, the netwo
 
 **Negative controls are not junk.** A degradation or guard test must be paired with its opposite — the case where the guard must *not* fire — or a guard that always fires passes it (`tui-style`, and the repo's standing rule). A negative control is the second half of one contract, not a duplicate.
 
+**Never remove or weaken a control** (MUX-244). Deleting a control, or flipping what it asserts, leaves every remaining test green on code that does nothing. Tag a control so the review's diff check guards it: `// muxcode:control` in a Go test's doc comment, `# muxcode:control <label>` opening a script section (a divider header naming a "negative control" already counts). `bash scripts/check-control-removal.sh` reports a removed or changed tagged control as a must-fix; a deliberate replacement is a new tagged control in the same diff, which the finding names. Rule: [docs/integration-tests.md](../docs/integration-tests.md#control-tests).
+
 ### The deletion test for a new test
 
 Before finishing, ask of each test you wrote: **would it still pass if the feature were deleted or moved?** muxcode's history is full of green tests that could not fail:
@@ -105,6 +107,7 @@ Report: what each new or removed test protects, the regression it fails on, any 
 | Finding | Severity |
 |---------|----------|
 | New test passes with the feature reverted, or its discriminating assertion is unreachable | must-fix |
+| Control test removed or untagged with no tagged replacement in the same diff, or its assertion changed | must-fix |
 | Guard or degradation test with no negative control | should-fix |
 | Mock or fixture decides the asserted outcome | should-fix |
 | Test-only production seam reaching internal state | should-fix |

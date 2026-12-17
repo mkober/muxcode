@@ -37,7 +37,7 @@ Full conventions: [`docs/tui-style.md`](../docs/tui-style.md). This is the pass 
 
 ### Tests
 
-- Negative control for every degradation and every flagging behavior
+- Negative control for every degradation and every flagging behavior — tagged `// muxcode:control`, and never removed or inverted ([control tests](../docs/integration-tests.md#control-tests))
 - Assertions exercise the parameter they claim to test — a fixture that never overflows cannot test overflow
 - A **pass count is not coverage**: check that the discriminating assertion was reachable, not just that the suite is green
 
