@@ -851,6 +851,12 @@ func (p *CodexProvider) SendWakeUp(session, role string, force bool) error {
 		return p.injectWakeSentence(session, target, role)
 	}
 
+	unlock, err := wakeHaltLock(session, role)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Read pending messages to build the prompt text (non-destructive peek)
 	msgs, err := Peek(session, role)
 	if err != nil || len(msgs) == 0 {

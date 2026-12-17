@@ -16,11 +16,13 @@ const haltHoldReason = "halted"
 // haltHold is the pending marker of a halted node. Halted binds the gate — and
 // so any approval of it — to the one withdrawn dispatch it was raised for.
 // Notice is edit's approval request, built once so a retry re-sends the same
-// message id; Notified records that it was delivered.
+// message id; Notified records that it was delivered. By is who halted, so the
+// gate stands on this marker alone once the task file is collected.
 type haltHold struct {
 	Message  string  `json:"message"`
 	Reason   string  `json:"reason"`
 	Halted   string  `json:"halted"`
+	By       string  `json:"by"`
 	Notice   Message `json:"notice"`
 	Notified bool    `json:"notified,omitempty"`
 }
@@ -49,13 +51,23 @@ type haltRetry struct {
 // An approval that passes gateApprovalHolds retries the node
 // (retryHaltedDispatch); the other way out is `graph cancel`. It runs ahead of
 // the node's explicit timeout, which would otherwise fail a parked node.
+//
+// A parked node can outlive its task file — CleanExpiredTasks collects tasks
+// an hour after they were sent — so once the gate is raised its pending
+// marker alone keeps the node parked; without it the harvest failed the node
+// as "task record lost" and the approval had nothing left to retry.
 func haltParked(session string, run *GraphRun, n *Node, st *GraphNodeStatus) bool {
+	hold, held := readHaltHold(session, run.ID, n.ID)
 	task, err := ReadTask(session, st.TaskID)
-	if err != nil || !strings.HasPrefix(task.Withdrawn, haltWithdrawnPrefix) {
+	var by string
+	switch {
+	case err == nil && strings.HasPrefix(task.Withdrawn, haltWithdrawnPrefix):
+		by = strings.TrimPrefix(task.Withdrawn, haltWithdrawnPrefix)
+	case err != nil && held && hold.Reason == haltHoldReason && hold.Halted == st.TaskID:
+		task, by = Task{ID: st.TaskID}, hold.By
+	default:
 		return false
 	}
-	by := strings.TrimPrefix(task.Withdrawn, haltWithdrawnPrefix)
-	hold, held := readHaltHold(session, run.ID, n.ID)
 	if data, err := os.ReadFile(graphApprovalPath(session, run.ID, n.ID, "approved")); err == nil && held && hold.Halted == task.ID {
 		if gateApprovalHolds(session, run, n.ID, data) {
 			retryHaltedDispatch(session, run, n, task, by)
@@ -90,6 +102,7 @@ func raiseHaltGate(session string, run *GraphRun, n *Node, task Task, by string,
 			Message: msg,
 			Reason:  haltHoldReason,
 			Halted:  task.ID,
+			By:      by,
 			Notice: NewMessage(graphSender, "edit", "request", "graph-approval",
 				fmt.Sprintf("Graph run %s (%s): %s — approve to retry the node: muxcode graph approve %s %s, or stop the run: muxcode graph cancel %s",
 					run.ID, runProvenance(run), msg, run.ID, n.ID, run.ID), ""),
@@ -181,7 +194,6 @@ func retryHaltedDispatch(session string, run *GraphRun, n *Node, halted Task, by
 			return
 		}
 		s.TaskID, s.StartedAt = m.ID, time.Now().Unix()
-		s.ClearedTasks = append(s.ClearedTasks, halted.ID)
 		s.Redrives, s.LastRedrive = 0, 0
 	})
 	if err != nil {

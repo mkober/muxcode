@@ -1135,6 +1135,23 @@ func TestGateDownstream_ImpactAndMutationFlag(t *testing.T) {
 	}
 }
 
+// A halt gate's approval re-sends the halted node itself, so a halted terminal
+// commit node must list itself and warn — GateDownstream alone lists nothing.
+// Control: a halted plain send lists itself without the mutation flag.
+func TestHaltGateImpact_IncludesTheRetriedNode(t *testing.T) {
+	if impacts, mutating := GateDownstream(gateGraph(), "ship"); len(impacts) != 0 || mutating {
+		t.Fatalf("fixture: ship must be terminal, got %+v %v", impacts, mutating)
+	}
+	impacts, mutating := HaltGateImpact(gateGraph(), "ship")
+	if !mutating || len(impacts) != 1 || impacts[0].NodeID != "ship" || !impacts[0].Mutating {
+		t.Errorf("halted commit node: %+v mutating=%v, want ship flagged mutating", impacts, mutating)
+	}
+	impacts, mutating = HaltGateImpact(nonMutatingGateGraph(), "after")
+	if mutating || len(impacts) != 1 || impacts[0].NodeID != "after" || impacts[0].Mutating {
+		t.Errorf("halted plain send: %+v mutating=%v, want after listed, not mutating", impacts, mutating)
+	}
+}
+
 func TestGatesRearmedByRetry(t *testing.T) {
 	g := gateGraph()
 	if got := GatesRearmedByRetry(g, "review"); len(got) != 1 || got[0] != "gate" {

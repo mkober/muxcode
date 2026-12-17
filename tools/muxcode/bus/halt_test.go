@@ -226,8 +226,8 @@ func TestExecHaltedDispatchParksThenRetriesOnApproval(t *testing.T) {
 	}
 	step(t, runTestSession, run.ID)
 	st, _ = ReadNodeStatus(runTestSession, run.ID, "a")
-	if st.State != GraphNodeRunning || st.TaskID == halted || !slices.Contains(st.ClearedTasks, halted) {
-		t.Fatalf("node a %q on %s cleared %v, want running on a re-sent dispatch", st.State, st.TaskID, st.ClearedTasks)
+	if st.State != GraphNodeRunning || st.TaskID == halted || slices.Contains(st.ClearedTasks, halted) {
+		t.Fatalf("node a %q on %s cleared %v, want running on a re-sent dispatch, the halted one not adoptable", st.State, st.TaskID, st.ClearedTasks)
 	}
 	if msgs, _ := Peek(runTestSession, "build"); len(msgs) != 1 || msgs[0].ID != st.TaskID {
 		t.Errorf("build inbox %+v, want the re-sent dispatch", msgs)
@@ -839,6 +839,219 @@ func TestExecUnhaltedTimeoutStillFails(t *testing.T) {
 	}
 	if _, err := os.Stat(graphApprovalPath(runTestSession, run.ID, "a", "pending")); err == nil {
 		t.Error("an unhalted timeout raised a halt gate")
+	}
+}
+
+// PR #317 4955349589: a parked node outlives its task file — the hourly
+// collection removes it — and still parks on its gate's marker, and approval
+// still retries it. Control: before the gate is raised, a missing task fails
+// the node as before (TestExecUnhaltedTimeoutStillFails covers the unhalted road).
+func TestExecHaltGateSurvivesTaskCollection(t *testing.T) {
+	pinActor(t, "")
+	haltSeams(t)
+	run := createTestRun(t, linearGraph())
+	step(t, runTestSession, run.ID)
+	halted := sendNodeTaskID(t, run.ID, "a")
+	if _, err := HaltAgent(runTestSession, "build", "edit"); err != nil {
+		t.Fatal(err)
+	}
+	step(t, runTestSession, run.ID)
+	if err := os.Remove(TaskPath(runTestSession, halted)); err != nil {
+		t.Fatal(err)
+	}
+	step(t, runTestSession, run.ID)
+	st, _ := ReadNodeStatus(runTestSession, run.ID, "a")
+	if st.State != GraphNodeRunning || st.TaskID != halted {
+		t.Fatalf("node a %q/%q on %s after its task was collected, want still parked on %s", st.State, st.Outcome, st.TaskID, halted)
+	}
+	// PR #317 4955349823: the approval queue finds the halt gate, and only as one.
+	if h := ListHaltHolds(runTestSession, run.ID); len(h) != 1 || h[0].NodeID != "a" {
+		t.Errorf("ListHaltHolds %+v, want node a", h)
+	}
+	if h := ListUnverifiedHolds(runTestSession, run.ID); len(h) != 0 {
+		t.Errorf("ListUnverifiedHolds %+v, want none — a halt gate is not an unverified hold", h)
+	}
+	if err := ApproveGraphGate(runTestSession, run.ID, "a"); err != nil {
+		t.Fatalf("ApproveGraphGate: %v", err)
+	}
+	step(t, runTestSession, run.ID)
+	if got := sendNodeTaskID(t, run.ID, "a"); got == halted {
+		t.Error("approval did not retry a node whose halted task was collected")
+	}
+}
+
+// PR #317 4955349632: after halt, approve and retry, a late answer to the
+// withdrawn dispatch does not finish the node — it stays on the retry.
+func TestExecLateAnswerToHaltedDispatchIsNotAdopted(t *testing.T) {
+	pinActor(t, "")
+	haltSeams(t)
+	run := createTestRun(t, linearGraph())
+	step(t, runTestSession, run.ID)
+	halted := sendNodeTaskID(t, run.ID, "a")
+	if _, err := HaltAgent(runTestSession, "build", "edit"); err != nil {
+		t.Fatal(err)
+	}
+	step(t, runTestSession, run.ID)
+	if err := ApproveGraphGate(runTestSession, run.ID, "a"); err != nil {
+		t.Fatalf("ApproveGraphGate: %v", err)
+	}
+	step(t, runTestSession, run.ID)
+	retry := sendNodeTaskID(t, run.ID, "a")
+	late := NewMessage("build", "daemon", "response", "build", "late answer to the halted dispatch. EXIT=0", halted)
+	CompleteTask(runTestSession, halted, late.ID)
+	step(t, runTestSession, run.ID)
+	st, _ := ReadNodeStatus(runTestSession, run.ID, "a")
+	if st.State != GraphNodeRunning || st.TaskID != retry {
+		t.Errorf("node a %q/%q on %s, want still running on the retry %s", st.State, st.Outcome, st.TaskID, retry)
+	}
+}
+
+// PR #317 4955349730: a dispatch a reload cleared, whose node still runs on
+// it, is withdrawn by the halt — the node parks at the gate instead of being
+// re-sent by continueAfterRelaunch, and the halt stands.
+func TestHaltAgent_WithdrawsAReloadClearedDispatch(t *testing.T) {
+	pinActor(t, "")
+	haltSeams(t)
+	run := createTestRun(t, linearGraph())
+	step(t, runTestSession, run.ID)
+	cleared := sendNodeTaskID(t, run.ID, "a")
+	WriteReceipt(runTestSession, cleared, "build", ReceiptKindAck)
+	if _, err := ConsumeByID(runTestSession, "build", cleared); err != nil {
+		t.Fatal(err)
+	}
+	ClearInFlightTasksForRole(runTestSession, "build", "build relaunched (reason=reload)")
+	if tk, _ := ReadTask(runTestSession, cleared); tk.ClearedBy == "" {
+		t.Fatalf("fixture: dispatch not cleared: %+v", tk)
+	}
+	res, err := HaltAgent(runTestSession, "build", "edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(res.Tasks, cleared) {
+		t.Errorf("halt stopped %v, want the cleared dispatch %s", res.Tasks, cleared)
+	}
+	step(t, runTestSession, run.ID)
+	step(t, runTestSession, run.ID)
+	if got := sendNodeTaskID(t, run.ID, "a"); got != cleared {
+		t.Errorf("node re-sent as %s, want parked on the cleared dispatch", got)
+	}
+	if msgs, _ := Peek(runTestSession, "build"); len(msgs) != 0 {
+		t.Errorf("build inbox %+v, want nothing re-sent", msgs)
+	}
+	if p := gateRequestPayloads(t, run.ID); len(p) != 1 || !IsHalted(runTestSession, "build") {
+		t.Errorf("approval requests %d, halted %v — want one gate and the halt standing", len(p), IsHalted(runTestSession, "build"))
+	}
+}
+
+// PR #317 review: a relaunch re-drive that read its cleared task before a halt
+// and publishes after it — under a new id — is refused at delivery, and the
+// node parks at the halt gate. Deterministic: the stale snapshot is handed to
+// continueAfterRelaunch once the halt has completed. The un-halted re-send
+// road stays covered by the graph-dispatch-resent test in graph_exec_test.go.
+func TestHaltAgent_RefusesAStaleRelaunchRedrive(t *testing.T) {
+	pinActor(t, "")
+	haltSeams(t)
+	run := createTestRun(t, linearGraph())
+	step(t, runTestSession, run.ID)
+	cleared := sendNodeTaskID(t, run.ID, "a")
+	WriteReceipt(runTestSession, cleared, "build", ReceiptKindAck)
+	if _, err := ConsumeByID(runTestSession, "build", cleared); err != nil {
+		t.Fatal(err)
+	}
+	ClearInFlightTasksForRole(runTestSession, "build", "build relaunched (reason=reload)")
+	snapshot, err := ReadTask(runTestSession, cleared)
+	if err != nil || snapshot.ClearedBy == "" {
+		t.Fatalf("fixture: dispatch not cleared: %+v %v", snapshot, err)
+	}
+	st, _ := ReadNodeStatus(runTestSession, run.ID, "a")
+	n := &linearGraph().Nodes[0]
+
+	if _, err := HaltAgent(runTestSession, "build", "edit"); err != nil {
+		t.Fatal(err)
+	}
+	if !continueAfterRelaunch(runTestSession, run, n, st, snapshot, time.Now().Unix()) {
+		t.Fatal("a refused re-drive must keep the node running for the halt to park it")
+	}
+	if msgs, _ := Peek(runTestSession, "build"); len(msgs) != 0 || !IsHalted(runTestSession, "build") {
+		t.Errorf("inbox %+v, halted %v — want the re-drive refused and the halt standing", msgs, IsHalted(runTestSession, "build"))
+	}
+	if got := sendNodeTaskID(t, run.ID, "a"); got != cleared {
+		t.Errorf("node moved to %s, want still on the halted dispatch", got)
+	}
+	step(t, runTestSession, run.ID)
+	if h := ListHaltHolds(runTestSession, run.ID); len(h) != 1 {
+		t.Errorf("halt holds %+v, want the node parked at its gate", h)
+	}
+}
+
+// PR #317 4955349774: re-sending a request the halt stopped under its own id —
+// the idle-task rescue's requeue — is refused and does not end the halt.
+// Control: new work is delivered and ends it.
+func TestDeliverWork_RefusesAHaltStoppedRequest(t *testing.T) {
+	session := "halt-redeliver"
+	haltSeams(t)
+	unread, consumed, _ := haltFixture(t, session)
+	if _, err := HaltAgent(session, "build", "edit"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []Message{unread, consumed} {
+		if err := SendForce(session, m); !errors.Is(err, ErrHaltWithdrawn) {
+			t.Errorf("re-send of %s: %v, want ErrHaltWithdrawn", m.ID, err)
+		}
+	}
+	if msgs, _ := Peek(session, "build"); len(msgs) != 0 || !IsHalted(session, "build") {
+		t.Errorf("inbox %d row(s), halted %v — want nothing requeued and the halt standing", len(msgs), IsHalted(session, "build"))
+	}
+	if rows, _ := FilterLifecycleLog(session, LifecycleFilterOpts{Event: "halt-redelivery-refused"}); len(rows) != 2 {
+		t.Errorf("halt-redelivery-refused rows %d, want 2", len(rows))
+	}
+	if err := Send(session, NewMessage("edit", "build", "request", "build", "new work", "")); err != nil {
+		t.Fatalf("control: new work: %v", err)
+	}
+	if IsHalted(session, "build") {
+		t.Error("control: new work must still end the halt")
+	}
+}
+
+// PR #317 4955349672: a listenerless provider's wake holds the halt lock from
+// reading its batch until it is typed, so a wake cannot read a request, lose
+// the race to a halt's drain, and type it afterwards. While a halt holds the
+// lock the wake waits; once the drain empties the inbox it types nothing.
+func TestWakeUp_WaitsOutAHalt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    Provider
+	}{{"codex", &CodexProvider{}}, {"opencode", &OpenCodeProvider{}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := "halt-wake-" + tc.name
+			injectionTestSession(t, session)
+			calls := stubInjectionPane(t, codexComposerPane, nil)
+			if err := Send(session, NewMessage("edit", "build", "request", "build", "queued before the halt", "")); err != nil {
+				t.Fatal(err)
+			}
+			unlock, err := haltLock(session, "build")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- tc.p.SendWakeUp(session, "build", true) }()
+			select {
+			case err := <-done:
+				unlock()
+				t.Fatalf("the wake ran while a halt held the lock: %v", err)
+			case <-time.After(150 * time.Millisecond):
+			}
+			if _, err := receiveMatching(session, "build", "", func(Message) bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			if err := <-done; err != nil {
+				t.Errorf("the wake after the drain: %v, want nothing to type", err)
+			}
+			if keys := sentKeys(*calls); len(keys) != 0 {
+				t.Errorf("the wake typed %v after the halt drained the inbox", keys)
+			}
+		})
 	}
 }
 

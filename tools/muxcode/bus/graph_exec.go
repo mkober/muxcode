@@ -209,6 +209,19 @@ type UnverifiedHold struct {
 // run stalls with nothing on screen to approve. The reason field is what
 // separates them from a wait_human pending marker, which carries no reason.
 func ListUnverifiedHolds(session, runID string) []UnverifiedHold {
+	return listPendingHolds(session, runID, unverifiedHoldReason)
+}
+
+// ListHaltHolds returns the send nodes of a run parked at a halt's gate
+// (MUX-243), in ListUnverifiedHolds's shape. They sit in Running, not Waiting,
+// so like the unverified hold they are found by their marker's reason alone.
+func ListHaltHolds(session, runID string) []UnverifiedHold {
+	return listPendingHolds(session, runID, haltHoldReason)
+}
+
+// listPendingHolds lists a run's pending markers carrying reason that no
+// approval has released yet.
+func listPendingHolds(session, runID, reason string) []UnverifiedHold {
 	entries, err := os.ReadDir(graphApprovalsDir(session, runID))
 	if err != nil {
 		return nil
@@ -227,7 +240,7 @@ func ListUnverifiedHolds(session, runID string) []UnverifiedHold {
 			Message string `json:"message"`
 			Reason  string `json:"reason"`
 		}
-		if json.Unmarshal(data, &m) != nil || m.Reason != unverifiedHoldReason {
+		if json.Unmarshal(data, &m) != nil || m.Reason != reason {
 			continue
 		}
 		// An approved marker the daemon has not consumed yet is already released.
@@ -1832,9 +1845,13 @@ func continueAfterRelaunch(session string, run *GraphRun, n *Node, st *GraphNode
 		return true
 	}
 	m := graphSendMessage(session, run, n)
+	m.redriveOf = task.ID
 	if err := SendNoCC(session, m); err != nil {
 		if errors.Is(err, ErrSendSuppressed) {
 			return true // another request holds (to, action); retried each tick within the allowance
+		}
+		if errors.Is(err, ErrHaltWithdrawn) {
+			return true // a halt stopped this dispatch since it was read; haltParked parks it next tick
 		}
 		finishNode(session, run, n, OutcomeFailure, fmt.Sprintf("re-send after %s failed: %v", task.ClearedBy, err))
 		return true
@@ -1858,11 +1875,13 @@ func continueAfterRelaunch(session string, run *GraphRun, n *Node, st *GraphNode
 // not worked twice. It is asked whether the current dispatch is in flight or
 // itself cleared: after a second relaunch the re-send may be held (a reload
 // marker, a suppressed send) while the first dispatch's answer has arrived,
-// and the node must finish on it rather than time out or send a third.
+// and the node must finish on it rather than time out or send a third. A
+// dispatch a halt withdrew is never adopted: its work was stopped, and a late
+// answer to it must not finish the node the halt's gate retried (MUX-243).
 func adoptLateAnswerToCleared(session string, run *GraphRun, n *Node, st *GraphNodeStatus, current Task) bool {
 	for _, id := range st.ClearedTasks {
 		old, err := ReadTask(session, id)
-		if err != nil || old.Status != TaskCompleted || sendResponseIsNonResult(session, old) {
+		if err != nil || old.Status != TaskCompleted || sendResponseIsNonResult(session, old) || strings.HasPrefix(old.Withdrawn, haltWithdrawnPrefix) {
 			continue
 		}
 		if _, read := ReadReceipt(session, current.ID); !read {

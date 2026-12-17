@@ -21,6 +21,9 @@ var ErrHaltRefused = errors.New("halt refused")
 // interrupt, or its provider gives no idle evidence to read.
 var ErrHaltTurnUnconfirmed = errors.New("halt: the running turn was not confirmed stopped")
 
+// ErrHaltWithdrawn refuses the delivery of a request a halt already stopped.
+var ErrHaltWithdrawn = errors.New("request was stopped by a halt")
+
 // haltWithdrawnPrefix opens the Withdrawn reason of every task a halt stops
 // ("halt by <actor>"); the graph harvest reads it to park the node
 // (haltParked) instead of failing it.
@@ -79,6 +82,19 @@ func haltLock(session, role string) (unlock func(), err error) {
 		return nil, err
 	}
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+}
+
+// wakeHaltLock is the halt lock a listenerless provider's wake (Codex off the
+// hook road, OpenCode) holds from reading its inbox batch until the batch is
+// typed and consumed. Without it a halt could drain the inbox and type its
+// interrupt between the wake's Peek and its send-keys, and the wake would then
+// type the withdrawn requests into the pane after the halt.
+func wakeHaltLock(session, role string) (unlock func(), err error) {
+	unlock, err = haltLock(session, WindowForRole(role))
+	if err != nil {
+		return nil, fmt.Errorf("halt lock: %w", err)
+	}
+	return unlock, nil
 }
 
 // CheckHaltAuthority returns a deny message unless actor is the user or edit
@@ -189,10 +205,19 @@ func stopOwedWork(session, role, reason string, res *HaltResult) []error {
 		known[t.ID] = t
 	}
 	for _, t := range tasks {
-		if WindowForRole(t.To) != role || !owedTask(t, now) {
+		if WindowForRole(t.To) != role {
 			continue
 		}
-		if err := stopTask(session, t.ID, reason); err != nil {
+		var err error
+		switch {
+		case owedTask(t, now):
+			err = stopTask(session, t.ID, reason)
+		case clearedDispatchAwaitingResend(session, t):
+			err = withdrawClearedDispatch(session, t.ID, reason)
+		default:
+			continue
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("withdraw task %s: %w", t.ID, err))
 			continue
 		}
@@ -263,6 +288,47 @@ func markUntaskedDeliveries(session, role, reason string, known map[string]Task,
 		}
 	}
 	return errs
+}
+
+// clearedDispatchAwaitingResend reports a graph dispatch a relaunch cleared
+// (ClearedBy) whose node still runs on it. owedTask counts it as not owed, yet
+// continueAfterRelaunch would re-send it — and that new work would end the
+// halt with no gate — so a halt withdraws it as well, and haltParked, which the
+// harvest asks first, parks the node on it instead.
+func clearedDispatchAwaitingResend(session string, t Task) bool {
+	if t.Status != TaskTimedOut || t.ClearedBy == "" || t.Withdrawn != "" || t.GraphRun == "" {
+		return false
+	}
+	st, err := ReadNodeStatus(session, t.GraphRun, t.GraphNode)
+	return err == nil && st.State == GraphNodeRunning && st.TaskID == t.ID
+}
+
+// withdrawClearedDispatch records reason as the Withdrawn of a cleared
+// dispatch, overriding the re-send eligibility its ClearedBy gave it.
+func withdrawClearedDispatch(session, taskID, reason string) error {
+	t, err := ReadTask(session, taskID)
+	if err != nil {
+		return err
+	}
+	t.Withdrawn = reason
+	return writeTask(session, t)
+}
+
+// haltStoppedRequest reports whether a halt stopped request msgID: a
+// withdrawal mark for it (an inbox row the halt removed) or a task it
+// withdrew. Evidence that cannot be read is an error.
+func haltStoppedRequest(session, msgID string) (bool, error) {
+	if _, marked, err := haltWithdrawnFor(session, msgID); marked || err != nil {
+		return marked, err
+	}
+	t, err := ReadTask(session, msgID)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.HasPrefix(t.Withdrawn, haltWithdrawnPrefix), nil
 }
 
 func haltLedgerPath(session, role string) string {
@@ -498,6 +564,13 @@ func givesWork(m Message) bool {
 // fails refuses the delivery (halt-lock-failed, halt-ledger-failed) rather than expose work a
 // later halt could not see, and a row that fails to append takes its ledger
 // entry back, so a retry is clean.
+//
+// A request a halt already stopped is refused under the same lock
+// (ErrHaltWithdrawn, halt-redelivery-refused): a road that re-sends a request
+// under its own id — the idle-task rescue's requeue read its task before the
+// halt — would otherwise land it again and end the halt. So is a re-drive
+// under a new id (redriveOf) of a dispatch the halt stopped: the graph's
+// relaunch re-send reads its cleared task before the halt and sends after.
 func deliverWork(session, inboxRole string, m Message, appendRow func() error) error {
 	if !givesWork(m) {
 		return appendRow()
@@ -508,6 +581,15 @@ func deliverWork(session, inboxRole string, m Message, appendRow func() error) e
 		return fmt.Errorf("halt lock: %w", err)
 	}
 	defer unlock()
+	for _, id := range []string{m.ID, m.redriveOf} {
+		if id == "" {
+			continue
+		}
+		if stopped, err := haltStoppedRequest(session, id); stopped || err != nil {
+			LogLifecycle(session, "warn", "bus", "halt-redelivery-refused", fmt.Sprintf("%s: %s (%s) — %s was stopped by a halt (%v)", inboxRole, m.Action, m.ID, id, err))
+			return fmt.Errorf("%w: %s", ErrHaltWithdrawn, id)
+		}
+	}
 	undo, err := appendDeliveryLedger(session, inboxRole, m.ID)
 	if err != nil {
 		LogLifecycle(session, "warn", "bus", "halt-ledger-failed", fmt.Sprintf("%s: %s (%s): %v", inboxRole, m.Action, m.ID, err))
