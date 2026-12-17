@@ -305,7 +305,8 @@ func TestDefectLoopAutoApproval(t *testing.T) {
 		if n.Type != NodeWaitHuman {
 			continue
 		}
-		manual := strings.HasSuffix(n.ID, "sync-conflict") || n.ID == "ship-stuck-gate"
+		manual := strings.HasSuffix(n.ID, "sync-conflict") || n.ID == "ship-stuck-gate" ||
+			n.ID == "to-main-unverified" || n.ID == "pr-push-unverified" || n.ID == "merge-unverified"
 		if n.NeverAutoApprove != manual {
 			t.Errorf("gate %q never_auto_approve = %v, want %v", n.ID, n.NeverAutoApprove, manual)
 		}

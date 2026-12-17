@@ -181,6 +181,19 @@ start_scenario() {
   DPIDS="$DPIDS $!"
   RID="$(cd "$W" && AGENT_ROLE=auto "$MUX" graph run "${TPL:-50-spec-to-pr}" "MUX-900 Freshness Demo" 2>&1 |
     grep -o 'Started run [^ ]*' | awk '{print $3}')"
+  [ -n "$RID" ] && pass_tracker_consent
+}
+
+# pass_tracker_consent — every template this script runs opens with the run's
+# tracker consent (MUX-256): 50 and 90 resolve their items first, answered
+# UNTRACKED so the consent passes unasked; 55's launch consent is approved.
+# Without it no run reaches its freshness check.
+pass_tracker_consent() {
+  if [ "${TPL:-50-spec-to-pr}" = 55-defect-backlog-loop ]; then
+    wait_until 30 node_is "$RID" tracker-consent waiting && approve tracker-consent
+  else
+    answer_request plan story-read "UNTRACKED"
+  fi
 }
 
 stop_scenario() {

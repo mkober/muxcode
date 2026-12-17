@@ -27,6 +27,7 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
+| — | None | — | — |
 
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
@@ -140,7 +141,6 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 2 | 6 | [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A git step with no proven outcome passes as success in the 50 and 55 graphs | Medium | ⇄ [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) |
 
 ### Reliability & observability
 
@@ -158,7 +158,6 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A Git Step With No Proven Outcome Passes as Success in the 50 and 55 Graphs | Medium | — |
 | [`MUX-257`](./MUX-257-tracker-sync-end-to-end-coverage.md) | Tracker Sync Is Not Exercised End to End Through the Builtin Templates | Medium | [MUX-256](../completed/MUX-256-graphs-keep-the-tracker-in-step.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
@@ -429,6 +428,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-244`](../completed/MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or Inverting a Negative Control Leaves the Suite Green and Nothing Flags It |
 | [`MUX-245`](../completed/MUX-245-a-worker-certifies-its-own-change.md) | Nothing Says Whose Verdict Counts When a Worker Certifies Its Own Change |
 | [`MUX-250`](../completed/MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Make the Suite Pass Under Codex's Opt-In Workspace-Write Sandbox |
+| [`MUX-259`](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A Git Step With No Proven Outcome Passes as Success in the 50 and 55 Graphs |
 
 ## Ideas without specs
 
