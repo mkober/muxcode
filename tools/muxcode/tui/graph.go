@@ -24,6 +24,7 @@ type GraphSnapshot struct {
 	Statuses  map[string]*bus.GraphNodeStatus
 	Worktrees map[string]string
 	Held      map[string]bool
+	HaltHeld  map[string]bool // the subset of Held parked at a halt's gate
 }
 
 func (s GraphSnapshot) isHeld(id string) bool { return s.Held[id] }
@@ -1718,6 +1719,7 @@ type PendingGate struct {
 	Downstream []GateImpact
 	Mutating   bool // any downstream node is a commit/Atlassian mutation
 	Unverified bool // parked by the unverified hold, not a declared gate
+	Halted     bool // a send node parked at a halt's gate (MUX-243)
 }
 
 // GateDownstream computes what approving a gate releases: every node
@@ -1758,6 +1760,23 @@ func GateDownstream(g *bus.Graph, gateID string) ([]GateImpact, bool) {
 		}
 	}
 	return impacts, mutating
+}
+
+// HaltGateImpact is GateDownstream for a halt gate (MUX-243): approving one
+// re-sends the halted node itself, so that node leads the impact list and its
+// own mutation counts — a halted commit node must warn like the commit it
+// releases.
+func HaltGateImpact(g *bus.Graph, nodeID string) ([]GateImpact, bool) {
+	downstream, mutating := GateDownstream(g, nodeID)
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		if n.ID != nodeID {
+			continue
+		}
+		self := GateImpact{NodeID: n.ID, Type: n.Type, Role: n.Role, Action: n.Action, Mutating: bus.NodeRequiresGate(n)}
+		return append([]GateImpact{self}, downstream...), mutating || self.Mutating
+	}
+	return downstream, mutating
 }
 
 // GatesRearmedByRetry returns the wait_human node ids at or downstream of
@@ -1837,6 +1856,9 @@ func RenderGateQueueFrameH(gates []PendingGate, resolved []ResolvedGate, width, 
 		if gate.Unverified {
 			glyph = "?"
 			flag = "  " + Comment + "unverified" + RST + flag
+		}
+		if gate.Halted {
+			flag = "  " + Comment + "halted" + RST + flag
 		}
 		line := fmt.Sprintf("  %s %s%s %-16s%s %swaiting %-9s%s %s%s%s%s",
 			cursor, nameColor, glyph, gate.NodeID, RST,

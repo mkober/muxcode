@@ -51,6 +51,8 @@ type Message struct {
 	LaunchReason string `json:"launch_reason,omitempty"`
 
 	ReplyRole string `json:"reply_role,omitempty"`
+
+	redriveOf string // the dispatch this re-sends under a new id; never encoded — see deliverWork
 }
 
 // ReplyTarget is the role a reply to m must be sent to: ReplyRole when the

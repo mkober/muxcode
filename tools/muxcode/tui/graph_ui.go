@@ -50,11 +50,17 @@ func LoadGraphSnapshot(session, runID string) (GraphSnapshot, error) {
 		return GraphSnapshot{}, err
 	}
 	snap := GraphSnapshot{Run: run, Graph: g, Statuses: statuses}
-	for _, h := range bus.ListUnverifiedHolds(session, runID) {
+	for _, h := range append(bus.ListUnverifiedHolds(session, runID), bus.ListHaltHolds(session, runID)...) {
 		if snap.Held == nil {
 			snap.Held = make(map[string]bool)
 		}
 		snap.Held[h.NodeID] = true
+	}
+	for _, h := range bus.ListHaltHolds(session, runID) {
+		if snap.HaltHeld == nil {
+			snap.HaltHeld = make(map[string]bool)
+		}
+		snap.HaltHeld[h.NodeID] = true
 	}
 	if entries, err := bus.ReadSpawnEntries(session); err == nil {
 		for _, e := range entries {
@@ -159,10 +165,11 @@ func GraphRenderOnceH(session, runID string, width, height int) (string, error) 
 // the cross-run approval queue. Downstream impact comes from each run's frozen
 // definition, never the template file. Newest gates (shortest wait) list first.
 //
-// Two kinds qualify, and listing only the first left runs stalled with an empty
-// queue on screen: wait_human nodes in the waiting state, and nodes parked by
-// the unverified hold, which are send nodes sitting in Done and so match
-// neither the type nor the state test.
+// Three kinds qualify, and listing only the first left runs stalled with an
+// empty queue on screen: wait_human nodes in the waiting state, nodes parked by
+// the unverified hold (send nodes sitting in Done), and send nodes parked at a
+// halt's gate (still Running) — neither of the last two matches the type or
+// the state test.
 func LoadPendingGates(session string, now time.Time) []PendingGate {
 	var gates []PendingGate
 	for _, run := range bus.ScanInFlightGraphRuns(session) {
@@ -203,6 +210,18 @@ func LoadPendingGates(session string, now time.Time) []PendingGate {
 				RunID: run.ID, NodeID: h.NodeID, Prompt: h.Message,
 				Waiting: waiting, Downstream: downstream, Mutating: mutating,
 				Unverified: true,
+			})
+		}
+		for _, h := range bus.ListHaltHolds(session, run.ID) {
+			downstream, mutating := HaltGateImpact(g, h.NodeID)
+			var waiting time.Duration
+			if h.Since > 0 && now.Unix() > h.Since {
+				waiting = time.Duration(now.Unix()-h.Since) * time.Second
+			}
+			gates = append(gates, PendingGate{
+				RunID: run.ID, NodeID: h.NodeID, Prompt: h.Message,
+				Waiting: waiting, Downstream: downstream, Mutating: mutating,
+				Halted: true,
 			})
 		}
 	}
@@ -980,13 +999,16 @@ func (ui *GraphUI) requestApprove() {
 			if n.ID != nodeID {
 				continue
 			}
-			// A held node is a send in Done, so gate-shaped tests reject the
-			// very node stopping the run.
+			// A held node is a send in Done (unverified) or Running (halted), so
+			// gate-shaped tests reject the very node stopping the run.
 			gate := n.Type == bus.NodeWaitHuman && ui.snap.nodeState(nodeID) == bus.GraphNodeWaiting
 			if !gate && !ui.snap.isHeld(nodeID) {
 				return
 			}
 			releases, mutating := GateDownstream(ui.snap.Graph, nodeID)
+			if ui.snap.HaltHeld[nodeID] {
+				releases, mutating = HaltGateImpact(ui.snap.Graph, nodeID)
+			}
 			ui.confirm(&GraphAction{Kind: "approve", RunID: ui.runID, NodeID: nodeID,
 				Releases: releases, Mutating: mutating})
 			return
@@ -1009,8 +1031,8 @@ func (ui *GraphUI) requestRetry() {
 }
 
 // approvableNow reports whether the node the confirm named can still be
-// approved: a wait_human gate still waiting, or a node whose unverified hold is
-// still pending. Both are re-read at the keypress, so a gate the daemon
+// approved: a wait_human gate still waiting, or a node whose unverified hold or
+// halt gate is still pending. Both are re-read at the keypress, so a gate the daemon
 // released or a hold it consumed since the frame rendered is refused rather
 // than approved against a promise the screen no longer keeps.
 //
@@ -1020,7 +1042,7 @@ func approvableNow(session, runID, nodeID string, st *bus.GraphNodeStatus) bool 
 	if st.State == bus.GraphNodeWaiting {
 		return true
 	}
-	for _, h := range bus.ListUnverifiedHolds(session, runID) {
+	for _, h := range append(bus.ListUnverifiedHolds(session, runID), bus.ListHaltHolds(session, runID)...) {
 		if h.NodeID == nodeID {
 			return true
 		}

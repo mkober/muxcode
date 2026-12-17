@@ -799,6 +799,10 @@ Add project-specific permissions in `.claude/settings.local.json` (not committed
 ├── cron.jsonl             # Scheduled task entries
 ├── cron-history.jsonl     # Cron execution history
 ├── subscriptions.jsonl    # Event subscription definitions
+├── halted/{role}.json     # Halted marker: who halted the role and what was stopped; stands until the role is next given work (MUX-243)
+├── halted/{role}.lock     # Lock shared by a halt of the role and the delivery of work to it
+├── halted/{role}.ledger   # Delivery ledger: one "<id> <unix>" line per work request delivered to the role; a halt reads it, then empties it
+├── halted/withdrawn/{id}  # One marker per request a halt removed; a task created for it later is born withdrawn
 ├── frozen-attempts.json   # Frozen-agent watchdog: recoveries in the last hour and gave-up flags per role, and undelivered alerts (MUX-241)
 ├── tmux-exhaustion.json   # Open tmux exhaustion episodes, one per ceiling (MUX-254)
 ├── tmux-exhaustion.lock   # Lock serializing updates to the file above

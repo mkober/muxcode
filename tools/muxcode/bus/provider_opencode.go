@@ -139,6 +139,12 @@ func (p *OpenCodeProvider) SendWakeUp(session, role string, force bool) error {
 		}
 	}
 
+	unlock, err := wakeHaltLock(session, role)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Read pending messages to build the prompt text
 	msgs, err := Peek(session, role)
 	if err != nil || len(msgs) == 0 {

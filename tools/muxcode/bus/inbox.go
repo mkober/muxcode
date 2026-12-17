@@ -406,7 +406,7 @@ func sendMessage(session string, m Message, autoCC, bypassDupGuard, humanPrompt 
 // inbox, the auto-CC copy, delivery tracking, and the session log.
 func deliverMessage(session string, m Message, line []byte, inboxRole string, autoCC bool) error {
 	// Append to recipient inbox (host inbox for hosted roles), bounded by its cap
-	if err := appendCapped(session, inboxRole, line); err != nil {
+	if err := deliverWork(session, inboxRole, m, func() error { return appendCapped(session, inboxRole, line) }); err != nil {
 		return fmt.Errorf("%s→%s:%s: %w", m.From, m.To, m.Action, err)
 	}
 

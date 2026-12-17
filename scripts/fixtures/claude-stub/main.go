@@ -43,6 +43,10 @@
 // -1; lines typed meanwhile are logged (CLAUDE_STUB_TYPED_LOG) and swallowed,
 // as a dying process's stdin swallows them.
 //
+// A typed line's leading Escape and C-e bytes are dropped, as Claude's TUI
+// absorbs them: TmuxDismissOverlay (a halt's interrupt, MUX-243) types them
+// with no Enter, so they would otherwise prefix the next line, a /exit included.
+//
 // Every typed line is appended to the file named by CLAUDE_STUB_TYPED_LOG,
 // when set (MUX-232's scripts/test-redrive-reply-route.sh). While the file
 // named by CLAUDE_STUB_REPLY_FILE holds "1", a typed line carrying a re-drive's
@@ -56,6 +60,9 @@
 // live turn (MUX-190's scripts/test-guard-denied-redrive.sh); when it stops
 // holding "1" the stub prints enough prompt rows to push the spinner out of
 // the pane's live tail (recoverableIdleTailLines), and reads idle again.
+// "2" is a turn the interrupt ends (MUX-243's scripts/test-halt.sh): an
+// Escape typed while it holds "2" rewrites the file to "0", and the stub
+// returns to idle as above. Under "1" an Escape is ignored.
 //
 // With CLAUDE_STUB_SNAPSHOT_SHELLS=1 its shells take Claude Code's Bash-call
 // shape, `bash -c source ~/.claude/shell-snapshots/… eval '<command>'`, as
@@ -208,9 +215,23 @@ func main() {
 
 	go showBusy(frozen)
 	fmt.Print("❯ \n")
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		line := strings.TrimSpace(strings.TrimLeft(sc.Text(), "\x1b"))
+	rd := bufio.NewReader(os.Stdin)
+	var buf []byte
+	for {
+		b, err := rd.ReadByte()
+		if err != nil {
+			break
+		}
+		if b == 0x1b && fileHolds("CLAUDE_STUB_BUSY_FILE", "2") {
+			_ = os.WriteFile(os.Getenv("CLAUDE_STUB_BUSY_FILE"), []byte("0\n"), 0o644)
+			continue
+		}
+		if b != '\n' {
+			buf = append(buf, b)
+			continue
+		}
+		line := strings.TrimSpace(strings.TrimLeft(string(buf), "\x1b\x05"))
+		buf = buf[:0]
 		if wedged.Load() || frozen() {
 			logTyped(line)
 			continue
@@ -246,19 +267,36 @@ func handleTyped(line string) {
 }
 
 // showBusy renders the working spinner while CLAUDE_STUB_BUSY_FILE holds "1"
-// — see the package doc. A frozen stub draws nothing.
+// or "2" — see the package doc. Under "2" the tty is non-canonical, so a
+// lone Escape reaches the reader with no Enter, and the turn it ends prints
+// 60 prompt rows: the provider's IsIdle reads the whole pane plus 8 history
+// lines, and a spinner line left in it reads as thinking — real Claude
+// redraws its spinner in place, leaving none. A frozen stub draws nothing.
 func showBusy(frozen func() bool) {
-	busy := false
+	busy, raw := false, false
 	for secs := 1; ; time.Sleep(time.Second) {
 		if frozen() {
 			continue
 		}
 		b, _ := os.ReadFile(os.Getenv("CLAUDE_STUB_BUSY_FILE"))
-		now := strings.TrimSpace(string(b)) == "1"
+		mode := strings.TrimSpace(string(b))
+		interrupted := raw && mode != "2"
+		if wantRaw := mode == "2"; wantRaw != raw {
+			if wantRaw {
+				stty("-icanon", "min", "1", "time", "0")
+			} else {
+				stty("icanon")
+			}
+			raw = wantRaw
+		}
+		now := mode == "1" || mode == "2"
 		switch {
 		case now:
 			fmt.Printf("✻ Working… (%ds · esc to interrupt)\n", secs)
 			secs++
+		case busy && interrupted:
+			fmt.Print(strings.Repeat("❯ \n", 60))
+			secs = 1
 		case busy:
 			fmt.Print(strings.Repeat("❯ \n", 12))
 			secs = 1
