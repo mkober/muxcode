@@ -55,7 +55,7 @@ phases rewritten to them. All six are in `backlog/` and eligible for `55-defect-
 | [MUX-241](../completed/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) | closed 2026-12-05 at 41/41 | Freeze signal: pane static while the agent reads as active **and** it holds an unread or unanswered message. Recovery automatic and capped: frozen 5 min → resume-first restart, at most 2 per agent per hour, then stop and alert edit; edit never auto-restarted. The hook guard warns, not denies, on a blocking foreground command in a non-watch pane |
 | [MUX-243](../completed/MUX-243-a-halt-that-halts.md) | closed 2026-12-16 at 34/34 | A `muxcode halt <role>` command; stops in-flight tasks, the pending inbox and the running turn, the agent left alive and idle; a graph-owned run parks at a gate naming the halt; the user and edit may halt; a halted Claude role relaunches fresh, not `--resume` |
 | [MUX-244](../completed/MUX-244-negative-control-deletion-is-not-checked.md) | closed 2026-12-16 at 22/22 | Option B: a diff check run in review over comment-tagged control tests. A removed tagged test or a changed assertion in one is a must-fix (review `EXIT=1`) unless the same diff adds a tagged replacement |
-| MUX-245 | 7/12 | Prose only — `CLAUDE.md`, `agents/code-reviewer.md`, edit's definition; no mechanical form. The mechanical-form items are ticked as not built |
+| [MUX-245](../completed/MUX-245-a-worker-certifies-its-own-change.md) | closed 2026-12-17 at 12/12 | Prose only — `CLAUDE.md`, `agents/code-reviewer.md`, edit's definition; no mechanical form. The mechanical-form items are ticked as not built |
 | MUX-250 | 1/21 | Both: fix each fixture where the refused operation is incidental, skip the rest by name with the sandbox as the reason, `./test.sh`'s summary counting skips. Detection by a probe of the refused operation, not an environment marker or `MUXCODE_CODEX_SANDBOX` |
 
 MUX-223 and MUX-225 were parked at filing and unparked 2026-11-14 once the user's decisions,
@@ -140,9 +140,8 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
 | 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
-| 2 | 6 | [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing says whose verdict counts when a worker certifies its own change | Medium | ⇄ [MUX-157](../completed/MUX-157-role-boundary-an-agent-can-ignore.md) |
-| 3 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
-| 4 | 6 | [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A git step with no proven outcome passes as success in the 50 and 55 graphs | Medium | ⇄ [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) |
+| 2 | 6 | [`MUX-250`](./MUX-250-suite-remedy-under-codex-workspace-write-sandbox.md) | Nothing makes the suite pass, or say what it skips, under Codex's opt-in `workspace-write` sandbox | Medium | [MUX-247](../completed/MUX-247-bus-suite-fails-under-codex-workspace-write-sandbox.md) |
+| 3 | 6 | [`MUX-259`](./MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A git step with no proven outcome passes as success in the 50 and 55 graphs | Medium | ⇄ [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) |
 
 ### Reliability & observability
 
@@ -170,7 +169,6 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-245`](./MUX-245-a-worker-certifies-its-own-change.md) | Nothing Says Whose Verdict Counts When a Worker Certifies Its Own Change | Medium | — |
 | [`MUX-199`](./MUX-199-remove-f2-mode-cycling.md) | Remove F2 Mode Cycling (modal windows behind a toggle replace it) | Medium | ⇄ [MUX-146](./MUX-146-remove-research-and-auto-agents.md) |
 | [`MUX-200`](./MUX-200-live-agent-test-auto-startup-behaviour.md) | Live-Agent Test of Auto Startup and Restore Behaviour | Low | [MUX-141](../completed/MUX-141-auto-agent-restart-relaunches-graph-runs.md) |
 | [`MUX-146`](./MUX-146-remove-research-and-auto-agents.md) | Remove the Research and Auto Agents | Medium | — |
@@ -431,6 +429,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-258`](../completed/MUX-258-epic-story-loop.md) | A Graph That Works an Epic's Stories From Story to Merged PR |
 | [`MUX-243`](../completed/MUX-243-a-halt-that-halts.md) | A Halt Request Does Not Stop an Agent's Work, and a Reload Brings It Back |
 | [`MUX-244`](../completed/MUX-244-negative-control-deletion-is-not-checked.md) | Deleting or Inverting a Negative Control Leaves the Suite Green and Nothing Flags It |
+| [`MUX-245`](../completed/MUX-245-a-worker-certifies-its-own-change.md) | Nothing Says Whose Verdict Counts When a Worker Certifies Its Own Change |
 
 ## Ideas without specs
 

@@ -22,6 +22,8 @@ muxcode send <requester> review-complete "Review: X must-fix, Y should-fix, Z ni
 
 **The trailing `EXIT=` sentinel is mandatory** — `EXIT=0` when you found no must-fix issues, `EXIT=1` when you found any. A graph run reads it as the review node's verdict and routes a failure to the fix node; omit it and the run stalls waiting for a human to approve a review nobody can act on. Substitute the real digit: never send the literal `<0 if no must-fix, 1 if any must-fix>`.
 
+**Your verdict outranks the author's** (MUX-245). A worker's own `EXIT=0` on a change it authored does not outrank your `EXIT=1` on the same change: where the two verdicts disagree, the reviewer's verdict stands until a new review says otherwise. Never soften or drop a must-fix because the author reported success — judge the diff, not the author's claim about it.
+
 ## CRITICAL: Autonomous Operation
 
 You operate autonomously. When you receive a review request, execute this **exact sequence** without deviation:

@@ -67,10 +67,10 @@ definition; that check proves the sentence is there, not that an agent follows i
 
 ### Acceptance criteria
 
-- [ ] The rule is written down: a worker's own `EXIT=0` on a change it authored does not outrank
+- [x] The rule is written down: a worker's own `EXIT=0` on a change it authored does not outrank
       review's `EXIT=1` on the same change, and where two verdicts disagree the reviewer's stands
       until a new review says otherwise — in `CLAUDE.md` and `agents/code-reviewer.md`
-- [ ] Edit's definition says what to do with a disagreeing pair: act on the review, do not weigh
+- [x] Edit's definition says what to do with a disagreeing pair: act on the review, do not weigh
       them
 - [x] The three questions above are answered by the user and recorded here — 2026-12-04: prose
       only, so questions 2 and 3 do not arise
@@ -93,8 +93,9 @@ definition; that check proves the sentence is there, not that an agent follows i
 
 ### Phase 1: The rule in prose
 
-- [ ] `CLAUDE.md`: one clause under Spec verification or Hook-driven chains stating the rule
-- [ ] `agents/code-reviewer.md` and `agents/code-editor.md` (applied by edit): the reviewer's
+- [x] `CLAUDE.md`: one clause under Spec verification or Hook-driven chains stating the rule — its
+      own entry, directly after Spec verification
+- [x] `agents/code-reviewer.md` and `agents/code-editor.md` (applied by edit): the reviewer's
       verdict stands over the author's; edit acts on the review
 
 ### Phase 2: Decide, and build if decided
@@ -119,13 +120,40 @@ The prose-only step below is the one that applies.
       chain step; a passing review alone does (negative control); a build from a scratch copy with
       the check removed lets the worker's verdict through (control); coverage floor; pass/fail
       counts recorded here
-- [ ] If prose only: a test that fails when the rule's sentence is missing from the installed
+- [x] If prose only: a test that fails when the rule's sentence is missing from the installed
       reviewer definition (`agents/code-reviewer.md`), run through `./test.sh` — with a doctored
       copy lacking the sentence as its negative control — and its result recorded here
 
+#### Phase 3 run
+
+`tools/muxcode/bus/review_verdict_rule_test.go`, recorded 2026-12-17 from the test agent's
+`./test.sh` log; plan ran nothing. Both modules passed, no failures.
+
+| Test | Result |
+|------|--------|
+| `TestAgentDefinitionsStateTheReviewVerdictRule` — the sentence is in `agents/code-reviewer.md`, and edit's in `agents/code-editor.md` | PASS |
+| `TestVerdictRuleProblemsRejectsADefinitionWithoutTheRule` — tagged control: the reviewer definition with the sentence cut out is rejected | PASS |
+
+The test reads the repository's definitions, which `make install` copies to `~/.config/muxcode/agents/`.
+It does not check `CLAUDE.md`'s wording, or the local-LLM harness's own reviewer definition
+(`agents/harness/code-reviewer.md`), which does not state the rule and is outside this spec's criteria.
+
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-245-a-worker-certifies-its-own-change | 4m | 2026-12-17 11:33 |
+
 ## Status
 
-**Backlog — unparked 2026-12-04** on the user's decision relayed by edit: the rule is prose only,
+Complete — closed out 2026-12-17 at 12/12 by `55-defect-backlog-loop` run
+`1797462593-55-defect-backlog-loop-330a8828` and moved to `completed/`. The rule is prose: nothing
+enforces it, and the test proves only that the sentence is there.
+
+Earlier: activated 2026-12-17 by the same run (Defects rank 2; rank 1, MUX-122, is parked) and moved
+to `drafts/`.
+
+Earlier: **unparked 2026-12-04** on the user's decision relayed by edit: the rule is prose only,
 with no mechanical form (see "Decisions"). 7 of 12 boxes are ticked, all of them the decision or
 items it rules out as not built. Open, and all that is left to do: the two prose criteria,
 Phase 1's two steps, and Phase 3's prose-only test.
