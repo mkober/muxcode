@@ -344,6 +344,7 @@ check "R2 settles once $W1 answers" wait_until 90 run_settled "$R2"
 check "$W1 released to the idle pool again, by R2" \
   wait_until 30 has_life spawn-idle "$W1: idle — released by run $R2 node implement"
 
+# muxcode:control 3: a busy worker is not adopted
 # --- 3. Busy workers, the cap, and adoption at the cap ----------------------
 echo "--- 3. a busy worker is not adopted; the cap refuses a launch, never a reuse"
 hold

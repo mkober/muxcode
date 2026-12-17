@@ -160,6 +160,7 @@ two_runs() {
   sleep 4
 }
 
+# muxcode:control A: one run alone dispatches its test at once
 # --- A + B. Two runs on the fixed build ------------------------------------
 echo "--- A. one run alone dispatches its test at once"
 two_runs "$MUX" fixed
@@ -199,6 +200,7 @@ wait_until 20 node_is "$RB" test done && ok "B's test completes on its own reply
 wait_until 20 has_request review "$RB" && answer review "$RB" "$REVIEW_CLEAN B reviewed" && wait_until 20 run_is "$RB" complete \
   && ok "run B completes" || bad "run B state '$(run_state "$RB")'"
 
+# muxcode:control C: edit's own in-flight request does not defer a run
 # --- C. Decision 1: another sender's request -------------------------------
 echo "--- C. edit's own in-flight test request does not defer a run"
 EDIT_OUT=$(AGENT_ROLE=edit "$MUX" send test test "edit's own suite run" --no-notify 2>&1)

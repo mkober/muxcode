@@ -589,7 +589,7 @@ Agents have scoped permissions via tool profiles (`bus/profile.go`). The `--allo
 - **build**: `./build.sh`, `make`, `go build`, `pnpm build`, `cargo build`
 - **test**: `./test.sh`, `./scripts/test-and-notify.sh`, `make test`, `pnpm test`/`pnpm run test`, `npm test`/`npm run test`, `yarn test`/`yarn run test`, `go test`, `go vet`, `jest`/`npx jest`, `npx vitest`, `pytest`/`python -m pytest`, `cargo test` — every command `test-runner.md`'s detection order can choose (a request-named command, else `test-and-notify.sh`, `./test.sh`, `make test`, `package.json`'s `test` script via the lockfile's package manager, `pytest`, `go test`, `cargo test`; nothing applicable ends `EXIT=1`)
 - **serve**: `curl`, `wget`, `lsof`, `kill`, `nohup`, `node`, `pnpm`, `npx`, `python`, `flask`, `go run`, `docker`, `make`, repo scripts (`run.sh`, `run-dev.sh`, `dev.sh`), temp file I/O
-- **review**: `git diff`, `git log`, `git status`, `git show` (read-only git), `Write`
+- **review**: `git diff`, `git log`, `git status`, `git show` (read-only git), `bash scripts/check-control-removal.sh` (the one script it runs, in a repository that has it; read-only — [Control tests](integration-tests.md#control-tests)), `Write`
 - **commit**: `git *`, `gh *` (all git and GitHub CLI subcommands), `Write`, `Edit`
 - **deploy**: `cdk`, `terraform`, `pulumi`, `aws`, `sam`, `curl`, `wget`, `./build.sh`, `make`, read-only git, `Write`, `Edit`
 - **run**: unrestricted (no `--allowedTools` filter)

@@ -376,6 +376,7 @@ wait_until 30 implement_started && ok "8: refresh passed and implement was dispa
   ok "8: main is origin/main and the uncommitted work was carried" || fail "8: main or the uncommitted work moved wrongly"
 stop_scenario
 
+# muxcode:control 8: a fresh main dispatches implement with no gate
 make_repos loop55fresh main
 TPL=55-defect-backlog-loop start_scenario loop55fresh
 answer_request commit pr-read "Branch main, tree clean. ON-MAIN" &&
@@ -404,6 +405,7 @@ freshness_rows | grep -q '5 behind.*files this branch changes.*STALE' \
 node_is "$RID" fix pending && ok "9: fix was never dispatched" || fail "9: fix is $(node_state "$RID" fix)"
 stop_scenario
 
+# muxcode:control 9: a fresh PR branch reaches fix with no gate
 make_repos ci90fresh
 TPL=90-ci-fix NOSPEC=1 start_scenario ci90fresh
 answer_request commit pr-read "PR-CONFIRMED #1 https://example.test/pull/1" &&

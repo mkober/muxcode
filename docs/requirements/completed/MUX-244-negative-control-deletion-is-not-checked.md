@@ -71,19 +71,19 @@ suite. The tag's exact text is the implementer's to choose and to document.
 - [x] The forged-hold quartet has its positive control back under its own name — shipped as
       `TestExecUnverifiedHoldReleasedByAuditedUserApproval` (`bus/graph_exec_test.go:1822`,
       `77f32b8`); read 2026-11-24, not re-run for this spec
-- [ ] Removing or weakening a negative control is a **must-fix** review category, stated in
+- [x] Removing or weakening a negative control is a **must-fix** review category, stated in
       `agents/code-reviewer.md` and in `skills/test-audit.md` (today: should-fix, and only for a
       missing control, not a removed one)
-- [ ] The rule is project-wide: stated once outside the TUI guide, with `docs/tui-style.md` rule 3
+- [x] The rule is project-wide: stated once outside the TUI guide, with `docs/tui-style.md` rule 3
       linking to it
 - [x] The mechanical form is chosen by the user and recorded here — 2026-12-04: option B, a diff
       check in review, blocking
-- [ ] A diff that removes a tagged control test, or changes an assertion inside one, is flagged
+- [x] A diff that removes a tagged control test, or changes an assertion inside one, is flagged
       as a must-fix naming the test, without a reviewer having to notice, and the review exits 1
       (restated 2026-12-04 to the decision)
-- [ ] The same diff adding a tagged replacement control is not a must-fix; the finding names the
+- [x] The same diff adding a tagged replacement control is not a must-fix; the finding names the
       replacement
-- [ ] Negative control: a diff that adds tests, or edits a test that is not a control, is not
+- [x] Negative control: a diff that adds tests, or edits a test that is not a control, is not
       flagged
 
 ### Key files
@@ -100,12 +100,12 @@ suite. The tag's exact text is the implementer's to choose and to document.
 
 ### Phase 1: The rule in prose
 
-- [ ] `agents/code-reviewer.md` (applied by edit): removing a control test, or changing what it
+- [x] `agents/code-reviewer.md` (applied by edit): removing a control test, or changing what it
       asserts, is a must-fix unless the same diff carries its replacement; the finding names the
       test
-- [ ] `skills/test-audit.md`: a removed or inverted control is must-fix; the missing-control row
+- [x] `skills/test-audit.md`: a removed or inverted control is must-fix; the missing-control row
       stays as it is
-- [ ] A project-wide statement of the rule in `docs/` (the place is the implementer's: `CLAUDE.md`
+- [x] A project-wide statement of the rule in `docs/` (the place is the implementer's: `CLAUDE.md`
       Code conventions or a testing note), linked from `docs/tui-style.md` rule 3
 
 ### Phase 2: The mechanical check
@@ -114,34 +114,70 @@ Rewritten 2026-12-04 to the user's decisions.
 
 - [x] Put options A, B and both to the user, with the blocking question; record the answer as
       `## Decisions (user, <date>)` and rewrite the steps below to it — answered 2026-12-04
-- [ ] The tag: a comment on a control test, its exact text chosen and documented beside the
+- [x] The tag: a comment on a control test, its exact text chosen and documented beside the
       project-wide rule from Phase 1
-- [ ] The diff check, a script the review runs over the diff: it reports a removed tagged test
+- [x] The diff check, a script the review runs over the diff: it reports a removed tagged test
       and a changed assertion inside a tagged test, each by name
-- [ ] Blocking: a report is a must-fix and the review exits 1, unless the same diff adds a tagged
+- [x] Blocking: a report is a must-fix and the review exits 1, unless the same diff adds a tagged
       replacement control, which the finding names. `agents/code-reviewer.md` (applied by edit)
       runs the check and states the rule
-- [ ] Tag the project's existing controls — at least the forged-hold positive control and the
-      negative controls the integration scripts name in their headers
-- [ ] Negative control: adding a test, and editing a non-control test, raise nothing
+- [x] Tag the project's existing controls — at least the forged-hold positive control and the
+      negative controls the integration scripts name in their headers. Done 2026-12-16: the
+      forged-hold control is tagged; the check also recognises the banner, check-line and comment
+      forms the scripts already use; and eight scripts carry explicit tags where a header names a
+      control its section does not. 195 script controls recognised. Plan compared each header with
+      what the check recognises by reading, not by a test: the script asserts only that every script
+      naming a negative control has at least one
+- [x] Negative control: adding a test, and editing a non-control test, raise nothing
 
 ### Phase 3: Integration test
 
-- [ ] Create `scripts/test-control-removal-check.sh` (hermetic: a scratch copy of the tree or a
+- [x] Create `scripts/test-control-removal-check.sh` (hermetic: a scratch copy of the tree or a
       scratch git repository, no daemon): deleting `TestExecUnverifiedHoldReleasedByAuditedUserApproval`
       from the copy is flagged by name
-- [ ] Flipping that test's expected state from running to pending is flagged — the chosen form
+- [x] Flipping that test's expected state from running to pending is flagged — the chosen form
       sees inversion
-- [ ] Deleting it while adding a tagged replacement in the same diff is not a must-fix, and the
+- [x] Deleting it while adding a tagged replacement in the same diff is not a must-fix, and the
       finding names the replacement
-- [ ] Negative control: the unmodified tree raises nothing; a copy with an added test raises
+- [x] Negative control: the unmodified tree raises nothing; a copy with an added test raises
       nothing; a deleted test that carries no tag raises nothing
-- [ ] Coverage floor so a skipped section cannot report green
-- [ ] Run the script and record pass/fail counts in this spec
+- [x] Coverage floor so a skipped section cannot report green
+- [x] Run the script and record pass/fail counts in this spec
+
+#### Phase 3 run
+
+Recorded 2026-12-16 from the run agent's history rows; plan ran nothing.
+
+| Script | Result |
+|--------|--------|
+| `test-control-removal-check.sh`, after the PR #318 review fixes: branch and nesting order, raw strings, renames (2026-12-17) | 56 passed, 0 failed, floor 56 |
+| `test-control-removal-check.sh`, tree at close-out, with `muxcode:control-end` (2026-12-16 20:14) | 47 passed, 0 failed, floor 47 |
+| `test-control-removal-check.sh`, with the new script forms and the section I fix (2026-12-16 20:11) | 45 passed, 0 failed, floor 45 |
+| `test-control-removal-check.sh`, after the first review's fixes (task `1797469335-spawn-36388e8a-ffe82303`) | 37 passed, 0 failed, floor 37 |
+| `test-control-removal-check.sh`, before them (task `1797469014-spawn-36388e8a-f0309659`) | 30 passed, 0 failed, floor 30 |
+| `test-control-removal-check.sh`, first run (task `1797468866-spawn-36388e8a-1ac9cde2`) | 26 passed, 2 failed — section I used `source <(…)`, which macOS bash 3.2 cannot do; fixed |
+
+`./test.sh` passed in both modules on the final tree. The review agent ran the check itself (0
+must-fix) and had no findings. A review ending `EXIT=1` on a real flagged control has not been
+observed: the script proves the check's exit status, and the agent definition carries it to the review.
+
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-244-negative-control-deletion-is-not-checked | 12m | 2026-12-16 20:18 |
 
 ## Status
 
-**Backlog — unparked 2026-12-04** on the user's decisions relayed by edit: the mechanical form is
+Complete — closed out 2026-12-16 at 22/22 by `55-defect-backlog-loop` run
+`1797462593-55-defect-backlog-loop-330a8828` and moved to `completed/`. The eight integration
+scripts that gained tags changed by comment lines only and were not re-run.
+
+Earlier: activated 2026-12-16 by `55-defect-backlog-loop` run
+`1797462593-55-defect-backlog-loop-330a8828` (Defects rank 2; rank 1, MUX-122, is parked) and moved
+to `drafts/`.
+
+Earlier: **unparked 2026-12-04** on the user's decisions relayed by edit: the mechanical form is
 option B, a diff check in review, and it blocks (see "Decisions"). The criteria, Phase 2 and
 Phase 3 are rewritten to them. Three boxes are ticked: the criterion already shipped, and the
 decision itself in the criteria and in Phase 2. Nothing new is built.

@@ -165,6 +165,7 @@ fixture() {
 dead_dir() { local b; b=$(bd "$1"); mkdir -p "$b"; echo "$SOCKET" >"$b/tmux.socket"; echo "$b"; }
 launch() { (cd "$WORK/proj" && MUXCODE_WINDOWS=edit EDITOR=true MUXCODE_SHELL_INIT="export PATH=$WORK/bin:\$PATH" "$MUX" launch "$WORK/proj" "$1" </dev/null >"$WORK/launch-$1.log" 2>&1); }
 
+# muxcode:control A/B/C: a live session (B) and an unprovable one (C) survive the sweep
 # ── A, B, C ─────────────────────────────────────────────────────────
 echo "-- A/B/C: muxcode cleanup beside a dead, a live and an unprovable session"
 DS="orph-dead-$$"; LS="orph-live-$$"; US="orph-unproven-$$"
@@ -296,6 +297,7 @@ none_alive() { local p; for p in "$@"; do [ -n "$p" ] && kill -0 "$p" 2>/dev/nul
 none_dead()  { local p; for p in "$@"; do kill -0 "$p" 2>/dev/null || return 1; done; return 0; }
 all_gone() { local proc=$1; shift; none_alive "$@" && group_gone "$proc"; }
 
+# muxcode:control J0: rename-session is not a closure — everything survives
 J0="orph-rename-$$"
 MUXCODE_ORPHAN_REAP= fixture "$J0"; read -r J0D J0M J0L J0H <<<"$D_PID $M_PID $L_PID $H_PID"
 read -r J0P J0W J0S <<<"$(extras "$J0")"
@@ -309,6 +311,7 @@ check "J0: no daemon-session-gone for a renamed session" eval '[ "$(nrows $J0 da
 tmux kill-session -t "$J0-renamed"
 check "J0: closing the renamed session — all seven gone within 30 s" wait_for 30 all_gone "$J0P" $J0D $J0M $J0L $J0H $J0W $J0S
 
+# muxcode:control-end
 J1="orph-close-$$"
 MUXCODE_ORPHAN_REAP= fixture "$J1"; read -r J1D J1M J1L J1H <<<"$D_PID $M_PID $L_PID $H_PID"
 read -r J1P J1W J1S <<<"$(extras "$J1")"

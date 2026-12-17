@@ -1970,6 +1970,8 @@ func TestExecUnverifiedHoldRefusesUnauditedUserApproval(t *testing.T) {
 // differs from the one directly above by exactly the audit row, so it fails if
 // the marker never lands where the daemon reads it, and it fails if a
 // corroborated person's approval cannot get through.
+//
+// muxcode:control
 func TestExecUnverifiedHoldReleasedByAuditedUserApproval(t *testing.T) {
 	s := holdOutcome(t, func(runID string) { forgeAuditedApproval(t, runID, "a", ActorUser) })
 	if s != GraphNodeRunning {

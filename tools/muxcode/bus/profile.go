@@ -846,6 +846,7 @@ func DefaultConfig() *MuxcodeConfig {
 					"Bash(git rev-parse*)", "Bash(git rev-list*)",
 					"Bash(git shortlog*)", "Bash(git stash list*)", "Bash(git remote*)",
 					"Bash(diff <(*)", "Bash(python3*)", "Bash(jq*)",
+					"Bash(bash scripts/check-control-removal.sh*)", "Bash(bash ./scripts/check-control-removal.sh*)",
 				},
 				DenyTools: sourceWriteDenyTools,
 			},

@@ -293,6 +293,7 @@ for w in $ROLES; do
   wait_for 20 "$w: agent-recovered after the resume" has_event "agent-recovered.*$w"
 done
 
+# muxcode:control C: single death outside the window — fresh with reason
 # ── C: single death, no resumable id ─────────────────────────────
 echo "-- C: single death outside the window, no hint → fresh with reason"
 sleep 16 # past MUXCODE_MASS_EXIT_WINDOW_SECS since the burst
@@ -392,6 +393,7 @@ kill -TERM "$P_EDIT" "$P_PLAN" "$P_COMMIT" 2>/dev/null || true
 for w in $ROLES; do wait_for 10 "$w: dead at the shell" stub_gone "$w"; done
 relaunch_rows() { event_count "agent-relaunch|agent-reload"; }
 
+# muxcode:control G: the opencode filter and a plain reload --all relaunch nothing
 before=$(relaunch_rows)
 out=$(as_user reload --all --provider opencode --resume 2>&1 || true)
 case "$out" in *"0/0 agents restarted"*) ok "opencode filter selects no Claude agent" ;; *) fail "opencode filter output: $out" ;; esac
@@ -408,6 +410,7 @@ else
 fi
 [ "$(relaunch_rows)" -eq "$before" ] && ok "plain reload --all relaunched nothing (dead agents and edit skipped)" || fail "plain reload --all relaunched an agent"
 for w in $ROLES; do stub_gone "$w" && ok "$w still down after the negative controls" || fail "$w came back before the restart"; done
+# muxcode:control-end
 
 if out=$(as_user reload --all --provider claude --resume 2>&1); then ok "claude restart exits 0"; else fail "claude restart failed: $out"; fi
 case "$out" in *"3/3 agents restarted"*) ok "every dead Claude agent restarted (3/3)" ;; *) fail "claude restart output: $out" ;; esac
