@@ -2,7 +2,10 @@ package bus
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -84,9 +87,14 @@ func (p *AntigravityProvider) SelfPollsInbox() bool   { return false }
 func (p *AntigravityProvider) PaneIsEvidence() bool   { return false }
 func (p *AntigravityProvider) IdlePromptChar() string { return agyIdlePrompt }
 
-// WriteAgentConfig writes no files yet; the agent file and hooks.json arrive
-// with MUX-017 Phase 2.
-func (p *AntigravityProvider) WriteAgentConfig(_ string) error { return nil }
+// WriteAgentConfig writes the role's agent file and muxcode's named entry in
+// .agents/hooks.json — see writeAgyAgentFile and writeAgyHooks.
+func (p *AntigravityProvider) WriteAgentConfig(role string) error {
+	if err := writeAgyAgentFile(role); err != nil {
+		return err
+	}
+	return writeAgyHooks()
+}
 
 // DetectTaskCompletion is a no-op: hooks report completion.
 func (p *AntigravityProvider) DetectTaskCompletion(_, _, _ string) (bool, bool, string) {
@@ -115,6 +123,146 @@ func agyTrustSettings() (string, bool) {
 		return "", false
 	}
 	return string(b), true
+}
+
+// AgyAgentPath is the role's agent file in the workspace customization root,
+// the file `--agent <role>` resolves (measured T6).
+func AgyAgentPath(role string) string { return filepath.Join(".agents", "agents", role+".md") }
+
+// AgyHooksPath is the workspace hooks file muxcode merges its entry into.
+func AgyHooksPath() string { return filepath.Join(".agents", "hooks.json") }
+
+// agyHooksEntryName is the top-level hook name muxcode owns in hooks.json;
+// every other named hook there is the user's and is left untouched.
+const agyHooksEntryName = "muxcode"
+
+// agyAllTools is the whole native tool set, given to a role with no tool
+// profile — as Claude gets every tool without --allowedTools — because agy
+// gives an agent file with no tools list only a small read-only default.
+var agyAllTools = []string{"read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web"}
+
+// agyToolsByBase maps a profile entry's base name to agy's native tools, per
+// the mapping agy ships in its migrate-agent-settings skill.
+var agyToolsByBase = map[string][]string{
+	"Bash":      {"run_command", "manage_task"},
+	"Read":      {"read_file"},
+	"Glob":      {"read_file"},
+	"Grep":      {"read_file"},
+	"Edit":      {"edit_file"},
+	"MultiEdit": {"edit_file"},
+	"Write":     {"write_file"},
+	"WebSearch": {"search_web"},
+	"WebFetch":  {"search_web"},
+}
+
+// agyTools translates a Claude tool profile into agy's native tool names, in
+// first-seen order, and returns the entries with no equivalent. A deny entry
+// (`!Bash(...)`) is not a grant and is enforced by the hook guard, so it is
+// neither translated nor reported.
+func agyTools(profile []string) (tools, unmapped []string) {
+	seen := map[string]bool{}
+	for _, entry := range profile {
+		if strings.HasPrefix(entry, "!") {
+			continue
+		}
+		base, _, _ := strings.Cut(entry, "(")
+		native, ok := agyToolsByBase[base]
+		if !ok {
+			unmapped = append(unmapped, entry)
+			continue
+		}
+		for _, t := range native {
+			if !seen[t] {
+				seen[t] = true
+				tools = append(tools, t)
+			}
+		}
+	}
+	return tools, unmapped
+}
+
+// renderAgyAgentFile renders the agent file: frontmatter agy reads — name,
+// description, mainAgent, subagent, tools — then GeneratedMarker and the body,
+// which agy applies as the system prompt.
+func renderAgyAgentFile(role, description, body string, tools []string) []byte {
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.WriteString("name: " + role + "\n")
+	b.WriteString("description: " + strconv.Quote(description) + "\n")
+	b.WriteString("mainAgent: true\n")
+	b.WriteString("subagent: false\n")
+	b.WriteString("tools: [" + strings.Join(tools, ", ") + "]\n")
+	b.WriteString("---\n")
+	b.WriteString(GeneratedMarker + "\n\n")
+	b.WriteString(body)
+	b.WriteString("\n")
+	return []byte(b.String())
+}
+
+// writeAgyAgentFile writes .agents/agents/<role>.md, its tools list the role's
+// tool profile in agy's names. Profile entries with no agy equivalent are
+// left out and named in one lifecycle row.
+func writeAgyAgentFile(role string) error {
+	description, body := roleInstructions(role)
+	tools := agyAllTools
+	if profile := ResolveTools(role); profile != nil {
+		var unmapped []string
+		tools, unmapped = agyTools(profile)
+		if len(unmapped) > 0 {
+			LogLifecycle(BusSession(), "info", "launch", "agy-tools-unmapped",
+				fmt.Sprintf("%s: no agy equivalent, left out of its tools list: %s", role, strings.Join(unmapped, ", ")))
+		}
+	}
+	return writeOwnedFile(AgyAgentPath(role), renderAgyAgentFile(role, description, body, tools))
+}
+
+type agyHookHandler struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Timeout int    `json:"timeout"`
+}
+
+type agyHookGroup struct {
+	Matcher string           `json:"matcher"`
+	Hooks   []agyHookHandler `json:"hooks"`
+}
+
+// AgyHooksEntry renders muxcode's named hook entry. It names no role — every
+// command resolves its role from AGENT_ROLE/BUS_ROLE — so it is the same
+// whichever role writes it. Matchers are regexes over agy's tool names;
+// PreToolUse matches every tool so the guard sees all of them. PreInvocation
+// and Stop take flat handler lists, per agy's hooks.md.
+func AgyHooksEntry() json.RawMessage {
+	h := func(cmd string, timeout int) []agyHookHandler {
+		return []agyHookHandler{{Type: "command", Command: cmd, Timeout: timeout}}
+	}
+	entry := map[string]any{
+		"PreToolUse": []agyHookGroup{
+			{Matcher: "*", Hooks: h("muxcode hook guard", 30)},
+			{Matcher: "write_file|edit_file", Hooks: h("muxcode-preview-hook.sh", 10)},
+			{Matcher: "read_file|run_command", Hooks: h("muxcode-diff-cleanup.sh", 10)},
+		},
+		"PostToolUse": []agyHookGroup{
+			{Matcher: "run_command", Hooks: h("muxcode hook bash", 60)},
+			{Matcher: "write_file|edit_file", Hooks: h("muxcode hook analyze", 30)},
+		},
+		"PreInvocation": h("muxcode hook agy-resolve", 30),
+		"Stop":          h("muxcode hook agy-resolve", 30),
+	}
+	data, _ := json.Marshal(entry)
+	return data
+}
+
+// writeAgyHooks adds or refreshes muxcode's named entry in .agents/hooks.json,
+// creating the file if absent. Every other named hook keeps its value; a file
+// that is not a JSON object is refused rather than rewritten.
+func writeAgyHooks() error {
+	obj, err := readJSONObject(AgyHooksPath())
+	if err != nil {
+		return err
+	}
+	obj[agyHooksEntryName] = AgyHooksEntry()
+	return writeJSONObject(AgyHooksPath(), obj)
 }
 
 // --- Shared by the hook-road Google CLIs (agy, gemini) ---

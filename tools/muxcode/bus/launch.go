@@ -990,7 +990,10 @@ func refuseWithoutDefinition(session string, cfg *LaunchConfig) error {
 // failure is a warning, except on a role whose conversation is scrubbed
 // (MUX-203): there the config carries the scrub — OpenCode's plugin, Codex's
 // hooks.json — so the agent is refused rather than launched reading raw tool
-// output.
+// output. An ErrAgentConfigRefused failure — a user's file in the way — always
+// refuses, naming the file (MUX-017 M1), as does any failure on agy or gemini:
+// their config carries the hook guard, and agy runs a tool unguarded when its
+// hook is missing.
 func writeLaunchAgentConfig(session string, cfg *LaunchConfig, role string) error {
 	if cfg.Provider == nil {
 		return nil
@@ -998,6 +1001,15 @@ func writeLaunchAgentConfig(session string, cfg *LaunchConfig, role string) erro
 	err := cfg.Provider.WriteAgentConfig(role)
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, ErrAgentConfigRefused) || configCarriesGuard(cfg.Provider) {
+		detail := fmt.Sprintf("%s: launch refused, %s agent config not written: %v", role, cfg.Provider.Name(), err)
+		if session != "" {
+			LogLifecycle(session, "error", "launch", "launch-refused", detail)
+			_ = SendNoCC(session, NewMessage(NormalizeBusRole(role), "edit", "event", "agent-config-refused",
+				detail+". Fix the cause, then relaunch: muxcode agent launch "+role, ""))
+		}
+		return errors.New(detail)
 	}
 	if !ConversationScrubRole(session, role) {
 		fmt.Fprintf(os.Stderr, "Warning: WriteAgentConfig(%s): %v\n", role, err)
@@ -1012,6 +1024,16 @@ func writeLaunchAgentConfig(session string, cfg *LaunchConfig, role string) erro
 		_ = SendNoCC(session, m)
 	}
 	return errors.New(detail)
+}
+
+// configCarriesGuard reports whether the provider's hook guard is installed by
+// its WriteAgentConfig, so a launch without that config would run unguarded.
+func configCarriesGuard(p Provider) bool {
+	switch p.(type) {
+	case *AntigravityProvider, *GeminiProvider:
+		return true
+	}
+	return false
 }
 
 // applyResume sets cfg.ResumeSessionID for a Claude Code launch. Any other

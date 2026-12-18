@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -75,9 +77,112 @@ func (p *GeminiProvider) SelfPollsInbox() bool   { return false }
 func (p *GeminiProvider) PaneIsEvidence() bool   { return false }
 func (p *GeminiProvider) IdlePromptChar() string { return geminiIdlePrompt }
 
-// WriteAgentConfig writes no files yet; the system prompt file and
-// .gemini/settings.json arrive with MUX-017 Phase 2.
-func (p *GeminiProvider) WriteAgentConfig(_ string) error { return nil }
+// WriteAgentConfig writes the role's system prompt file and muxcode's hook
+// groups in the shared .gemini/settings.json.
+func (p *GeminiProvider) WriteAgentConfig(role string) error {
+	_, body := roleInstructions(role)
+	content := []byte(GeneratedMarker + "\n\n" + body + "\n")
+	if err := writeOwnedFile(filepath.Join(".gemini", "system-"+role+".md"), content); err != nil {
+		return err
+	}
+	return writeGeminiSettings()
+}
+
+// GeminiSettingsPath is the project settings file holding muxcode's hooks.
+func GeminiSettingsPath() string { return filepath.Join(".gemini", "settings.json") }
+
+type geminiHookHandler struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
+}
+
+type geminiHookGroup struct {
+	Matcher string              `json:"matcher"`
+	Hooks   []geminiHookHandler `json:"hooks"`
+}
+
+// GeminiHookGroups renders muxcode's hook groups per event, shaped as the
+// Gemini CLI docs give them (unverified). Like the agy entry it names no
+// role, so the file is the same whichever role writes it. BeforeTool's guard
+// matches every tool: the guard enforces the role's tool list (M4).
+func GeminiHookGroups() map[string][]geminiHookGroup {
+	h := func(cmd string) []geminiHookHandler { return []geminiHookHandler{{Type: "command", Command: cmd}} }
+	return map[string][]geminiHookGroup{
+		"BeforeTool": {
+			{Matcher: ".*", Hooks: h("muxcode hook guard")},
+			{Matcher: "write_file|replace", Hooks: h("muxcode-preview-hook.sh")},
+			{Matcher: "read_file|read_many_files|run_shell_command|grep_search|glob", Hooks: h("muxcode-diff-cleanup.sh")},
+		},
+		"AfterTool": {
+			{Matcher: "write_file|replace", Hooks: h("muxcode hook analyze")},
+			{Matcher: "run_shell_command", Hooks: h("muxcode hook bash")},
+		},
+	}
+}
+
+// writeGeminiSettings merges muxcode's hook groups into .gemini/settings.json:
+// under each of its events, groups whose every command is muxcode's are
+// replaced by the current ones and every other group stays, as does every key
+// outside "hooks". A file, "hooks" value or event list of the wrong JSON type
+// is refused rather than rewritten.
+func writeGeminiSettings() error {
+	path := GeminiSettingsPath()
+	obj, err := readJSONObject(path)
+	if err != nil {
+		return err
+	}
+	hooks := map[string]json.RawMessage{}
+	if raw, ok := obj["hooks"]; ok && json.Unmarshal(raw, &hooks) != nil {
+		return fmt.Errorf("%s: \"hooks\" is not a JSON object; fix or move the file to launch: %w", path, ErrAgentConfigRefused)
+	}
+	if hooks == nil {
+		hooks = map[string]json.RawMessage{}
+	}
+	for event, ours := range GeminiHookGroups() {
+		var groups []json.RawMessage
+		if raw, ok := hooks[event]; ok && json.Unmarshal(raw, &groups) != nil {
+			return fmt.Errorf("%s: hooks.%s is not a JSON array; fix or move the file to launch: %w", path, event, ErrAgentConfigRefused)
+		}
+		kept := groups[:0]
+		for _, g := range groups {
+			if !isMuxcodeHookGroup(g) {
+				kept = append(kept, g)
+			}
+		}
+		for _, g := range ours {
+			data, _ := json.Marshal(g)
+			kept = append(kept, data)
+		}
+		hooks[event], _ = json.Marshal(kept)
+	}
+	obj["hooks"], _ = json.Marshal(hooks)
+	return writeJSONObject(path, obj)
+}
+
+// isMuxcodeHookGroup reports whether every handler in a hook group runs one of
+// the exact commands GeminiHookGroups installs. Anything else — a group mixing
+// in the user's own handler, or the user's own `muxcode send …` hook — is
+// theirs and is kept.
+func isMuxcodeHookGroup(raw json.RawMessage) bool {
+	var g geminiHookGroup
+	if json.Unmarshal(raw, &g) != nil || len(g.Hooks) == 0 {
+		return false
+	}
+	ours := map[string]bool{}
+	for _, groups := range GeminiHookGroups() {
+		for _, og := range groups {
+			for _, h := range og.Hooks {
+				ours[h.Command] = true
+			}
+		}
+	}
+	for _, h := range g.Hooks {
+		if !ours[h.Command] {
+			return false
+		}
+	}
+	return true
+}
 
 // DetectTaskCompletion is a no-op: hooks report completion.
 func (p *GeminiProvider) DetectTaskCompletion(_, _, _ string) (bool, bool, string) {

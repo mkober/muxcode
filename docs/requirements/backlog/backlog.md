@@ -27,7 +27,7 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
-| MUX-017 | [Antigravity CLI and Gemini CLI providers](../drafts/MUX-017-gemini-cli-provider.md) | 2026-12-18 | 11/97 (86 in nine phases, 11 post-merge); Phase 1 verified 2026-12-18. Retargeted 2026-12-18 by the user at Antigravity CLI (`agy`), Gemini CLI kept for API keys, both in `install.sh`. `agy` measured live the same day and every open question answered by the user; nothing parked, no measurement owed. Ready for `50-spec-to-pr` |
+| MUX-017 | [Antigravity CLI and Gemini CLI providers](../drafts/MUX-017-gemini-cli-provider.md) | 2026-12-18 | 23/97 (86 in nine phases, 11 post-merge); Phases 1 and 2 verified 2026-12-18. Retargeted 2026-12-18 by the user at Antigravity CLI (`agy`), Gemini CLI kept for API keys, both in `install.sh`. `agy` measured live the same day and every open question answered by the user; nothing parked, no measurement owed. Ready for `50-spec-to-pr` |
 
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.

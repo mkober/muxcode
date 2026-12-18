@@ -13,10 +13,10 @@ import (
 )
 
 // Hook handles the "muxcode hook" subcommand.
-// Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record>
+// Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record|agy-resolve>
 func Hook(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record>\n")
+		fmt.Fprintf(os.Stderr, "Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record|agy-resolve>\n")
 		os.Exit(1)
 	}
 
@@ -40,10 +40,21 @@ func Hook(args []string) {
 		hookCommentBlock()
 	case "record":
 		hookRecord()
+	case "agy-resolve":
+		hookAgyResolve()
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown hook: %s\nAvailable: bash, scrub, guard, analyze, inbox-poll, stop, prompt-submit, comment-block, record\n", subcmd)
+		fmt.Fprintf(os.Stderr, "Unknown hook: %s\nAvailable: bash, scrub, guard, analyze, inbox-poll, stop, prompt-submit, comment-block, record, agy-resolve\n", subcmd)
 		os.Exit(1)
 	}
+}
+
+// hookAgyResolve answers agy's PreInvocation and Stop hooks with `{}`, the one
+// output valid in both events' strict schemas: it injects nothing, blocks no
+// turn and lets the agent stop. It drains stdin and always exits 0, since agy
+// logs and ignores any other answer.
+func hookAgyResolve() {
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	fmt.Println("{}")
 }
 
 // hookSession returns the bus session a hook subprocess belongs to, or "" when

@@ -617,18 +617,18 @@ now measured; almost nothing of `gemini` is.
 
 ### Phase 2: Agent config
 
-- [ ] `gemini`: `WriteAgentConfig(role)` writes `.gemini/system-<role>.md` — the agent definition body plus the shared prompt; two roles leave two files and the second write does not change the first (control)
-- [ ] `gemini`: one `.gemini/settings.json` holds the `BeforeTool` and `AfterTool` hooks for guard, preview, cleanup, analyze and bash, byte-identical whichever role wrote it
-- [ ] `agy`: `WriteAgentConfig(role)` writes `.agents/agents/<role>.md` — frontmatter `name`, `description`, `mainAgent: true`, `subagent: false` and a `tools` list, with the agent definition body plus the shared prompt as its body; two roles leave two files and the second write does not change the first (control)
-- [ ] `agy`: the agent file's `tools` list is the role's tool profile in `agy`'s native names (Phase 6); a role with no write tools in its profile gets none in its list
-- [ ] `agy`: muxcode's hooks are one named entry in `.agents/hooks.json` registering `PreToolUse`, `PostToolUse`, `PreInvocation` and `Stop`, byte-identical whichever role wrote it
-- [ ] Merge, never clobber (M1): with an existing `.agents/hooks.json` holding other named hooks, `WriteAgentConfig` adds or refreshes muxcode's entry and every other entry is unchanged; a second write changes nothing (control)
-- [ ] muxcode marks each agent file it writes. A role whose `.agents/agents/<role>.md` exists without the mark is not overwritten: that role's launch is refused with a message naming the file, and the file is byte-identical afterwards; a marked file is refreshed (control)
-- [ ] `gemini`: with an existing `.gemini/settings.json`, muxcode adds or refreshes only its own hook entries and every other key keeps its value; a file it cannot parse is left alone and the launch is refused naming it
-- [ ] Files muxcode creates for either provider — `.agents/agents/<role>.md`, a `.agents/hooks.json` or `.gemini/settings.json` it created, `.gemini/system-<role>.md` — are gitignored; a file that existed before is not added to the ignore list. Correction, 2026-12-18: there is no existing mechanism to share — in a user's project muxcode ignores nothing today, `.codex` files included. The mechanism is [MUX-263](../backlog/MUX-263-generated-project-files-are-not-gitignored.md)'s; until it lands this item is met by registering these paths for it, or deferred to it
-- [ ] No hook command names a role; each hook resolves it from its environment (`AGENT_ROLE`, `BUS_ROLE`), as the Claude and Codex hooks do
-- [ ] muxcode never creates or edits a project-root `GEMINI.md` or `AGENTS.md`, or anything under `.agents/rules/`: existing ones are byte-identical after `WriteAgentConfig` for either provider
-- [ ] `muxcode reload <role> --cli agy` and `--cli gemini` regenerate that role's config
+- [x] `gemini`: `WriteAgentConfig(role)` writes `.gemini/system-<role>.md` — the agent definition body plus the shared prompt; two roles leave two files and the second write does not change the first (control)
+- [x] `gemini`: one `.gemini/settings.json` holds the `BeforeTool` and `AfterTool` hooks for guard, preview, cleanup, analyze and bash, byte-identical whichever role wrote it
+- [x] `agy`: `WriteAgentConfig(role)` writes `.agents/agents/<role>.md` — frontmatter `name`, `description`, `mainAgent: true`, `subagent: false` and a `tools` list, with the agent definition body plus the shared prompt as its body; two roles leave two files and the second write does not change the first (control)
+- [x] `agy`: the agent file's `tools` list is the role's tool profile in `agy`'s native names (Phase 6); a role with no write tools in its profile gets none in its list
+- [x] `agy`: muxcode's hooks are one named entry in `.agents/hooks.json` registering `PreToolUse`, `PostToolUse`, `PreInvocation` and `Stop`, byte-identical whichever role wrote it
+- [x] Merge, never clobber (M1): with an existing `.agents/hooks.json` holding other named hooks, `WriteAgentConfig` adds or refreshes muxcode's entry and every other entry is unchanged; a second write changes nothing (control)
+- [x] muxcode marks each agent file it writes. A role whose `.agents/agents/<role>.md` exists without the mark is not overwritten: that role's launch is refused with a message naming the file, and the file is byte-identical afterwards; a marked file is refreshed (control)
+- [x] `gemini`: with an existing `.gemini/settings.json`, muxcode adds or refreshes only its own hook entries and every other key keeps its value; a file it cannot parse is left alone and the launch is refused naming it
+- [x] Files muxcode creates for either provider — `.agents/agents/<role>.md`, a `.agents/hooks.json` or `.gemini/settings.json` it created, `.gemini/system-<role>.md` — are gitignored; a file that existed before is not added to the ignore list. Correction, 2026-12-18: there is no existing mechanism to share — in a user's project muxcode ignores nothing today, `.codex` files included. The mechanism is [MUX-263](../backlog/MUX-263-generated-project-files-are-not-gitignored.md)'s; until it lands this item is met by registering these paths for it, or deferred to it. Verified 2026-12-18: deferred to [MUX-263](../backlog/MUX-263-generated-project-files-are-not-gitignored.md) — Phase 2 added these paths to the muxcode repo's own `.gitignore` only; nothing ignores them in a user's project, and nothing checks whether a file existed before
+- [x] No hook command names a role; each hook resolves it from its environment (`AGENT_ROLE`, `BUS_ROLE`), as the Claude and Codex hooks do
+- [x] muxcode never creates or edits a project-root `GEMINI.md` or `AGENTS.md`, or anything under `.agents/rules/`: existing ones are byte-identical after `WriteAgentConfig` for either provider
+- [x] `muxcode reload <role> --cli agy` and `--cli gemini` regenerate that role's config — by the reload step every provider shares (`bus/reload.go`: resolve the provider after the override, then `WriteAgentConfig`); no test runs a reload on either, Phase 9 does
 
 ### Phase 3: Hook event parsing
 
@@ -851,7 +851,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 18m | 2026-12-18 11:47 |
+| MUX-017-gemini-cli-provider | 31m | 2026-12-18 12:13 |
 
 ## Status
 
