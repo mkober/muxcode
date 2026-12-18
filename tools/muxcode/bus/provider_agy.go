@@ -25,7 +25,7 @@ const (
 // Every role launches unattended with --dangerously-skip-permissions: measured
 // live (T2), PreToolUse still fires and a deny is honoured under it, so the
 // hook guard and tool profile stay the role boundary (decision 3). The role's
-// prompt reaches agy as an agent file selected with --agent <role> (T6), and
+// prompt reaches agy as an agent file selected with --agent muxcode-<role> (T6), and
 // the workspace is trusted for that session only through --settings, which agy
 // never saves. With no model configured no --model flag is passed and agy uses
 // the account's own default.
@@ -43,12 +43,12 @@ func (p *AntigravityProvider) ConfigureLaunch(cfg *LaunchConfig, role string) {
 	configureHookTUILaunch(cfg, role)
 }
 
-// BuildExecArgs returns `agy --dangerously-skip-permissions --agent <role>
+// BuildExecArgs returns `agy --dangerously-skip-permissions --agent muxcode-<role>
 // --settings <trust> [--model <m>]` for every role, read-only roles included:
 // no --sandbox and no --mode plan. --settings is omitted only when the working
 // directory cannot be resolved, leaving agy to ask for trust itself.
 func (p *AntigravityProvider) BuildExecArgs(cfg *LaunchConfig) (string, []string) {
-	args := []string{"--dangerously-skip-permissions", "--agent", cfg.Role}
+	args := []string{"--dangerously-skip-permissions", "--agent", AgyAgentName(cfg.Role)}
 	if settings, ok := agyTrustSettings(); ok {
 		args = append(args, "--settings", settings)
 	}
@@ -125,9 +125,19 @@ func agyTrustSettings() (string, bool) {
 	return string(b), true
 }
 
+// AgyAgentName is the agy agent a role launches as. Prefixed because agy ships
+// built-in agents — self, browser, research — and `--agent research` might
+// pick agy's own over the workspace file (MUX-017 M5).
+func AgyAgentName(role string) string { return "muxcode-" + role }
+
 // AgyAgentPath is the role's agent file in the workspace customization root,
-// the file `--agent <role>` resolves (measured T6).
-func AgyAgentPath(role string) string { return filepath.Join(".agents", "agents", role+".md") }
+// the file `--agent muxcode-<role>` resolves (measured T6).
+func AgyAgentPath(role string) string {
+	return filepath.Join(".agents", "agents", AgyAgentName(role)+".md")
+}
+
+// legacyAgyAgentPath is the unprefixed name Phase 2 of MUX-017 wrote.
+func legacyAgyAgentPath(role string) string { return filepath.Join(".agents", "agents", role+".md") }
 
 // AgyHooksPath is the workspace hooks file muxcode merges its entry into.
 func AgyHooksPath() string { return filepath.Join(".agents", "hooks.json") }
@@ -187,7 +197,7 @@ func agyTools(profile []string) (tools, unmapped []string) {
 func renderAgyAgentFile(role, description, body string, tools []string) []byte {
 	var b strings.Builder
 	b.WriteString("---\n")
-	b.WriteString("name: " + role + "\n")
+	b.WriteString("name: " + AgyAgentName(role) + "\n")
 	b.WriteString("description: " + strconv.Quote(description) + "\n")
 	b.WriteString("mainAgent: true\n")
 	b.WriteString("subagent: false\n")
@@ -199,10 +209,15 @@ func renderAgyAgentFile(role, description, body string, tools []string) []byte {
 	return []byte(b.String())
 }
 
-// writeAgyAgentFile writes .agents/agents/<role>.md, its tools list the role's
-// tool profile in agy's names. Profile entries with no agy equivalent are
-// left out and named in one lifecycle row.
+// writeAgyAgentFile writes .agents/agents/muxcode-<role>.md, its tools list
+// the role's tool profile in agy's names. Profile entries with no agy
+// equivalent are left out and named in one lifecycle row. A muxcode-marked
+// <role>.md left by the unprefixed naming is removed; an unmarked one is the
+// user's and stays.
 func writeAgyAgentFile(role string) error {
+	if err := removeLegacyAgyAgentFile(role); err != nil {
+		return err
+	}
 	description, body := roleInstructions(role)
 	tools := agyAllTools
 	if profile := ResolveTools(role); profile != nil {
@@ -214,6 +229,15 @@ func writeAgyAgentFile(role string) error {
 		}
 	}
 	return writeOwnedFile(AgyAgentPath(role), renderAgyAgentFile(role, description, body, tools))
+}
+
+func removeLegacyAgyAgentFile(role string) error {
+	path := legacyAgyAgentPath(role)
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), GeneratedMarker) {
+		return nil
+	}
+	return os.Remove(path)
 }
 
 type agyHookHandler struct {

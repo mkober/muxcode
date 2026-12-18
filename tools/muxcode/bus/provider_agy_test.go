@@ -85,7 +85,7 @@ func TestAgyBuildExecArgs_EveryRole(t *testing.T) {
 	chdir(t, t.TempDir())
 	wd, _ := os.Getwd()
 
-	for _, role := range []string{"edit", "build", "review", "analyze"} {
+	for _, role := range []string{"edit", "build", "review", "analyze", "research"} {
 		t.Setenv(RoleModelEnvVar(role), "")
 		bin, args := (&AntigravityProvider{}).BuildExecArgs(&LaunchConfig{Role: role})
 		if bin != "agy" {
@@ -94,7 +94,7 @@ func TestAgyBuildExecArgs_EveryRole(t *testing.T) {
 		if len(args) != 5 {
 			t.Fatalf("%s: args = %q, want 5", role, args)
 		}
-		if want := []string{"--dangerously-skip-permissions", "--agent", role, "--settings"}; !reflect.DeepEqual(args[:4], want) {
+		if want := []string{"--dangerously-skip-permissions", "--agent", "muxcode-" + role, "--settings"}; !reflect.DeepEqual(args[:4], want) {
 			t.Errorf("%s: args = %q, want prefix %q", role, args, want)
 		}
 		var settings map[string][]string

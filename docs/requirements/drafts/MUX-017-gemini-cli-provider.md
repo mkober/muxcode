@@ -236,6 +236,7 @@ Typed to edit in answer to its questions, relayed to plan. They close the three 
 | M2 | An `agy` hook event the guard cannot parse | **Allow**, as the Claude guard does today. The hook still always exits 0 with valid JSON |
 | M3 | History-row witness | **Build `agy`'s witness in this spec**, against the transcript format edit is measuring. `gemini` rows stay evidence of last resort until it has an API key |
 | M4 | `gemini` per-role tool list | **The hook guard alone.** No `--policy` file |
+| M5 | The name of an `agy` agent file (typed to edit after Phase 2 was committed) | **`muxcode-<role>`**: the file is `.agents/agents/muxcode-<role>.md`, its frontmatter `name` is `muxcode-<role>`, and the launch passes `--agent muxcode-<role>`. `agy` ships built-in agents (`self`, `browser`, `research`), and its own `migrate-agent-settings` skill says to rename on a clash; with `--agent research`, `agy` may pick its built-in over `.agents/agents/research.md`. Whether it does was not measured. Phases 1 and 2 were built and committed with `<role>`; the rename is Phase 3 work, and wherever this spec still says `<role>` for the `agy` agent file or `--agent`, read `muxcode-<role>` |
 
 Plan's readings, for the user to correct if wrong:
 
@@ -606,7 +607,7 @@ now measured; almost nothing of `gemini` is.
 | `bus/provider_options.go` | Both in `providerOrder`, `providerDisplayName`, `hardcodedFallbackModels` |
 
 - [x] `ResolveProvider(role)` returns `*AntigravityProvider` for `agy` and `*GeminiProvider` for `gemini` — by runtime override, `MUXCODE_{ROLE}_CLI` or `MUXCODE_AGENT_CLI`; with none set the role's provider is unchanged (control)
-- [x] `agy` launches as `agy --dangerously-skip-permissions --agent <role>` for every role, read-only roles included; no `--sandbox`, no `--mode plan` (decision 3, measured T2)
+- [x] `agy` launches as `agy --dangerously-skip-permissions --agent <role>` for every role, read-only roles included; no `--sandbox`, no `--mode plan` (decision 3, measured T2) — as built in Phase 1; the agent name becomes `muxcode-<role>` in Phase 3 (M5)
 - [x] The `agy` launch trusts the workspace for that session only, through `--settings` (`trustedWorkspaces`); nothing is written to the user's saved `agy` settings — muxcode writes nothing itself; that `agy` does not save `--settings` rests on its own help text, not on a test
 - [x] `gemini` launches as `gemini --approval-mode yolo -m <model> --skip-trust` for every role, read-only roles included; no `auto_edit`, no `--sandbox` (decision 3)
 - [x] The `gemini` launch environment sets `GEMINI_SYSTEM_MD` to the absolute path of that role's `.gemini/system-<role>.md` and `GEMINI_CLI_TRUST_WORKSPACE=true` (decision 4)
@@ -619,11 +620,11 @@ now measured; almost nothing of `gemini` is.
 
 - [x] `gemini`: `WriteAgentConfig(role)` writes `.gemini/system-<role>.md` — the agent definition body plus the shared prompt; two roles leave two files and the second write does not change the first (control)
 - [x] `gemini`: one `.gemini/settings.json` holds the `BeforeTool` and `AfterTool` hooks for guard, preview, cleanup, analyze and bash, byte-identical whichever role wrote it
-- [x] `agy`: `WriteAgentConfig(role)` writes `.agents/agents/<role>.md` — frontmatter `name`, `description`, `mainAgent: true`, `subagent: false` and a `tools` list, with the agent definition body plus the shared prompt as its body; two roles leave two files and the second write does not change the first (control)
+- [x] `agy`: `WriteAgentConfig(role)` writes `.agents/agents/<role>.md` (as built in Phase 2; renamed `muxcode-<role>.md` in Phase 3, M5) — frontmatter `name`, `description`, `mainAgent: true`, `subagent: false` and a `tools` list, with the agent definition body plus the shared prompt as its body; two roles leave two files and the second write does not change the first (control)
 - [x] `agy`: the agent file's `tools` list is the role's tool profile in `agy`'s native names (Phase 6); a role with no write tools in its profile gets none in its list
 - [x] `agy`: muxcode's hooks are one named entry in `.agents/hooks.json` registering `PreToolUse`, `PostToolUse`, `PreInvocation` and `Stop`, byte-identical whichever role wrote it
 - [x] Merge, never clobber (M1): with an existing `.agents/hooks.json` holding other named hooks, `WriteAgentConfig` adds or refreshes muxcode's entry and every other entry is unchanged; a second write changes nothing (control)
-- [x] muxcode marks each agent file it writes. A role whose `.agents/agents/<role>.md` exists without the mark is not overwritten: that role's launch is refused with a message naming the file, and the file is byte-identical afterwards; a marked file is refreshed (control)
+- [x] muxcode marks each agent file it writes. A role whose `.agents/agents/<role>.md` (`muxcode-<role>.md` after Phase 3, M5) exists without the mark is not overwritten: that role's launch is refused with a message naming the file, and the file is byte-identical afterwards; a marked file is refreshed (control)
 - [x] `gemini`: with an existing `.gemini/settings.json`, muxcode adds or refreshes only its own hook entries and every other key keeps its value; a file it cannot parse is left alone and the launch is refused naming it
 - [x] Files muxcode creates for either provider — `.agents/agents/<role>.md`, a `.agents/hooks.json` or `.gemini/settings.json` it created, `.gemini/system-<role>.md` — are gitignored; a file that existed before is not added to the ignore list. Correction, 2026-12-18: there is no existing mechanism to share — in a user's project muxcode ignores nothing today, `.codex` files included. The mechanism is [MUX-263](../backlog/MUX-263-generated-project-files-are-not-gitignored.md)'s; until it lands this item is met by registering these paths for it, or deferred to it. Verified 2026-12-18: deferred to [MUX-263](../backlog/MUX-263-generated-project-files-are-not-gitignored.md) — Phase 2 added these paths to the muxcode repo's own `.gitignore` only; nothing ignores them in a user's project, and nothing checks whether a file existed before
 - [x] No hook command names a role; each hook resolves it from its environment (`AGENT_ROLE`, `BUS_ROLE`), as the Claude and Codex hooks do
@@ -639,23 +640,27 @@ now measured; almost nothing of `gemini` is.
 | `scripts/muxcode-preview-hook.sh` | Reads file path and strings from either dialect |
 
 - [x] Measure, live through the run agent, the argument keys `agy` sends for `write_file` and `edit_file` (path, content, old and new strings), and record them under "Measured live" — the guard and the preview hook cannot read a file event without them — measured 2026-12-18 by edit: `Path`, `Content`, `Target`, `Replacement`
-- [ ] The `agy` dialect function reads `CommandLine` for `run_command`, `Path` and `Content` for `write_file`, and `Path`, `Target` and `Replacement` for `edit_file` — filling `ToolEvent`'s command, file path, content, old string and new string
-- [ ] Each dialect's field names appear in its one function and nowhere else; a test fails if another non-test Go file or hook script names them
-- [ ] On `agy`, `PostToolUse` for a `run_command` writes no history row and fires no chain: it records the call as pending — `stepIdx`, command, conversation, transcript path — and returns at once, never waiting on the transcript
-- [ ] The next `PreInvocation` resolves each pending call: it reads the result step at that `stepIdx`, takes its `exit_code`, writes the history row and fires the chain from it — a failure row for `exit_code` 1 and a success row for 0 (control). The payload's own `error` field is never the outcome
-- [ ] `Stop` resolves what is still pending, so a command that was the turn's last tool call gets its row
-- [ ] A call still unresolved at `Stop` — no result step, or one with no `exit_code` — writes no row and a lifecycle row names it; never a guessed outcome (control)
-- [ ] A pending call is resolved once: a second `PreInvocation` or the `Stop` after it writes no second row
-- [ ] The `PreInvocation` and `Stop` hooks keep the fail-open rule: always exit 0 with valid output in `agy`'s strict schema (`{}`, or `PreInvocation`'s `injectSteps` shape), on malformed input too; neither injects steps or blocks a turn
-- [ ] Both stay cheap, since `PreInvocation` runs before every model call: with nothing pending they read no transcript
-- [ ] An `agy` hook resolves paths against the event's `cwd` and `workspacePaths`, never its own working directory, which is `.agents/`
-- [ ] Fail-open guard: for an `agy` event, `muxcode hook guard` always exits 0 and prints one valid JSON decision — on a refusal `{"decision":"deny","reason":…}`, on an event it cannot parse an allow, as the Claude guard gives today (M2); a test feeds it malformed and empty input and asserts exit 0 and parseable output
-- [ ] `ParseToolEvent` returns the same `ToolEvent` for an `agy` event, a `gemini` event and the matching Claude event: tool name mapped to the Claude name, command, file path, old and new strings filled
-- [ ] Claude and Codex fixtures parse exactly as before (control)
-- [ ] `muxcode hook guard` refuses a prohibited shell command arriving in either dialect and passes a permitted one (control); the refusal is a JSON `deny` decision with exit 0 for `agy` and exit code 2 for `gemini`, one function per dialect
-- [ ] The never-author guard refuses a file-write event from the review role in either dialect (`role-write-refused`) and allows the same event from edit (control)
-- [ ] `muxcode hook analyze` records the edited file from a file-write event in either dialect
-- [ ] `muxcode-preview-hook.sh` reads the file path and the old and new strings from either dialect, and still reads a Claude event
+- [x] M5: `agy` agent files are written as `.agents/agents/muxcode-<role>.md` with frontmatter `name: muxcode-<role>`
+- [x] M5: the `agy` launch passes `--agent muxcode-<role>` (`BuildExecArgs`, every role)
+- [x] M5: a stale muxcode-marked `.agents/agents/<role>.md` left by Phase 2 is removed on write; an unmarked one is left untouched (never clobber)
+- [x] M5: tests pin the new name for every role, `research` included, with a control that a user's own unmarked `<role>.md` survives
+- [x] The `agy` dialect function reads `CommandLine` for `run_command`, `Path` and `Content` for `write_file`, and `Path`, `Target` and `Replacement` for `edit_file` — filling `ToolEvent`'s command, file path, content, old string and new string
+- [x] Each dialect's field names appear in its one function and nowhere else; a test fails if another non-test Go file or hook script names them — pinned for `agy`'s own keys (`TestAgyFieldNamesIsolated`); `gemini` has none to isolate, since its stdin keys are Claude's, per its docs and unverified
+- [x] On `agy`, `PostToolUse` for a `run_command` writes no history row and fires no chain: it records the call as pending — `stepIdx`, command, conversation, transcript path — and returns at once, never waiting on the transcript
+- [x] The next `PreInvocation` resolves each pending call: it reads the result step at that `stepIdx`, takes its `exit_code`, writes the history row and fires the chain from it — a failure row for `exit_code` 1 and a success row for 0 (control). The payload's own `error` field is never the outcome
+- [x] `Stop` resolves what is still pending, so a command that was the turn's last tool call gets its row — `Stop` and `PreInvocation` run one resolver (`ResolveAgyPending`); the unit tests resolve a call with a result through the `PreInvocation` form only, and Phase 9 has the `Stop` check
+- [x] A call still unresolved at `Stop` — no result step, or one with no `exit_code` — writes no row and a lifecycle row names it; never a guessed outcome (control)
+- [x] A pending call is resolved once: a second `PreInvocation` or the `Stop` after it writes no second row
+- [x] The `PreInvocation` and `Stop` hooks keep the fail-open rule: always exit 0 with valid output in `agy`'s strict schema (`{}`, or `PreInvocation`'s `injectSteps` shape), on malformed input too; neither injects steps or blocks a turn
+- [x] Both stay cheap, since `PreInvocation` runs before every model call: with nothing pending they read no transcript
+- [x] An `agy` hook resolves paths against the event's `cwd` and `workspacePaths`, never its own working directory, which is `.agents/`
+- [x] Fail-open guard: for an `agy` event, `muxcode hook guard` always exits 0 and prints one valid JSON decision — on a refusal `{"decision":"deny","reason":…}`, on an event it cannot parse an allow, as the Claude guard gives today (M2); a test feeds it malformed and empty input and asserts exit 0 and parseable output
+- [x] `ParseToolEvent` returns the same `ToolEvent` for an `agy` event, a `gemini` event and the matching Claude event: tool name mapped to the Claude name, command, file path, old and new strings filled
+- [x] Claude and Codex fixtures parse exactly as before (control)
+- [x] `muxcode hook guard` refuses a prohibited shell command arriving in either dialect and passes a permitted one (control); the refusal is a JSON `deny` decision with exit 0 for `agy` and exit code 2 for `gemini`, one function per dialect — `agy` is tested through the hook itself; `gemini`'s exit 2 is tested at its one function (`GeminiGuardDeny`), not through a process exit
+- [x] The never-author guard refuses a file-write event from the review role in either dialect (`role-write-refused`) and allows the same event from edit (control)
+- [x] `muxcode hook analyze` records the edited file from a file-write event in either dialect
+- [x] `muxcode-preview-hook.sh` reads the file path and the old and new strings from either dialect, and still reads a Claude event — by piping its input through the new `muxcode hook normalize`, falling back to the raw event; `normalize` is tested for an `agy` edit, the script itself is run by no test
 
 ### Phase 4: Idle detection, startup and wake-up
 
@@ -720,7 +725,7 @@ server, work dir under `/tmp`, `require_muxcode_version`, a coverage floor, noth
 the checkout.
 
 - [ ] Create `scripts/test-agy-gemini-providers.sh` with both stubs, and its entry in `docs/integration-tests.md` (via plan)
-- [ ] Launch two roles on `agy` → the stub records `--dangerously-skip-permissions`, a different `--agent` per role and a `--settings` argument; both `.agents/agents/<role>.md` files exist with their own role's body and tools, and `.agents/hooks.json` exists once
+- [ ] Launch two roles on `agy` → the stub records `--dangerously-skip-permissions`, a different `--agent muxcode-<role>` per role and a `--settings` argument; both `.agents/agents/muxcode-<role>.md` files exist with their own role's body and tools, and `.agents/hooks.json` exists once
 - [ ] Malformed input piped to the `agy` guard → exit 0 and valid JSON
 - [ ] Start with a `.agents/hooks.json` holding another named hook and an unmarked `.agents/agents/review.md` → the other hook survives the launch; the review role's launch is refused naming the file, which is unchanged
 - [ ] An `agy` `PostToolUse` event for a build command → no history row yet; then a `PreInvocation` event with the result step on disk → the row appears, a success for `exit_code` 0 and a failure for 1
@@ -851,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 31m | 2026-12-18 12:13 |
+| MUX-017-gemini-cli-provider | 44m | 2026-12-18 14:17 |
 
 ## Status
 

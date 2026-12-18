@@ -44,6 +44,10 @@ type ToolEvent struct {
 	Prompt               string `json:"prompt,omitempty"`
 	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
 	StopHookActive       bool   `json:"stop_hook_active,omitempty"`
+	// Dialect is DialectAgy or DialectGemini for an event folded in from that
+	// CLI's shape, "" for Claude and Codex; Agy carries agy's turn context.
+	Dialect string      `json:"-"`
+	Agy     *AgyContext `json:"-"`
 	// exitCode memoizes GetExitCode: the Codex path reads the transcript.
 	exitCode *string
 }
@@ -51,7 +55,8 @@ type ToolEvent struct {
 // ToolInput holds the input fields of a tool event.
 //
 // Content carries Write's whole-file payload where Edit sends NewString, so a
-// check that reads only one of the two silently skips half the writes. Patch
+// check that reads only one of the two silently skips half the writes;
+// OldString is the text an Edit replaces. Patch
 // and PatchPaths are filled for a Codex apply_patch call, and FilePath then
 // mirrors the first patched path so file guards and the analyze hook read one
 // field for both dialects.
@@ -63,6 +68,7 @@ type ToolInput struct {
 	Description     string          `json:"description,omitempty"`
 	FilePath        string          `json:"file_path,omitempty"`
 	NotebookPath    string          `json:"notebook_path,omitempty"`
+	OldString       string          `json:"old_string,omitempty"`
 	NewString       string          `json:"new_string,omitempty"`
 	Content         string          `json:"content,omitempty"`
 	RunInBackground json.RawMessage `json:"-"`
@@ -78,6 +84,7 @@ func (ti *ToolInput) UnmarshalJSON(data []byte) error {
 		Description     string          `json:"description"`
 		FilePath        string          `json:"file_path"`
 		NotebookPath    string          `json:"notebook_path"`
+		OldString       string          `json:"old_string"`
 		NewString       string          `json:"new_string"`
 		Content         string          `json:"content"`
 		RunInBackground json.RawMessage `json:"run_in_background"`
@@ -90,6 +97,7 @@ func (ti *ToolInput) UnmarshalJSON(data []byte) error {
 		Description:     raw.Description,
 		FilePath:        raw.FilePath,
 		NotebookPath:    raw.NotebookPath,
+		OldString:       raw.OldString,
 		NewString:       raw.NewString,
 		Content:         raw.Content,
 		RunInBackground: raw.RunInBackground,
@@ -125,12 +133,18 @@ func isShellBinary(p string) bool {
 	return false
 }
 
-// ParseToolEvent parses a JSON tool event from raw bytes, in either dialect.
+// ParseToolEvent parses a JSON tool event from raw bytes in any dialect —
+// Claude, Codex, agy (parseAgyEvent) or gemini (normalizeGemini) — into the
+// Claude shape: Claude tool names and Claude input fields.
 func ParseToolEvent(data []byte) (*ToolEvent, error) {
+	if IsAgyHookPayload(data) {
+		return parseAgyEvent(data)
+	}
 	var ev ToolEvent
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return nil, err
 	}
+	ev.normalizeGemini()
 	ev.normalizeCodex()
 	return &ev, nil
 }

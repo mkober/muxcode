@@ -36,7 +36,7 @@ not see the image):
 | `.codex/hooks.json` | `PrepareCodexHooks` (MUX-159) | Before every Codex launch |
 | `.codex/AGENTS.md` and role files | `WriteAgentConfig` | Every Codex launch and reload |
 | `.opencode/agents/*.md`, `.opencode/plugin/muxcode-scrub.ts` | `WriteAgentConfig` | Every OpenCode launch |
-| `.agents/agents/<role>.md`, `.agents/hooks.json` | [MUX-017](../drafts/MUX-017-gemini-cli-provider.md), not yet built | Every `agy` launch |
+| `.agents/agents/muxcode-<role>.md`, `.agents/hooks.json` | [MUX-017](../drafts/MUX-017-gemini-cli-provider.md), on its branch | Every `agy` launch |
 | `.gemini/system-<role>.md`, `.gemini/settings.json` | MUX-017, not yet built | Every `gemini` launch |
 
 MUX-207 creates its files "untracked and never overwriting". Untracked is not ignored.

@@ -58,7 +58,7 @@ func TestAgyWriteAgentConfig_PerRoleFiles(t *testing.T) {
 	for _, role := range []string{"build", "review"} {
 		content := string(mustRead(t, AgyAgentPath(role)))
 		fm, body := ExtractFrontmatter(content)
-		if fm.Fields["name"] != role || fm.Fields["mainAgent"] != "true" || fm.Fields["subagent"] != "false" {
+		if fm.Fields["name"] != "muxcode-"+role || fm.Fields["mainAgent"] != "true" || fm.Fields["subagent"] != "false" {
 			t.Errorf("%s frontmatter = %v", role, fm.Fields)
 		}
 		if fm.Description == "" || !strings.Contains(fm.Fields["tools"], "read_file") {
@@ -68,6 +68,59 @@ func TestAgyWriteAgentConfig_PerRoleFiles(t *testing.T) {
 		if !strings.HasPrefix(strings.TrimSpace(body), GeneratedMarker) || !strings.Contains(body, want) {
 			t.Errorf("%s: body lacks the marker or the role instructions", role)
 		}
+	}
+}
+
+// M5: every role's agy agent is muxcode-<role> — file name, frontmatter name
+// and --agent alike — research included, which agy ships a built-in of.
+func TestAgyAgentName_EveryRole(t *testing.T) {
+	googleConfigDir(t)
+	p := &AntigravityProvider{}
+	roles := append([]string{}, KnownRoles...)
+	sawResearch := false
+	for _, role := range roles {
+		sawResearch = sawResearch || role == "research"
+		want := "muxcode-" + role
+		if got := AgyAgentPath(role); got != filepath.Join(".agents", "agents", want+".md") {
+			t.Errorf("%s: path %q", role, got)
+		}
+		_, args := p.BuildExecArgs(&LaunchConfig{Role: role})
+		if len(args) < 3 || args[1] != "--agent" || args[2] != want {
+			t.Errorf("%s: args %q, want --agent %s", role, args, want)
+		}
+		if err := p.WriteAgentConfig(role); err != nil {
+			t.Fatalf("%s: %v", role, err)
+		}
+		fm, _ := ExtractFrontmatter(string(mustRead(t, AgyAgentPath(role))))
+		if fm.Fields["name"] != want {
+			t.Errorf("%s: frontmatter name %q, want %s", role, fm.Fields["name"], want)
+		}
+	}
+	if !sawResearch {
+		t.Fatal("KnownRoles has no research role to pin")
+	}
+}
+
+// M5: a muxcode-marked <role>.md left by the unprefixed naming is removed on
+// write; a user's own unmarked <role>.md survives byte-identical (control).
+func TestAgyAgentFile_LegacyNameRemovedOnlyWhenMarked(t *testing.T) {
+	googleConfigDir(t)
+	legacy := filepath.Join(".agents", "agents", "build.md")
+	mustWrite(t, legacy, "---\nname: build\n---\n"+GeneratedMarker+"\n\nold\n")
+	mine := "---\nname: research\n---\nmy own research agent\n"
+	mustWrite(t, filepath.Join(".agents", "agents", "research.md"), mine)
+
+	p := &AntigravityProvider{}
+	for _, role := range []string{"build", "research"} {
+		if err := p.WriteAgentConfig(role); err != nil {
+			t.Fatalf("%s: %v", role, err)
+		}
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("marked legacy %s not removed (err %v)", legacy, err)
+	}
+	if got := string(mustRead(t, filepath.Join(".agents", "agents", "research.md"))); got != mine {
+		t.Errorf("user's research.md changed: %q", got)
 	}
 }
 
