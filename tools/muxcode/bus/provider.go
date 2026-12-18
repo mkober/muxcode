@@ -222,6 +222,10 @@ func ResolveProvider(role string) Provider {
 		return &CodexProvider{hooks: CodexHooksActive(BusSession(), role)}
 	case "local":
 		return &LocalProvider{}
+	case "agy":
+		return &AntigravityProvider{}
+	case "gemini":
+		return &GeminiProvider{}
 	default:
 		return &ClaudeCodeProvider{}
 	}

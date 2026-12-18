@@ -17,11 +17,13 @@ import (
 // unnoticed.
 //
 // The allowlist names every file that may contain the literal `"--agent"`:
-// the bound emitter, OpenCode's launcher (a different CLI whose `--agent
-// <role>` names a config-file agent), and the probe that reads argv.
+// the bound emitter, the OpenCode and Antigravity launchers (different CLIs
+// whose `--agent <role>` names a config-file agent), and the probe that reads
+// argv.
 var claudeAgentFlagFiles = map[string]string{
 	"bus/provider_claude.go":   "emitter",
 	"bus/provider_opencode.go": "opencode CLI",
+	"bus/provider_agy.go":      "agy CLI",
 	"bus/definition.go":        "probe",
 }
 

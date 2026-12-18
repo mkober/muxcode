@@ -165,6 +165,10 @@ func configGet(args []string) {
 		defaultModel = bus.RoleOpenCodeModelDefault(role)
 	case "codex":
 		defaultModel = bus.RoleCodexModelDefault(role)
+	case "agy":
+		defaultModel = "(agy account default)"
+	case "gemini":
+		defaultModel = bus.GeminiDefaultModel
 	default:
 		defaultModel = bus.RoleClaudeModelDefault(role)
 	}

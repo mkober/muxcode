@@ -23,10 +23,12 @@ var providerDisplayName = map[string]string{
 	"opencode": "OpenCode",
 	"codex":    "Codex",
 	"local":    "Local (Ollama)",
+	"agy":      "Antigravity CLI",
+	"gemini":   "Gemini CLI",
 }
 
 // providerOrder defines the display order for providers.
-var providerOrder = []string{"claude", "opencode", "codex", "local"}
+var providerOrder = []string{"claude", "opencode", "codex", "local", "agy", "gemini"}
 
 // hardcodedFallbackModels provides built-in defaults when no config file exists.
 //
@@ -71,6 +73,16 @@ var hardcodedFallbackModels = map[string]ProviderModels{
 	"codex": {
 		Default: "gpt-6.2-sol",
 		Models:  []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"},
+	},
+	// From `agy models` on one Starter Quota account (MUX-017); no default, so
+	// an unselected model leaves agy on the account's own.
+	"agy": {
+		Models: []string{"gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"},
+	},
+	// Unverified ids from the Gemini CLI docs (MUX-017).
+	"gemini": {
+		Default: GeminiDefaultModel,
+		Models:  []string{"gemini-2.5-pro", GeminiDefaultModel, "gemini-2.5-flash-lite"},
 	},
 }
 

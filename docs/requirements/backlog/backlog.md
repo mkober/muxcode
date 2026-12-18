@@ -27,7 +27,7 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
-| — | None | — | — |
+| MUX-017 | [Antigravity CLI and Gemini CLI providers](../drafts/MUX-017-gemini-cli-provider.md) | 2026-12-18 | 11/97 (86 in nine phases, 11 post-merge); Phase 1 verified 2026-12-18. Retargeted 2026-12-18 by the user at Antigravity CLI (`agy`), Gemini CLI kept for API keys, both in `install.sh`. `agy` measured live the same day and every open question answered by the user; nothing parked, no measurement owed. Ready for `50-spec-to-pr` |
 
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
@@ -140,12 +140,18 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
-| 1 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 1 | 2 | [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a new repo, Claude's trust dialog is read as an idle agent and the startup wake answers "No" — every first session leaves its Claude agents dead | High | — |
+| 2 | 2 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A typed notification runs as a shell command when its pane is a shell — stray `context]` and `startup]` files, and unescaped payload text | High | ⇄ [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) |
+| 3 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
+| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
 ### Reliability & observability
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a New Repo, Claude's Trust Dialog Is Read as an Idle Agent and the Startup Wake Answers "No" (defect; issue [#322](https://github.com/mkober/muxcode/issues/322); one user decision open) | High | — |
+| [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323)) | High | ⇄ MUX-261 |
+| [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode Generates in a Project Are Not Gitignored (defect; issue [#324](https://github.com/mkober/muxcode/issues/324); four user decisions open) | Medium | — |
 | [`MUX-242`](./MUX-242-session-memory-footprint-has-no-reclamation-path.md) | A Session's Memory Footprint Only Grows — the Largest Consumers Have No Reclamation Path | Medium | — |
 | [`MUX-125`](./MUX-125-usage-and-billing-modal.md) | Usage and Billing Modal | Medium | — |
 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-Agent Turn Budget — Attribute, Then Fix | High | — |
@@ -183,7 +189,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | [`MUX-260`](./MUX-260-measure-halt-and-relaunch-per-provider.md) | Measure Halt, Interrupt and Relaunch Survival per Provider (task; needs Codex and OpenCode signed in) | Medium | [MUX-243](../completed/MUX-243-a-halt-that-halts.md) |
 | [`MUX-201`](./MUX-201-non-hook-prompt-and-generated-body-drift.md) | Non-Hook Prompt Text and Generated Agent Bodies Drift From the Definition | Medium | [MUX-142](../completed/MUX-142-spawn-worker-delegates-into-wrong-tree.md) |
 | [`MUX-140`](./MUX-140-jira-issue-creation.md) | Jira Issue Creation From MuxCode | High | — |
-| [`MUX-017`](./MUX-017-gemini-cli-provider.md) | Gemini CLI provider | High | — |
+| [`MUX-017`](../drafts/MUX-017-gemini-cli-provider.md) | Antigravity CLI and Gemini CLI providers (retargeted 2026-12-18; filename kept) | High | — |
 | [`MUX-018`](./MUX-018-opencode-diff-preview-plugin.md) | OpenCode diff preview plugin | Medium | — |
 | [`MUX-019`](./MUX-019-github-user-stats.md) | GitHub user stats | Medium | — |
 

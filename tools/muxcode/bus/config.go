@@ -141,6 +141,8 @@ var agentRuntimeNames = map[string]bool{
 	"claude":              true,
 	"opencode":            true,
 	"codex":               true,
+	"agy":                 true,
+	"gemini":              true,
 	"muxcode-llm-harness": true,
 }
 

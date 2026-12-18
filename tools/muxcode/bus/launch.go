@@ -38,6 +38,9 @@ type LaunchConfig struct {
 	// ResumeSessionID appends --resume <id>; read by the Claude provider only (MUX-126)
 	ResumeSessionID string
 
+	// Env holds the name/value pairs the provider sets in the agent's environment
+	Env [][2]string
+
 	// Local LLM
 	HarnessArgs []string // Args for muxcode-llm-harness or bus agent run
 
@@ -744,38 +747,9 @@ func EffectiveConfig(role string) RoleConfig {
 			}
 		}
 	}
-	// 2. Generic per-role env var (MUXCODE_{ROLE}_MODEL)
+	// 2–4. MUXCODE_{ROLE}_MODEL, then the provider's key, each from env or config file
 	if rc.Model == "" {
-		if v := os.Getenv(modelKey); v != "" {
-			rc.Model = v
-			rc.ModelSrc = "env: " + modelKey
-		}
-	}
-	// 3. Provider-specific per-role env var (e.g. MUXCODE_{ROLE}_CLAUDE_MODEL)
-	if rc.Model == "" {
-		var providerModelKey string
-		switch rc.CLI {
-		case "opencode":
-			// OpenCode uses generic model key only (no separate _OPENCODE_MODEL)
-		case "codex":
-			providerModelKey = RoleCodexModelEnvVar(role)
-		default:
-			providerModelKey = RoleClaudeModelEnvVar(role)
-		}
-		if providerModelKey != "" {
-			if v := os.Getenv(providerModelKey); v != "" {
-				rc.Model = v
-				rc.ModelSrc = "env: " + providerModelKey
-			}
-		}
-	}
-	// 4. Config file
-	if rc.Model == "" {
-		cfg := GetShellConfig("")
-		if v, ok := cfg[modelKey]; ok && v != "" {
-			rc.Model = v
-			rc.ModelSrc = "config file"
-		}
+		rc.Model, rc.ModelSrc = resolveModelKeys(GetShellConfig(""), modelKey, providerModelEnvVar(rc.CLI, role))
 	}
 	// 5. Provider-specific default
 	if rc.Model == "" {
@@ -788,6 +762,11 @@ func EffectiveConfig(role string) RoleConfig {
 		case "codex":
 			rc.Model = RoleCodexModelDefault(role)
 			rc.ModelSrc = "default"
+		case "agy":
+			rc.ModelSrc = "agy account default"
+		case "gemini":
+			rc.Model = GeminiDefaultModel
+			rc.ModelSrc = "default"
 		default:
 			rc.Model = RoleClaudeModelDefault(role)
 			rc.ModelSrc = "default"
@@ -795,6 +774,45 @@ func EffectiveConfig(role string) RoleConfig {
 	}
 
 	return rc
+}
+
+// resolveModelKeys returns the first key's value and its source, a key
+// resolving from the environment and then from the config file before the
+// next key is tried. That is the launch's order: LoadShellConfig exports the
+// file before the provider resolver reads the keys in turn, so a per-role
+// model in the file beats a provider-wide one in the environment.
+func resolveModelKeys(file map[string]string, keys ...string) (model, source string) {
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if v := os.Getenv(key); v != "" {
+			return v, "env: " + key
+		}
+		if v := file[key]; v != "" {
+			return v, "config file"
+		}
+	}
+	return "", ""
+}
+
+// providerModelEnvVar names the provider-specific model variable a launch of
+// cli reads after MUXCODE_{ROLE}_MODEL, or "" for OpenCode, which reads only
+// the generic key. A config file reaches a launch through LoadShellConfig, so
+// EffectiveConfig consults the same key there.
+func providerModelEnvVar(cli, role string) string {
+	switch cli {
+	case "opencode":
+		return ""
+	case "codex":
+		return RoleCodexModelEnvVar(role)
+	case "agy":
+		return "MUXCODE_AGY_MODEL"
+	case "gemini":
+		return "MUXCODE_GEMINI_MODEL"
+	default:
+		return RoleClaudeModelEnvVar(role)
+	}
 }
 
 // RoleModelEnvVar returns the generic model env var key for a role.
@@ -1158,6 +1176,9 @@ func RunAgentLaunchResume(role, sessionID string, reason LaunchReason) error {
 	}
 	// Always overwritten: a pane shell older than MUX-208 carries none, or a stale one.
 	os.Setenv(BusDirEnv, BusDir(session))
+	for _, kv := range cfg.Env {
+		os.Setenv(kv[0], kv[1])
+	}
 
 	// Clear terminal for clean agent startup
 	fmt.Print("\033[2J\033[H")
