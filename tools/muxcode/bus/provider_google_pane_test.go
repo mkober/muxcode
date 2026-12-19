@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -262,6 +263,68 @@ func TestGoogleCLIs_SignInScreenReportedNeverAnswered(t *testing.T) {
 		}
 		if !strings.Contains(got[0].Payload, c.fix) {
 			t.Errorf("%s: report %q does not name %s", c.cli, got[0].Payload, c.fix)
+		}
+	}
+}
+
+// Compact types gemini's /compress then Enter at the idle prompt; agy, with no
+// command known, types nothing — never `agy conversations compact` — and logs
+// compact-unsupported.
+func TestGoogleCLIs_Compact(t *testing.T) {
+	session := googlePaneEnv(t, "gemini")
+	stub := stubGooglePane(t, "answer\n>\n", "gemini")
+	target := PaneTarget(session, "build")
+	if err := ResolveProvider("build").Compact(session, "build", target); err != nil {
+		t.Fatalf("gemini Compact at the idle prompt: %v", err)
+	}
+	if typed := literalSends(stub.sent); len(typed) != 1 || typed[0] != geminiCompactCommand {
+		t.Fatalf("gemini typed %q, want %q once", typed, geminiCompactCommand)
+	}
+	if last := stub.sent[len(stub.sent)-1]; last[len(last)-1] != "Enter" {
+		t.Errorf("gemini: last tmux call %v, want Enter after the command", last)
+	}
+	if !slices.Contains(lifecycleEvents(t, session), "compact-sent") {
+		t.Error("gemini: no compact-sent lifecycle row")
+	}
+
+	session = googlePaneEnv(t, "agy")
+	stub = stubGooglePane(t, "answer\n>\n", "agy")
+	if err := ResolveProvider("build").Compact(session, "build", PaneTarget(session, "build")); err != nil {
+		t.Fatalf("agy Compact: %v", err)
+	}
+	if len(stub.sent) != 0 {
+		t.Errorf("agy Compact sent tmux keys %v, want none", stub.sent)
+	}
+	if !slices.Contains(lifecycleEvents(t, session), "compact-unsupported") {
+		t.Error("agy: no compact-unsupported lifecycle row")
+	}
+}
+
+// Compact types nothing into a pane not at its idle prompt — at work, at a
+// sign-in screen, or a bare shell — and logs compact-skipped.
+//
+// muxcode:control
+func TestGoogleCLIs_CompactRefusesNonIdlePane(t *testing.T) {
+	orig := hookTUICompactWait
+	hookTUICompactWait = 0
+	t.Cleanup(func() { hookTUICompactWait = orig })
+	cases := []struct{ name, content, fg string }{
+		{"working", workingPane, "gemini"},
+		{"stale prompt then work", stalePromptWork, "gemini"},
+		{"sign-in screen", geminiAuthPane, "gemini"},
+		{"shell with > prompt", "answer\n>\n", "bash"},
+	}
+	for _, c := range cases {
+		session := googlePaneEnv(t, "gemini")
+		stub := stubGooglePane(t, c.content, c.fg)
+		if err := ResolveProvider("build").Compact(session, "build", PaneTarget(session, "build")); err != nil {
+			t.Errorf("%s: Compact err = %v, want nil", c.name, err)
+		}
+		if typed := literalSends(stub.sent); len(typed) != 0 {
+			t.Errorf("%s: typed %q into a pane not at its prompt", c.name, typed)
+		}
+		if !slices.Contains(lifecycleEvents(t, session), "compact-skipped") {
+			t.Errorf("%s: no compact-skipped lifecycle row", c.name)
 		}
 	}
 }

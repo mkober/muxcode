@@ -25,6 +25,10 @@ const (
 	agySignedOutText = "Not signed in"
 	agyLoginHintText = "agy login"
 	agyTrustText     = "Do you trust"
+
+	// agyCompactCommand is agy's in-session compaction command: none is known.
+	// `agy conversations compact` acts on idle saved conversations, not this one.
+	agyCompactCommand = ""
 )
 
 // agyScreens is agy's pane vocabulary, built from the constants above.
@@ -35,6 +39,7 @@ var agyScreens = hookTUIScreens{
 	signIn:    []string{agySignedOutText, agyLoginHintText},
 	trust:     []string{agyTrustText},
 	signInFix: "sign in by running `agy login` in a terminal",
+	compact:   agyCompactCommand,
 }
 
 // AntigravityProvider implements Provider for Antigravity CLI (`agy`), the
@@ -102,9 +107,11 @@ func (p *AntigravityProvider) SendWakeUp(session, role string, force bool) error
 	return hookTUIWake(session, role, force, agyScreens)
 }
 
-// Compact types nothing: agy's in-session compaction command is unknown, and
-// `agy conversations compact` acts on idle saved conversations, not this one.
-func (p *AntigravityProvider) Compact(_, _, _ string) error { return nil }
+// Compact types agyCompactCommand at the idle prompt; with none known it only
+// logs that nothing was typed.
+func (p *AntigravityProvider) Compact(session, role, target string) error {
+	return hookTUICompact(session, role, target, agyScreens)
+}
 
 func (p *AntigravityProvider) SupportsHooks() bool    { return true }
 func (p *AntigravityProvider) SelfPollsInbox() bool   { return false }
@@ -335,9 +342,10 @@ const hookTUIScreenLines = 20
 const startupReportTTL = 30 * time.Minute
 
 // hookTUIScreens is one Google CLI's pane vocabulary: its idle prompt line,
-// how many non-blank footer lines it draws beneath that prompt, and the
-// startup screens muxcode never answers, matched as substrings. Each provider
-// builds its own from constants in its file.
+// how many non-blank footer lines it draws beneath that prompt, the startup
+// screens muxcode never answers, matched as substrings, and its in-session
+// compaction command ("" when none is known). Each provider builds its own
+// from constants in its file.
 type hookTUIScreens struct {
 	cli       string
 	prompt    string
@@ -345,6 +353,7 @@ type hookTUIScreens struct {
 	signIn    []string
 	trust     []string
 	signInFix string
+	compact   string
 }
 
 // scan reads content's tail bottom up, and whichever was drawn last decides:
@@ -466,4 +475,41 @@ func hookTUIWake(session, role string, force bool, s hookTUIScreens) error {
 	}
 	time.Sleep(200 * time.Millisecond)
 	return TmuxSendEnter(target)
+}
+
+// hookTUICompactWait is how long Compact waits for the idle prompt.
+var hookTUICompactWait = 30 * time.Second
+
+// hookTUICompact types s.compact, then Enter, once the pane reaches its idle
+// prompt through the injection guard, and errs only when a keystroke fails to
+// send. With no command known, a refused or blocked pane, or no idle prompt
+// within hookTUICompactWait, it logs a lifecycle row, types nothing and
+// returns nil.
+func hookTUICompact(session, role, target string, s hookTUIScreens) error {
+	if s.compact == "" {
+		LogLifecycle(session, "info", "reload", "compact-unsupported", role+": "+s.cli+" has no known in-session compaction command; nothing typed")
+		return nil
+	}
+	deadline := time.Now().Add(hookTUICompactWait)
+	for {
+		content, err := captureInjectionTarget(session, target, role)
+		state := s.classify(content)
+		if err == nil && state == PaneIdle {
+			break
+		}
+		if err != nil || state == PaneBlockedPrompt || !time.Now().Before(deadline) {
+			LogLifecycle(session, "info", "reload", "compact-skipped", role+": no "+s.cli+" idle prompt on screen; "+s.compact+" not typed")
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	if err := TmuxSendLiteral(target, s.compact); err != nil {
+		return fmt.Errorf("send %s: %w", s.compact, err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := TmuxSendEnter(target); err != nil {
+		return fmt.Errorf("send Enter after %s: %w", s.compact, err)
+	}
+	LogLifecycle(session, "info", "reload", "compact-sent", role+": "+s.cli+" "+s.compact)
+	return nil
 }

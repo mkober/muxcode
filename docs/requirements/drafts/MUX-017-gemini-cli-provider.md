@@ -673,8 +673,8 @@ now measured; almost nothing of `gemini` is.
 
 ### Phase 5: Compaction
 
-- [ ] `Compact` sends each CLI's in-session compaction command from one constant; where none is known it logs a lifecycle row and returns nil without typing into the pane
-- [ ] Neither `Compact` runs `agy conversations compact`, which acts on idle saved conversations, not the running one
+- [x] `Compact` sends each CLI's in-session compaction command from one constant; where none is known it logs a lifecycle row and returns nil without typing into the pane — as built: `gemini` types `/compress` (from the docs, unverified; the post-merge check covers it) only at its idle prompt, and logs `compact-skipped` on any other pane; `agy` has no known command, logs `compact-unsupported` and types nothing
+- [x] Neither `Compact` runs `agy conversations compact`, which acts on idle saved conversations, not the running one
 
 ### Phase 6: Tool name translation
 
@@ -856,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 1h 0m | 2026-12-18 18:37 |
+| MUX-017-gemini-cli-provider | 1h 4m | 2026-12-18 23:16 |
 
 ## Status
 

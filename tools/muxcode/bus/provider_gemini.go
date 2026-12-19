@@ -26,6 +26,9 @@ const (
 	geminiAuthMenuText     = "How would you like to authenticate for this project?"
 	geminiSignInFailedText = "Failed to sign in"
 	geminiTrustText        = "Do you trust this folder?"
+
+	// geminiCompactCommand summarizes the running chat in place, per the docs. Unverified.
+	geminiCompactCommand = "/compress"
 )
 
 // geminiScreens is gemini's pane vocabulary, built from the constants above.
@@ -36,6 +39,7 @@ var geminiScreens = hookTUIScreens{
 	signIn:    []string{geminiAuthMenuText, geminiSignInFailedText},
 	trust:     []string{geminiTrustText},
 	signInFix: "set GEMINI_API_KEY in the environment or ~/.config/muxcode/config (personal Google sign-in no longer works in gemini)",
+	compact:   geminiCompactCommand,
 }
 
 // GeminiProvider implements Provider for Gemini CLI (`gemini`), kept for API
@@ -93,8 +97,10 @@ func (p *GeminiProvider) SendWakeUp(session, role string, force bool) error {
 	return hookTUIWake(session, role, force, geminiScreens)
 }
 
-// Compact types nothing: gemini's in-session compaction command is unknown.
-func (p *GeminiProvider) Compact(_, _, _ string) error { return nil }
+// Compact types geminiCompactCommand at the idle prompt.
+func (p *GeminiProvider) Compact(session, role, target string) error {
+	return hookTUICompact(session, role, target, geminiScreens)
+}
 
 func (p *GeminiProvider) SupportsHooks() bool    { return true }
 func (p *GeminiProvider) SelfPollsInbox() bool   { return false }
