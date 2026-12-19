@@ -27,7 +27,7 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
-| MUX-017 | [Antigravity CLI and Gemini CLI providers](../drafts/MUX-017-gemini-cli-provider.md) | 2026-12-18 | 44/101 (90 in nine phases, 11 post-merge); Phases 1 to 3 verified 2026-12-18. Retargeted 2026-12-18 by the user at Antigravity CLI (`agy`), Gemini CLI kept for API keys, both in `install.sh`. `agy` measured live the same day and every open question answered by the user; nothing parked, no measurement owed. Ready for `50-spec-to-pr` |
+| MUX-017 | [Antigravity CLI and Gemini CLI providers](../drafts/MUX-017-gemini-cli-provider.md) | 2026-12-18 | 50/101 (90 in nine phases, 11 post-merge); Phases 1 to 4 verified 2026-12-18. Retargeted 2026-12-18 by the user at Antigravity CLI (`agy`), Gemini CLI kept for API keys, both in `install.sh`. `agy` measured live the same day and every open question answered by the user; nothing parked, no measurement owed. Ready for `50-spec-to-pr` |
 
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
@@ -142,8 +142,9 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 |---|---|----|--------|-----|------------|
 | 1 | 2 | [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a new repo, Claude's trust dialog is read as an idle agent and the startup wake answers "No" — every first session leaves its Claude agents dead | High | — |
 | 2 | 2 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A typed notification runs as a shell command when its pane is a shell — stray `context]` and `startup]` files, and unescaped payload text | High | ⇄ [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) |
-| 3 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
-| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 3 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
+| 4 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
+| 5 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
 ### Reliability & observability
 
@@ -151,6 +152,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 |----|-------|----------|------------|
 | [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a New Repo, Claude's Trust Dialog Is Read as an Idle Agent and the Startup Wake Answers "No" (defect; issue [#322](https://github.com/mkober/muxcode/issues/322); one user decision open) | High | — |
 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323)) | High | ⇄ MUX-261 |
+| [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A Graph Run's Spec Writes Miss Their Commit and Leave a Dirty Tree That Stops the Loop (defect; issue [#325](https://github.com/mkober/muxcode/issues/325); four user decisions open) | High | — |
 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode Generates in a Project Are Not Gitignored (defect; issue [#324](https://github.com/mkober/muxcode/issues/324); four user decisions open) | Medium | — |
 | [`MUX-242`](./MUX-242-session-memory-footprint-has-no-reclamation-path.md) | A Session's Memory Footprint Only Grows — the Largest Consumers Have No Reclamation Path | Medium | — |
 | [`MUX-125`](./MUX-125-usage-and-billing-modal.md) | Usage and Billing Modal | Medium | — |

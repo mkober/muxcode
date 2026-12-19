@@ -189,25 +189,6 @@ func TestAvailableProviders_GoogleCLIsInstalledByPath(t *testing.T) {
 	}
 }
 
-// The idle prompt is a bare prompt line; text typed after it, or a pane at
-// work, is not idle.
-func TestPaneShowsPromptLine(t *testing.T) {
-	cases := []struct {
-		content string
-		want    bool
-	}{
-		{"answer text\n\n>\n  status line\n", true},
-		{"answer text\n> half-typed request\n", false},
-		{"Running run_command...\n", false},
-		{"", false},
-	}
-	for _, c := range cases {
-		if got := paneShowsPromptLine(c.content, agyIdlePrompt); got != c.want {
-			t.Errorf("paneShowsPromptLine(%q) = %v, want %v", c.content, got, c.want)
-		}
-	}
-}
-
 // EffectiveConfig reports gemini's default model and agy's account default
 // as no model at all.
 func TestEffectiveConfig_GoogleCLIModels(t *testing.T) {

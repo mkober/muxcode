@@ -17,7 +17,25 @@ const (
 	// agyIdlePrompt is the composer's bare ">" line, from the user's screenshot
 	// of the interactive TUI; the TUI itself is unmeasured by any test.
 	agyIdlePrompt = ">"
+
+	// agyPromptFooterLines is how many lines agy draws under its prompt. Unverified: 0 fails closed.
+	agyPromptFooterLines = 0
+
+	// Startup screens, unverified: no capture of the TUI signed out or untrusted yet.
+	agySignedOutText = "Not signed in"
+	agyLoginHintText = "agy login"
+	agyTrustText     = "Do you trust"
 )
+
+// agyScreens is agy's pane vocabulary, built from the constants above.
+var agyScreens = hookTUIScreens{
+	cli:       "agy",
+	prompt:    agyIdlePrompt,
+	footer:    agyPromptFooterLines,
+	signIn:    []string{agySignedOutText, agyLoginHintText},
+	trust:     []string{agyTrustText},
+	signInFix: "sign in by running `agy login` in a terminal",
+}
 
 // AntigravityProvider implements Provider for Antigravity CLI (`agy`), the
 // primary Google provider since the user's retarget of 2026-12-18 (MUX-017).
@@ -59,23 +77,29 @@ func (p *AntigravityProvider) BuildExecArgs(cfg *LaunchConfig) (string, []string
 }
 
 func (p *AntigravityProvider) IsIdle(session, role string) bool {
-	return hookTUIIsIdle(session, role, agyIdlePrompt)
+	return hookTUIIsIdle(session, role, agyScreens)
 }
 
 func (p *AntigravityProvider) IsAlive(session, role string) bool {
-	return hookTUIIsAlive(session, role)
+	return hookTUIIsAlive(session, role, agyScreens)
 }
 
 func (p *AntigravityProvider) ClassifyPane(content string) PaneState {
-	return classifyHookTUIPane(content, agyIdlePrompt)
+	return agyScreens.classify(content)
 }
 
+// AcceptStartup answers nothing: a sign-in or trust screen is reported, never
+// typed into.
 func (p *AntigravityProvider) AcceptStartup(_, _ string, state PaneState) bool {
 	return state == PaneIdle
 }
 
+func (p *AntigravityProvider) reportBlockedStartup(session, role, content string) {
+	agyScreens.report(session, role, content)
+}
+
 func (p *AntigravityProvider) SendWakeUp(session, role string, force bool) error {
-	return hookTUIWake(session, role, force)
+	return hookTUIWake(session, role, force, agyScreens)
 }
 
 // Compact types nothing: agy's in-session compaction command is unknown, and
@@ -291,10 +315,6 @@ func writeAgyHooks() error {
 
 // --- Shared by the hook-road Google CLIs (agy, gemini) ---
 
-// hookTUIPromptLines is how many trailing non-blank lines may hold the idle
-// prompt: a TUI may draw a status line or two beneath its composer.
-const hookTUIPromptLines = 4
-
 // configureHookTUILaunch sets the definition and shared prompt both Google
 // providers fold into their per-role prompt file.
 func configureHookTUILaunch(cfg *LaunchConfig, role string) {
@@ -305,51 +325,141 @@ func configureHookTUILaunch(cfg *LaunchConfig, role string) {
 	cfg.SharedPrompt = BuildSharedPrompt(role)
 }
 
-// paneShowsPromptLine reports whether one of content's last few non-blank
-// lines is exactly prompt.
-func paneShowsPromptLine(content, prompt string) bool {
-	for _, line := range lastNonEmptyLines(content, hookTUIPromptLines) {
-		if line == prompt {
-			return true
+// hookTUIScreenLines is how many trailing non-blank lines a startup screen is
+// looked for in: enough for a menu with its options and footer, few enough
+// that a sign-in word in old scrollback does not match.
+const hookTUIScreenLines = 20
+
+// startupReportTTL is how long one startup-blocked report to edit stands
+// before a pane still at that screen is reported again.
+const startupReportTTL = 30 * time.Minute
+
+// hookTUIScreens is one Google CLI's pane vocabulary: its idle prompt line,
+// how many non-blank footer lines it draws beneath that prompt, and the
+// startup screens muxcode never answers, matched as substrings. Each provider
+// builds its own from constants in its file.
+type hookTUIScreens struct {
+	cli       string
+	prompt    string
+	footer    int
+	signIn    []string
+	trust     []string
+	signInFix string
+}
+
+// scan reads content's tail bottom up, and whichever was drawn last decides:
+// a prompt line or a startup-screen line. A composer below a screen means the
+// screen was passed; a screen below a composer means the composer is stale.
+// The prompt reads idle only with at most footer lines beneath it — any
+// further line is output drawn after it, so the composer is stale and the
+// agent at work. Both failures let a wake type into a pane not at its prompt.
+// screen is "sign-in" or "trust" for PaneBlockedPrompt, else "".
+func (s hookTUIScreens) scan(content string) (state PaneState, screen string) {
+	for i, line := range lastNonEmptyLines(content, hookTUIScreenLines) {
+		if line == s.prompt {
+			if i <= s.footer {
+				return PaneIdle, ""
+			}
+			return PaneNotReady, ""
+		}
+		if containsAny(line, s.signIn...) {
+			return PaneBlockedPrompt, "sign-in"
+		}
+		if containsAny(line, s.trust...) {
+			return PaneBlockedPrompt, "trust"
 		}
 	}
-	return false
+	return PaneNotReady, ""
 }
 
-func hookTUIIsIdle(session, role, prompt string) bool {
-	content, err := TmuxCapturePaneLines(PaneTarget(session, role), injectionGuardLines)
-	return err == nil && paneShowsPromptLine(content, prompt)
+// blocking names the startup screen the pane is stopped at, or "" for none.
+func (s hookTUIScreens) blocking(content string) string {
+	_, screen := s.scan(content)
+	return screen
 }
 
-// hookTUIIsAlive is false only on positive evidence of death — a bare shell
-// prompt; an unreadable pane is indeterminate and reads alive.
-func hookTUIIsAlive(session, role string) bool {
+func (s hookTUIScreens) classify(content string) PaneState {
+	state, _ := s.scan(content)
+	return state
+}
+
+// report sends edit one agent-startup-blocked event naming the screen and the
+// person's fix, at most once per startupReportTTL per role; a pane showing no
+// startup screen reports nothing.
+func (s hookTUIScreens) report(session, role, content string) {
+	screen := s.blocking(content)
+	if session == "" || screen == "" {
+		return
+	}
+	marker := filepath.Join(BusDir(session), "startup-blocked", safeIDStem(role))
+	if info, err := os.Stat(marker); err == nil && time.Since(info.ModTime()) < startupReportTTL {
+		return
+	}
+	fix := s.signInFix
+	if screen == "trust" {
+		fix = "answer the trust prompt in the " + role + " pane yourself"
+	}
+	detail := fmt.Sprintf("%s: %s stopped at its %s screen; muxcode types nothing into it. To fix: %s, then relaunch: muxcode agent launch %s",
+		role, s.cli, screen, fix, role)
+	if err := SendNoCC(session, NewMessage(NormalizeBusRole(role), "edit", "event", "agent-startup-blocked", detail, "")); err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(marker), 0o755) == nil {
+		_ = os.WriteFile(marker, nil, 0o644)
+	}
+}
+
+func hookTUIIsIdle(session, role string, s hookTUIScreens) bool {
 	content, err := TmuxCapturePaneLines(PaneTarget(session, role), injectionGuardLines)
+	return err == nil && s.classify(content) == PaneIdle
+}
+
+// hookTUIIsAlive is false only on positive evidence of death: a capture
+// ending at a shell prompt, where that line is not the agent's own bare
+// composer or the foreground process is a readable shell. A readable
+// non-shell foreground process is alive whatever the pane shows; an
+// unreadable pane reads alive.
+func hookTUIIsAlive(session, role string, s hookTUIScreens) bool {
+	target := PaneTarget(session, role)
+	shell, cmd, ferr := paneForegroundIsShell(target)
+	if ferr == nil && cmd != "" && !shell {
+		return true
+	}
+	content, err := TmuxCapturePaneLines(target, injectionGuardLines)
 	if err != nil {
 		return true
 	}
-	return !isShellPrompt(strings.Split(content, "\n"))
-}
-
-func classifyHookTUIPane(content, prompt string) PaneState {
-	if paneShowsPromptLine(content, prompt) {
-		return PaneIdle
+	last, atPrompt := paneEndsAtShellPrompt(content)
+	if !atPrompt {
+		return true
 	}
-	return PaneNotReady
+	return last == s.prompt && !(ferr == nil && shell)
 }
 
 // hookTUIWake types the fixed wake sentence through the injection guard, text
 // and Enter as separate writes. The agent's own `muxcode inbox` consumes and
-// receipts; nothing is consumed here.
-func hookTUIWake(session, role string, force bool) error {
+// receipts; nothing is consumed here. A startup screen is never typed into,
+// forced or not — it is reported instead — and an unforced wake types only at
+// the idle prompt.
+func hookTUIWake(session, role string, force bool, s hookTUIScreens) error {
 	target := PaneTarget(session, role)
 	if !force {
 		if err := unforcedWakeGate(session, role); err != nil {
 			return err
 		}
 	}
-	if _, err := captureInjectionTarget(session, target, role); err != nil {
+	content, err := captureInjectionTarget(session, target, role)
+	if err != nil {
 		return err
+	}
+	switch state := s.classify(content); {
+	case state == PaneBlockedPrompt:
+		s.report(session, role, content)
+		LogLifecycle(session, "warn", "notify", "injection-refused", role+": "+s.cli+" at its "+s.blocking(content)+" screen")
+		return fmt.Errorf("%s: %s at its %s screen, never typed into: %w", role, s.cli, s.blocking(content), ErrInjectionSkipped)
+	case state != PaneIdle && !force:
+		LogLifecycle(session, "info", "notify", "wake-skipped", role+": no "+s.cli+" idle prompt on screen")
+		return fmt.Errorf("%s: no %s idle prompt on screen: %w", role, s.cli, ErrInjectionSkipped)
 	}
 	if err := TmuxSendLiteral(target, WakeSentence); err != nil {
 		return err

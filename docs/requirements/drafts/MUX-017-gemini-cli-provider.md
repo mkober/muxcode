@@ -664,12 +664,12 @@ now measured; almost nothing of `gemini` is.
 
 ### Phase 4: Idle detection, startup and wake-up
 
-- [ ] `IsIdle` is true on a pane showing that CLI's idle prompt (`agy`: a bare `>` line) and false on a pane showing work in progress (control), for both providers
-- [ ] `IsAlive` is true while the CLI's process runs in the pane and false on a bare shell
-- [ ] `gemini`: `ClassifyPane` identifies the authentication menu ("How would you like to authenticate for this project?") and the "Failed to sign in" message; muxcode reports it to edit naming `GEMINI_API_KEY`, and never answers it
-- [ ] `agy`: `ClassifyPane` identifies a signed-out or trust prompt as a startup state; a sign-in prompt is reported naming `agy login`, never answered
-- [ ] `SendWakeUp(session, role, force)` goes through the injection guard for both: it types the wake text at an idle prompt, refuses a bare shell prompt, and returns `ErrInjectionSkipped` when it skips
-- [ ] Prompt patterns are constants in one place per provider; each not in the "Measured" table is marked unverified
+- [x] `IsIdle` is true on a pane showing that CLI's idle prompt (`agy`: a bare `>` line) and false on a pane showing work in progress (control), for both providers
+- [x] `IsAlive` is true while the CLI's process runs in the pane and false on a bare shell — as built: read from the pane's foreground process; when that cannot be read, a last line of exactly `>` reads as alive, so a shell whose prompt is a bare `>` is told apart only while the foreground is readable
+- [x] `gemini`: `ClassifyPane` identifies the authentication menu ("How would you like to authenticate for this project?") and the "Failed to sign in" message; muxcode reports it to edit naming `GEMINI_API_KEY`, and never answers it
+- [x] `agy`: `ClassifyPane` identifies a signed-out or trust prompt as a startup state; a sign-in prompt is reported naming `agy login`, never answered
+- [x] `SendWakeUp(session, role, force)` goes through the injection guard for both: it types the wake text at an idle prompt, refuses a bare shell prompt, and returns `ErrInjectionSkipped` when it skips — as built: the shared injection guard (`bus/provider.go`, `agentOwnsPromptLine`) now lets a last line of exactly `>` through for a role whose provider declares that prompt and whose foreground process is readable and not a shell; other providers are unchanged
+- [x] Prompt patterns are constants in one place per provider; each not in the "Measured" table is marked unverified
 
 ### Phase 5: Compaction
 
@@ -856,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 44m | 2026-12-18 14:17 |
+| MUX-017-gemini-cli-provider | 1h 0m | 2026-12-18 18:37 |
 
 ## Status
 

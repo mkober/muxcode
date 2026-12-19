@@ -18,7 +18,25 @@ const (
 
 	// geminiIdlePrompt is the composer line the docs describe. Unverified.
 	geminiIdlePrompt = ">"
+
+	// geminiPromptFooterLines is how many lines gemini draws under its prompt; 0 fails closed.
+	geminiPromptFooterLines = 0
+
+	// Startup screens: auth menu and sign-in refusal seen here, trust dialog from the docs.
+	geminiAuthMenuText     = "How would you like to authenticate for this project?"
+	geminiSignInFailedText = "Failed to sign in"
+	geminiTrustText        = "Do you trust this folder?"
 )
+
+// geminiScreens is gemini's pane vocabulary, built from the constants above.
+var geminiScreens = hookTUIScreens{
+	cli:       "gemini",
+	prompt:    geminiIdlePrompt,
+	footer:    geminiPromptFooterLines,
+	signIn:    []string{geminiAuthMenuText, geminiSignInFailedText},
+	trust:     []string{geminiTrustText},
+	signInFix: "set GEMINI_API_KEY in the environment or ~/.config/muxcode/config (personal Google sign-in no longer works in gemini)",
+}
 
 // GeminiProvider implements Provider for Gemini CLI (`gemini`), kept for API
 // key use after Google stopped serving personal sign-ins in it (MUX-017 R2).
@@ -50,23 +68,29 @@ func (p *GeminiProvider) BuildExecArgs(cfg *LaunchConfig) (string, []string) {
 }
 
 func (p *GeminiProvider) IsIdle(session, role string) bool {
-	return hookTUIIsIdle(session, role, geminiIdlePrompt)
+	return hookTUIIsIdle(session, role, geminiScreens)
 }
 
 func (p *GeminiProvider) IsAlive(session, role string) bool {
-	return hookTUIIsAlive(session, role)
+	return hookTUIIsAlive(session, role, geminiScreens)
 }
 
 func (p *GeminiProvider) ClassifyPane(content string) PaneState {
-	return classifyHookTUIPane(content, geminiIdlePrompt)
+	return geminiScreens.classify(content)
 }
 
+// AcceptStartup answers nothing: the authentication menu is reported naming
+// GEMINI_API_KEY, never typed into.
 func (p *GeminiProvider) AcceptStartup(_, _ string, state PaneState) bool {
 	return state == PaneIdle
 }
 
+func (p *GeminiProvider) reportBlockedStartup(session, role, content string) {
+	geminiScreens.report(session, role, content)
+}
+
 func (p *GeminiProvider) SendWakeUp(session, role string, force bool) error {
-	return hookTUIWake(session, role, force)
+	return hookTUIWake(session, role, force, geminiScreens)
 }
 
 // Compact types nothing: gemini's in-session compaction command is unknown.
