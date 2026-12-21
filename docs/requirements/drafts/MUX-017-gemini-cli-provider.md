@@ -724,23 +724,23 @@ environment and printing its idle prompt. It follows the rules in
 server, work dir under `/tmp`, `require_muxcode_version`, a coverage floor, nothing written into
 the checkout.
 
-- [ ] Create `scripts/test-agy-gemini-providers.sh` with both stubs, and its entry in `docs/integration-tests.md` (via plan)
-- [ ] Launch two roles on `agy` → the stub records `--dangerously-skip-permissions`, a different `--agent muxcode-<role>` per role and a `--settings` argument; both `.agents/agents/muxcode-<role>.md` files exist with their own role's body and tools, and `.agents/hooks.json` exists once
-- [ ] Malformed input piped to the `agy` guard → exit 0 and valid JSON
-- [ ] Start with a `.agents/hooks.json` holding another named hook and an unmarked `.agents/agents/review.md` → the other hook survives the launch; the review role's launch is refused naming the file, which is unchanged
-- [ ] An `agy` `PostToolUse` event for a build command → no history row yet; then a `PreInvocation` event with the result step on disk → the row appears, a success for `exit_code` 0 and a failure for 1
-- [ ] A command that is the turn's last → its row appears at `Stop`; a pending call with no result step at `Stop` → no row (control)
-- [ ] The row written that way reads as observed evidence; change the transcript's exit code → it does not (control)
-- [ ] A `gemini`-shaped call to a tool outside the role's profile → refused by the guard
-- [ ] Launch two roles on `gemini` → the stub records `--approval-mode yolo`, the resolved model and a different `GEMINI_SYSTEM_MD` per role; both system files exist with their own role's body
-- [ ] After both launches no project-root `GEMINI.md` or `AGENTS.md` was created
-- [ ] A prohibited shell command piped to `muxcode hook guard` in each dialect → refused; a permitted one → passed
-- [ ] A file-write event for the review role in each dialect → refused; the same event for edit → allowed
-- [ ] Send a bus message to an idle stub agent of each provider → the wake text arrives in its pane; a busy stub pane gets none (control)
-- [ ] A `gemini` stub pane showing the authentication menu → reported to edit, nothing typed into it
-- [ ] Reload a role to each provider with a message pending → the message is still in its inbox afterwards
-- [ ] Negative control: with no CLI configured the role launches neither stub; with a stub removed from PATH the selector shows that provider as not installed
-- [ ] Run the script through the run agent → every check passes
+- [x] Create `scripts/test-agy-gemini-providers.sh` with both stubs, and its entry in `docs/integration-tests.md` (via plan)
+- [x] Launch two roles on `agy` → the stub records `--dangerously-skip-permissions`, a different `--agent muxcode-<role>` per role and a `--settings` argument; both `.agents/agents/muxcode-<role>.md` files exist with their own role's body and tools, and `.agents/hooks.json` exists once
+- [x] Malformed input piped to the `agy` guard → exit 0 and valid JSON
+- [x] Start with a `.agents/hooks.json` holding another named hook and an unmarked `.agents/agents/review.md` → the other hook survives the launch; the review role's launch is refused naming the file, which is unchanged — as built: since M5 agent files are named `muxcode-<role>.md`, and an unmarked legacy `review.md` is left in place and refuses nothing; the script tests the file that does refuse, an unmarked `.agents/agents/muxcode-review.md`
+- [x] An `agy` `PostToolUse` event for a build command → no history row yet; then a `PreInvocation` event with the result step on disk → the row appears, a success for `exit_code` 0 and a failure for 1
+- [x] A command that is the turn's last → its row appears at `Stop`; a pending call with no result step at `Stop` → no row (control)
+- [x] The row written that way reads as observed evidence; change the transcript's exit code → it does not (control)
+- [x] A `gemini`-shaped call to a tool outside the role's profile → refused by the guard
+- [x] Launch two roles on `gemini` → the stub records `--approval-mode yolo`, the resolved model and a different `GEMINI_SYSTEM_MD` per role; both system files exist with their own role's body
+- [x] After both launches no project-root `GEMINI.md` or `AGENTS.md` was created
+- [x] A prohibited shell command piped to `muxcode hook guard` in each dialect → refused; a permitted one → passed
+- [x] A file-write event for the review role in each dialect → refused; the same event for edit → allowed
+- [x] Send a bus message to an idle stub agent of each provider → the wake text arrives in its pane; a busy stub pane gets none (control)
+- [x] A `gemini` stub pane showing the authentication menu → reported to edit, nothing typed into it
+- [x] Reload a role to each provider with a message pending → the message is still in its inbox afterwards
+- [x] Negative control: with no CLI configured the role launches neither stub; with a stub removed from PATH the selector shows that provider as not installed
+- [x] Run the script through the run agent → every check passes — 2026-12-21 13:08: exit 0, 70 passed, 0 failed, floor 70
 
 ### Deferred
 
@@ -856,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 1h 22m | 2026-12-21 12:23 |
+| MUX-017-gemini-cli-provider | 1h 38m | 2026-12-21 13:10 |
 
 ## Status
 
