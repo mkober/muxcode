@@ -3438,7 +3438,7 @@ muxcode reload --all [--provider <cli>] --resume
 
 | Flag | Description |
 |------|-------------|
-| `--cli <cli>` | CLI provider override (claude, opencode, codex, local) |
+| `--cli <cli>` | CLI provider override (claude, opencode, codex, local, agy, gemini) |
 | `--model <model>` | Model override (e.g. opencode-go/deepseek-v4-pro) |
 | `--compact` | Compact agent context before stopping |
 | `--all` | Reload all active agents sequentially (3s gap between agents) |
@@ -3529,6 +3529,26 @@ Launched via `muxcode modal open restart` — the `Restart Agents` entry (key `A
 
 Core code: `bus/restart_agents.go` (`RestartTargets`, `RestartProviderCounts`, `RestartAgents`, `RestartRoles`), `tui/`, `cmd/`.
 
+#### Antigravity CLI and Gemini CLI
+
+`muxcode reload <role> --cli agy` or `--cli gemini` moves a role onto either CLI (MUX-017); like every provider change it needs the user's approval. `--compact` on these two:
+
+| Pane | What happens | Lifecycle row |
+|------|--------------|---------------|
+| `gemini` at its idle prompt | `/compress` is typed, then Enter. The command is from the Gemini CLI docs, unverified | `compact-sent` |
+| `agy` | Nothing is typed: `agy` has no known in-session compaction command | `compact-unsupported` |
+| Not idle — at work, a sign-in or trust screen, a shell | Nothing is typed | `compact-skipped` |
+
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/drafts/MUX-017-gemini-cli-provider.md)):
+
+| Fact | Status |
+|------|--------|
+| `agy` hook payload shapes, its transcript format, `stepIdx` equal to the result step's index, `exit_code` present only in the transcript, and the `PostToolUse` then `PreInvocation` timing | Measured live against `agy` 1.6.x |
+| `agy`'s idle prompt, footer, sign-in and trust screens; a transcript with several tool calls in one response | Not measured — built from documentation and tested against constructed panes and transcripts |
+| Every `gemini` value: hook stdin shape, exit code 2 blocking a call, the idle prompt, `/compress`, the model ids, `--skip-trust` | Not measured — built from the Gemini CLI documentation and tested against a stub; no `GEMINI_API_KEY` was available |
+
+The spec's post-merge checks close these: one live `agy` agent end to end, the real guard refusing a prohibited command, a witnessed history row in an interactive session, the `agy` TUI against a captured pane, several `agy` roles in one checkout, and for `gemini` a live agent, its hook shape and exit code, idle prompt, compaction command, model names and transcript format.
+
 ### `muxcode provider-select`
 
 Interactive provider/model selector TUI (used by the provider modal).
@@ -3538,6 +3558,8 @@ muxcode provider-select [--role <role>]
 ```
 
 Launched via `muxcode modal open provider` (keybinding: `prefix + R`). Presents an interactive TUI with provider and model selection, plus an **Agents section** for multi-agent bulk reload. Select a target provider/model, then check which agents to switch. Shortcuts: `a` (select all, excludes edit/auto), `p` (select by current provider), `n` (deselect all). On confirm with >1 agent, transitions to a live progress view showing per-agent reload status. Single-agent selection preserves the existing workflow.
+
+The provider list includes Antigravity CLI (`agy`) and Gemini CLI (`gemini`) after the four older providers (`providerOrder`, MUX-017). `agy` has no default model, so an unselected model leaves it on the account's own; `gemini` defaults to `gemini-2.5-flash`.
 
 Core code: `tui/provider_select.go`, `bus/provider_options.go`, `bus/reload_batch.go`, `cmd/provider_select.go`.
 

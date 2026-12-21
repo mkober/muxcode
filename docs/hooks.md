@@ -320,8 +320,8 @@ The witness check, in order — the first failure is the row's rejection reason:
 
 | # | Check | Reason on failure |
 |---|-------|-------------------|
-| 1 | The row names both `tool_use_id` and `transcript_path` | `no witness` |
-| 2 | `transcript_path` is absolute, readable, and resolves (`EvalSymlinks`) under a provider transcript root: `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` for Claude, `$CODEX_HOME/sessions` or `~/.codex/sessions` for Codex — configured and default both count | `transcript_path is not absolute`, `transcript unreadable`, or `transcript_path outside the provider transcript root`; a file outside the root is never opened |
+| 1 | The row names both `tool_use_id` and `transcript_path` — an `agy` row names `step_idx` in place of `tool_use_id` (MUX-017), and an id of the wrong kind for the transcript's provider is refused | `no witness` |
+| 2 | `transcript_path` is absolute, readable, and resolves (`EvalSymlinks`) under a provider transcript root: `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` for Claude, `$CODEX_HOME/sessions` or `~/.codex/sessions` for Codex, `~/.gemini/antigravity-cli/brain` for `agy` (MUX-017) — configured and default both count | `transcript_path is not absolute`, `transcript unreadable`, or `transcript_path outside the provider transcript root`; a file outside the root is never opened |
 | 3 | A record for the id exists in the transcript | `tool_use_id not in transcript` |
 | 4 | The command matches — Claude: the assistant `tool_use`'s `input.command`; Codex: the item's shell command, the PII-scrub wrap removed | `command differs from transcript` |
 | 5 | The transcript **affirmatively** shows the call finished in the foreground (below) | `call not final in transcript: <why>` |
@@ -348,6 +348,8 @@ Per road:
 |------|--------------------|-------|---------|
 | Claude | Yes, always with witness fields | Cost | Corroboration |
 | Hook-road Codex | Yes, always with witness fields | Cost | Corroboration |
+| `agy` (MUX-017) | Yes, with `transcript_path` and `step_idx`, written when the pending call is resolved | Cost | Corroboration: the step must be a `DONE` `GENERIC` result with an `exit_code`, issued by a `run_command` with the same command. See [Architecture](architecture.md#antigravity-and-gemini-cli-agent-flow) |
+| `gemini` (MUX-017) | Yes, with no witness fields | None | Not applicable — evidence of last resort until its transcript format is read (a post-merge check of MUX-017) |
 | Scrape-road Codex, OpenCode | None — only `muxcode log` rows, self-reported, evidence of last resort as before | None | Not applicable; a `hook` row here names no witness, so it ranks below the role's own self-reports |
 | Local harness, `muxcode agent` | None — sourceless rows, not evidence | None | Not applicable |
 

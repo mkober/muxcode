@@ -706,15 +706,15 @@ confirms it (`bus/history_witness.go`, MUX-185). Every `agy` hook event names it
 `install.sh` keeps a provider catalogue (`provider_label`, `provider_desc`, `provider_installed`,
 `install_provider`, the `use_*` flags, per-CLI detection rows). Both CLIs go in (R3).
 
-- [ ] Add `agy` to `provider_label` ("Antigravity CLI"), `provider_desc`, `provider_installed` and `install_provider`: the vendor's install script first, Homebrew fallback `brew install --cask antigravity-cli` — never the `antigravity` cask, which is the desktop app
-- [ ] Add `gemini` the same way: `npm install -g @google/gemini-cli` first, Homebrew fallback `brew install gemini-cli`
-- [ ] Add `use_agy` and `use_gemini` flags and an installed-version row for each (`command -v`, `--version`)
-- [ ] Remove the "Gemini is deliberately absent from this catalogue" comment above `provider_label()`
-- [ ] The install notes say `agy` signs in with `agy login`, and `gemini` needs `GEMINI_API_KEY` because personal Google sign-in no longer works in it
-- [ ] `scripts/test-install.sh` passes with both catalogue entries
-- [ ] Docs, written by plan: rows for both and hook equivalence in `docs/agents.md`; `MUXCODE_AGY_MODEL`, `MUXCODE_GEMINI_MODEL`, `GEMINI_API_KEY` and `MUXCODE_{ROLE}_CLI=agy|gemini` in `docs/configuration.md`; notes on `reload` and the provider selector in `docs/agent-bus.md`; an "Antigravity and Gemini CLI agent flow" section in `docs/architecture.md`
-- [ ] Each of those docs says which facts were measured and which have run only against a stub, and names the post-merge checks
-- [ ] `CLAUDE.md` gets one or two lines: `agy` and `gemini` as opt-in providers, with a link
+- [x] Add `agy` to `provider_label` ("Antigravity CLI"), `provider_desc`, `provider_installed` and `install_provider`: the vendor's install script first, Homebrew fallback `brew install --cask antigravity-cli` — never the `antigravity` cask, which is the desktop app
+- [x] Add `gemini` the same way: `npm install -g @google/gemini-cli` first, Homebrew fallback `brew install gemini-cli`
+- [x] Add `use_agy` and `use_gemini` flags and an installed-version row for each (`command -v`, `--version`)
+- [x] Remove the "Gemini is deliberately absent from this catalogue" comment above `provider_label()`
+- [x] The install notes say `agy` signs in with `agy login`, and `gemini` needs `GEMINI_API_KEY` because personal Google sign-in no longer works in it
+- [x] `scripts/test-install.sh` passes with both catalogue entries — run agent, 2026-12-21: exit 0, 56 passed, 0 failed
+- [x] Docs, written by plan: rows for both and hook equivalence in `docs/agents.md`; `MUXCODE_AGY_MODEL`, `MUXCODE_GEMINI_MODEL`, `GEMINI_API_KEY` and `MUXCODE_{ROLE}_CLI=agy|gemini` in `docs/configuration.md`; notes on `reload` and the provider selector in `docs/agent-bus.md`; an "Antigravity and Gemini CLI agent flow" section in `docs/architecture.md`
+- [x] Each of those docs says which facts were measured and which have run only against a stub, and names the post-merge checks
+- [x] `CLAUDE.md` gets one or two lines: `agy` and `gemini` as opt-in providers, with a link
 
 ### Phase 9: Integration test
 
@@ -856,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 1h 15m | 2026-12-21 11:43 |
+| MUX-017-gemini-cli-provider | 1h 22m | 2026-12-21 12:23 |
 
 ## Status
 

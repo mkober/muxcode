@@ -75,6 +75,8 @@ Each agent independently resolves its AI CLI provider. The provider is fixed for
 | OpenCode | `opencode` | Opt-in only — no role defaults to it. Multi-provider LLM access, autonomous TUI |
 | Codex CLI | `codex` | Default for build, test, watch, review, analyze, research (when `codex` is on PATH) — OpenAI models. Automatic approval (`-a never`) for roles that execute; the **read-only roles** (`review`, `analyze` — `isReadOnlyCodexRole`) run `-a on-request`. That is an approval **policy** — Codex's own gloss is *the model decides when to ask* — not a sandbox and not an allowlist: these roles launch `-s danger-full-access` like every Codex role since 2026-11-02 (MUX-207), so a command executes with no prompt, and the no-execution rule is enforced by their role instructions alone. What the policy changes is that a command needing to **escalate** past the sandbox — only possible under the `MUXCODE_CODEX_SANDBOX=workspace-write` opt-in — stops at an approval prompt instead of failing — which parks the agent mid-turn, invisible to every other road, until the daemon's codex-approval watchdog answers no ([Daemon watchdogs](architecture.md#daemon-watchdogs)). The reviewer definition states the consequence: if a command needs approval, you are already doing the wrong thing. Hook road on by default (MUX-159; `MUXCODE_CODEX_HOOKS=0` opts out) |
 | Local LLM | `local` | Opt-in only — structured commands, zero API cost |
+| Antigravity CLI | `agy` | Opt-in only, never a role default (MUX-017). Google's agent CLI; signs in with `agy login`. Hooks, so chains fire from exit codes. See [Antigravity CLI and Gemini CLI](#antigravity-cli-and-gemini-cli) |
+| Gemini CLI | `gemini` | Opt-in only, never a role default (MUX-017). Needs `GEMINI_API_KEY` — personal Google sign-in no longer works in it. Hooks; unverified against the real CLI |
 
 Set per-role: `MUXCODE_{ROLE}_CLI=opencode` in `.muxcode/config`. Set session-wide: `MUXCODE_AGENT_CLI=opencode`.
 
@@ -400,6 +402,51 @@ The mechanism exists, but **no role sets it by default, and that is deliberate**
 3. `RunAgentLaunch()` verifies Ollama is reachable (`GET /api/tags`)
 4. If reachable: runs `muxcode-llm-harness run <role>` (or `muxcode agent run <role>` as fallback)
 5. If unreachable: falls back to Claude Code with a warning
+
+### Antigravity CLI and Gemini CLI
+
+Two opt-in providers (MUX-017): `MUXCODE_{ROLE}_CLI=agy` or `gemini`. Neither is any role's default, and nothing moves a role onto one. Both answer `SupportsHooks()` true, `SelfPollsInbox()` false and `PaneIsEvidence()` false. Flow and guard answers: [Architecture](architecture.md#antigravity-and-gemini-cli-agent-flow).
+
+**Hook equivalence** — each CLI's own events are folded into the Claude shape before any guard or chain code sees them:
+
+| | `agy` | `gemini` |
+|--|-------|----------|
+| Hook file | `.agents/hooks.json` | `.gemini/settings.json` (merged, never clobbered) |
+| Events written | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | `BeforeTool`, `AfterTool` |
+| Read as | The same names (`parseAgyEvent`) | `PreToolUse`, `PostToolUse` (`normalizeGemini`) |
+| Exit code of a command | Not in the hook payload — read from the transcript at the next `PreInvocation` or `Stop` | In the `AfterTool` payload |
+
+**Tool names.** A role's Claude profile is translated to native names by `agyToolsByBase` and `geminiToolsByBase`; hook events come back through `agyClaudeTools` and `normalizeGemini`, where `agy`'s `read_file` reads as `Read` and `search_web` as `WebSearch`:
+
+| Claude | `agy` | `gemini` |
+|--------|-------|----------|
+| `Bash` | `run_command`, `manage_task` | `run_shell_command` |
+| `Read` | `read_file` | `read_file`, `read_many_files` |
+| `Write` | `write_file` | `write_file` |
+| `Edit`, `MultiEdit` | `edit_file` | `replace` (`Edit` only) |
+| `Grep` | `read_file` | `grep_search` |
+| `Glob` | `read_file` | `glob` |
+| `WebSearch` | `search_web` | `google_web_search` |
+| `WebFetch` | `search_web` | `web_fetch` |
+
+**Tool profiles.** A role's profile is translated by `translateTools`. An entry with no equivalent is left out and named, never passed through; for `gemini` the names go in one `gemini-tools-unmapped` lifecycle row. A `CdPrefix` role gets a cd-prefix line in its prompt. `gemini` runs under `--approval-mode yolo` with no `--policy` file, so the hook guard (`CheckGeminiToolProfile`) is its tool boundary. It checks by tool name: any `Bash(...)` grant allows `run_shell_command` as a whole, with the ordinary guard rules still judging the command, and a `gemini` tool no Claude tool maps to is refused.
+
+**Per-role prompt files:**
+
+| CLI | File | Selected by |
+|-----|------|-------------|
+| `agy` | `.agents/agents/muxcode-<role>.md` | `--agent muxcode-<role>` |
+| `gemini` | `.gemini/system-<role>.md` | An absolute `GEMINI_SYSTEM_MD` in the agent's environment |
+
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/drafts/MUX-017-gemini-cli-provider.md)):
+
+| Fact | Status |
+|------|--------|
+| `agy` hook payload shapes, its transcript format, `stepIdx` equal to the result step's index, `exit_code` present only in the transcript, and the `PostToolUse` then `PreInvocation` timing | Measured live against `agy` 1.6.x |
+| `agy`'s idle prompt, footer, sign-in and trust screens; a transcript with several tool calls in one response | Not measured — built from documentation and tested against constructed panes and transcripts |
+| Every `gemini` value: hook stdin shape, exit code 2 blocking a call, the idle prompt, `/compress`, the model ids, `--skip-trust` | Not measured — built from the Gemini CLI documentation and tested against a stub; no `GEMINI_API_KEY` was available |
+
+The spec's post-merge checks close these: one live `agy` agent end to end, the real guard refusing a prohibited command, a witnessed history row in an interactive session, the `agy` TUI against a captured pane, several `agy` roles in one checkout, and for `gemini` a live agent, its hook shape and exit code, idle prompt, compaction command, model names and transcript format.
 
 ### Differences across providers
 
