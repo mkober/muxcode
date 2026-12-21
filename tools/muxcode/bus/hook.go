@@ -972,7 +972,8 @@ func nonEmptyLines(s string) []string {
 // ancestor, so it never tells an observed row from a forged one (MUX-185 D4).
 // ToolUseID and TranscriptPath are copied from the hook payload where it
 // supplies them (Claude, hook-road Codex) and name the provider transcript
-// record a reader corroborates a hook row against.
+// record a reader corroborates a hook row against; an agy row names its
+// record by TranscriptPath and StepIdx instead (ToolEvent.historyWitness).
 type HookHistoryEntry struct {
 	TS          int64  `json:"ts"`
 	Command     string `json:"command"`
@@ -996,6 +997,7 @@ type HookHistoryEntry struct {
 	// The transcript witness — see the type doc.
 	ToolUseID      string `json:"tool_use_id,omitempty"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
+	StepIdx        *int   `json:"step_idx,omitempty"`
 }
 
 // WriteHookHistory appends a history entry to a JSONL file with file-level locking
@@ -1199,6 +1201,7 @@ func ProcessBashHook(session, role string, ev *ToolEvent) HookBashResult {
 	}
 
 	observed := func() HookHistoryEntry {
+		toolUseID, transcript, step := ev.historyWitness()
 		return HookHistoryEntry{
 			TS:             ts,
 			Command:        command,
@@ -1207,8 +1210,9 @@ func ProcessBashHook(session, role string, ev *ToolEvent) HookBashResult {
 			Outcome:        outcome,
 			Output:         output,
 			Actor:          BusActorVerified(),
-			ToolUseID:      ev.ToolUseID,
-			TranscriptPath: ev.TranscriptPath,
+			ToolUseID:      toolUseID,
+			TranscriptPath: transcript,
+			StepIdx:        step,
 		}
 	}
 

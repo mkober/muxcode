@@ -693,13 +693,13 @@ confirms it (`bus/history_witness.go`, MUX-185). Every `agy` hook event names it
 `PLANNER_RESPONSE` step that issued it.
 
 - [x] Measure, live through the run agent, the full text of a `run_command` result step (`type` `GENERIC`) in the transcript — for a command that exits 0 and one that exits non-zero — and record under "Measured live" whether and how the exit code appears — measured 2026-12-18 by edit: a structured `exit_code` field, and `stepIdx` equals the result step's `step_index`
-- [ ] The history row written when a pending `agy` call is resolved (Phase 3) carries its `transcriptPath` and `stepIdx`; the witness uses the same transcript lookup as that resolution, one function
-- [ ] A new witness kind for `agy` in `bus/history_witness.go`: a transcript path is accepted only under `agy`'s own transcript root, and a path outside it is rejected unread (control)
-- [ ] `corroborateHookRow` accepts an `agy` row only when the transcript step at the row's `stepIdx` is a `GENERIC` result with `status` `DONE` and the `exit_code` the row claims, and the `PLANNER_RESPONSE` that issued it holds a `run_command` call with the same `CommandLine`
-- [ ] It refuses, each with its reason: no step at that index, a step that is not a result, a different command, a result with no `exit_code`, a different exit code (controls, one each)
-- [ ] Two identical commands in one conversation with different exit codes: each row is confirmed only by its own step (control)
-- [ ] One `PLANNER_RESPONSE` issuing several `run_command` calls: each result step is tied to its own call, in order
-- [ ] A `gemini` hook row carries no witness and reads as evidence of last resort, unchanged from any provider without one
+- [x] The history row written when a pending `agy` call is resolved (Phase 3) carries its `transcriptPath` and `stepIdx`; the witness uses the same transcript lookup as that resolution, one function
+- [x] A new witness kind for `agy` in `bus/history_witness.go`: a transcript path is accepted only under `agy`'s own transcript root, and a path outside it is rejected unread (control)
+- [x] `corroborateHookRow` accepts an `agy` row only when the transcript step at the row's `stepIdx` is a `GENERIC` result with `status` `DONE` and the `exit_code` the row claims, and the `PLANNER_RESPONSE` that issued it holds a `run_command` call with the same `CommandLine`
+- [x] It refuses, each with its reason: no step at that index, a step that is not a result, a different command, a result with no `exit_code`, a different exit code (controls, one each)
+- [x] Two identical commands in one conversation with different exit codes: each row is confirmed only by its own step (control)
+- [x] One `PLANNER_RESPONSE` issuing several `run_command` calls: each result step is tied to its own call, in order — as built (`readAgyStep`): by position, the k-th `GENERIC` step after a `PLANNER_RESPONSE` is the result of its k-th `tool_calls` entry, non-`run_command` calls counted. Tested on built transcripts; a real transcript with several calls in one response has not been measured
+- [x] A `gemini` hook row carries no witness and reads as evidence of last resort, unchanged from any provider without one
 
 ### Phase 8: Installer and documentation
 
@@ -856,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 1h 8m | 2026-12-19 00:01 |
+| MUX-017-gemini-cli-provider | 1h 15m | 2026-12-21 11:43 |
 
 ## Status
 

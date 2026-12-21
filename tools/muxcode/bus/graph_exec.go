@@ -3165,7 +3165,7 @@ func parseExitSentinel(payload string) (string, bool) {
 // witness (a legacy row inside the node's window, or a witness-less road) is
 // returned relabelled self-reported, ranked below every genuine self-report:
 // evidence of last resort only. Genuine hook rows come only from roads that
-// always supply a witness (Claude, hook-road Codex), so this costs no road its
+// always supply a witness (Claude, hook-road Codex, agy), so this costs no road its
 // observed evidence.
 func latestAuthoritativeRow(session, role string, since int64) (ConsoleEntry, bool) {
 	return latestAuthoritativeRowFunc(session, role, since, nil)

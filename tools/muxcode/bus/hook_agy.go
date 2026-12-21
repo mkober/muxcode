@@ -327,9 +327,8 @@ func writeAgyPending(path string, calls []agyPendingCall, unparsed []string) err
 }
 
 // event renders a resolved call as the PostToolUse Bash event hookBash would
-// have handled: the command, the transcript's exit code and output. No
-// tool_use_id is set, so the history row reads as having no witness until
-// agy's witness exists (MUX-017 Phase 7).
+// have handled: the command, the transcript's exit code and output. Its
+// transcript path and step are the history row's witness (historyWitness).
 func (c agyPendingCall) event(code, output string) *ToolEvent {
 	resp, _ := json.Marshal(map[string]string{"stdout": output})
 	return &ToolEvent{
@@ -352,35 +351,88 @@ const agyCommandOutput = "Command output:"
 
 // AgyResultStep reads the transcript step at step_index step and returns its
 // exit code and command output. ok is false unless that step is on disk as a
-// GENERIC result carrying exit_code. The transcript grows for the whole
-// conversation, so it is streamed a line at a time.
+// GENERIC result carrying exit_code.
 func AgyResultStep(path string, step int) (exitCode, output string, ok bool) {
-	f, err := os.Open(path)
-	if err != nil {
+	s := readAgyStep(path, step)
+	if !s.result || s.exitCode == "" {
 		return "", "", false
 	}
+	return s.exitCode, s.output, true
+}
+
+// agyStep is what an agy transcript records about one step: whether it exists,
+// whether it is a tool result (GENERIC) and its status, exit code and command
+// output, and — for a result — the tool call that issued it.
+type agyStep struct {
+	found    bool
+	kind     string
+	result   bool
+	status   string
+	exitCode string // "" when the step carries no exit_code
+	output   string
+	callName string // the issuing call's tool name; "" when none is found
+	command  string // the issuing call's CommandLine
+}
+
+// readAgyStep is the one reader of an agy transcript, shared by pending-call
+// resolution (AgyResultStep) and the history-row witness (scanAgyWitness). It
+// streams the file a line at a time — the transcript grows for the whole
+// conversation — and stops at the step whose step_index is step.
+//
+// A result step is tied to its call by position (measured 2026-12-18): the
+// k-th GENERIC step after a PLANNER_RESPONSE is the result of that response's
+// k-th tool call, since a transcript tool call carries no id.
+func readAgyStep(path string, step int) agyStep {
+	f, err := os.Open(path)
+	if err != nil {
+		return agyStep{}
+	}
 	defer f.Close()
+	type toolCall struct {
+		Name string `json:"name"`
+		Args struct {
+			CommandLine string `json:"CommandLine"`
+		} `json:"args"`
+	}
+	var calls []toolCall
+	resultsSince := 0
 	r := bufio.NewReader(f)
 	for {
 		line, err := r.ReadBytes('\n')
 		var s struct {
 			StepIndex *int        `json:"step_index"`
 			Type      string      `json:"type"`
+			Status    string      `json:"status"`
 			ExitCode  interface{} `json:"exit_code"`
 			Content   string      `json:"content"`
+			ToolCalls []toolCall  `json:"tool_calls"`
 		}
-		if json.Unmarshal(line, &s) == nil && s.StepIndex != nil && *s.StepIndex == step {
-			if s.Type != "GENERIC" || s.ExitCode == nil {
-				return "", "", false
+		if json.Unmarshal(line, &s) == nil && s.StepIndex != nil {
+			if *s.StepIndex == step {
+				out := agyStep{found: true, kind: s.Type, result: s.Type == "GENERIC", status: s.Status}
+				if !out.result {
+					return out
+				}
+				out.exitCode = interfaceToString(s.ExitCode)
+				out.output = s.Content
+				if _, after, found := strings.Cut(out.output, agyCommandOutput); found {
+					out.output = after
+				}
+				out.output = strings.TrimSpace(out.output)
+				if resultsSince < len(calls) {
+					out.callName, out.command = calls[resultsSince].Name, calls[resultsSince].Args.CommandLine
+				}
+				return out
 			}
-			out := s.Content
-			if _, after, found := strings.Cut(out, agyCommandOutput); found {
-				out = after
+			switch s.Type {
+			case "PLANNER_RESPONSE":
+				calls, resultsSince = s.ToolCalls, 0
+			case "GENERIC":
+				resultsSince++
 			}
-			return interfaceToString(s.ExitCode), strings.TrimSpace(out), true
 		}
 		if err != nil {
-			return "", "", false
+			return agyStep{}
 		}
 	}
 }
