@@ -856,8 +856,8 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 1h 38m | 2026-12-21 13:10 |
+| MUX-017-gemini-cli-provider | 1h 39m | 2026-12-21 13:23 |
 
 ## Status
 
-In Progress
+Complete (11 post-merge open)

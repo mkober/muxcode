@@ -3539,7 +3539,7 @@ Core code: `bus/restart_agents.go` (`RestartTargets`, `RestartProviderCounts`, `
 | `agy` | Nothing is typed: `agy` has no known in-session compaction command | `compact-unsupported` |
 | Not idle — at work, a sign-in or trust screen, a shell | Nothing is typed | `compact-skipped` |
 
-**Measured and not measured** (2026-12-18, [MUX-017](requirements/drafts/MUX-017-gemini-cli-provider.md)):
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/completed/MUX-017-gemini-cli-provider.md)):
 
 | Fact | Status |
 |------|--------|

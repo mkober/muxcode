@@ -438,7 +438,7 @@ Two opt-in providers (MUX-017): `MUXCODE_{ROLE}_CLI=agy` or `gemini`. Neither is
 | `agy` | `.agents/agents/muxcode-<role>.md` | `--agent muxcode-<role>` |
 | `gemini` | `.gemini/system-<role>.md` | An absolute `GEMINI_SYSTEM_MD` in the agent's environment |
 
-**Measured and not measured** (2026-12-18, [MUX-017](requirements/drafts/MUX-017-gemini-cli-provider.md)):
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/completed/MUX-017-gemini-cli-provider.md)):
 
 | Fact | Status |
 |------|--------|

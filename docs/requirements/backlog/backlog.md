@@ -27,7 +27,6 @@ without one are in [Ideas without specs](#ideas-without-specs); delivered specs 
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
-| MUX-017 | [Antigravity CLI and Gemini CLI providers](../drafts/MUX-017-gemini-cli-provider.md) | 2026-12-18 | 90/101 (90 in nine phases, 11 post-merge); all nine phases verified 2026-12-21, only post-merge items open. Retargeted 2026-12-18 by the user at Antigravity CLI (`agy`), Gemini CLI kept for API keys, both in `install.sh`. `agy` measured live the same day and every open question answered by the user; nothing parked, no measurement owed. Ready for `50-spec-to-pr` |
 
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
@@ -192,7 +191,6 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 | [`MUX-260`](./MUX-260-measure-halt-and-relaunch-per-provider.md) | Measure Halt, Interrupt and Relaunch Survival per Provider (task; needs Codex and OpenCode signed in) | Medium | [MUX-243](../completed/MUX-243-a-halt-that-halts.md) |
 | [`MUX-201`](./MUX-201-non-hook-prompt-and-generated-body-drift.md) | Non-Hook Prompt Text and Generated Agent Bodies Drift From the Definition | Medium | [MUX-142](../completed/MUX-142-spawn-worker-delegates-into-wrong-tree.md) |
 | [`MUX-140`](./MUX-140-jira-issue-creation.md) | Jira Issue Creation From MuxCode | High | — |
-| [`MUX-017`](../drafts/MUX-017-gemini-cli-provider.md) | Antigravity CLI and Gemini CLI providers (retargeted 2026-12-18; filename kept) | High | — |
 | [`MUX-018`](./MUX-018-opencode-diff-preview-plugin.md) | OpenCode diff preview plugin | Medium | — |
 | [`MUX-019`](./MUX-019-github-user-stats.md) | GitHub user stats | Medium | — |
 
@@ -225,6 +223,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-002`](../completed/MUX-002-disk-pressure-wrong-filesystem.md) | Disk-Pressure Check Measures the Wrong Filesystem |
 | [`MUX-003`](../completed/MUX-003-echo-as-result.md) | Echo As Result |
 | [`MUX-004`](../completed/MUX-004-lifecycle-log-test-leak.md) | Lifecycle Log Test Leak |
+| [`MUX-017`](../completed/MUX-017-gemini-cli-provider.md) | Antigravity CLI and Gemini CLI Providers (11 post-merge checks open) |
 | [`MUX-028`](../completed/MUX-028-agent-debug-skill.md) | Agent Debug Skill |
 | [`MUX-029`](../completed/MUX-029-agent-diagnostic-command.md) | Agent diagnostic command |
 | [`MUX-030`](../completed/MUX-030-agent-health-monitoring.md) | Agent Health Monitoring |

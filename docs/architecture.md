@@ -2405,7 +2405,7 @@ still unresolved at Stop    → no row is written
 
 One function, `readAgyStep`, reads the transcript for both the pending-call resolution and the witness. A result step is tied to its call by position: the k-th `GENERIC` step after a `PLANNER_RESPONSE` answers its k-th tool call.
 
-**Measured and not measured** (2026-12-18, [MUX-017](requirements/drafts/MUX-017-gemini-cli-provider.md)):
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/completed/MUX-017-gemini-cli-provider.md)):
 
 | Fact | Status |
 |------|--------|

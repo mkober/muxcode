@@ -36,7 +36,7 @@ not see the image):
 | `.codex/hooks.json` | `PrepareCodexHooks` (MUX-159) | Before every Codex launch |
 | `.codex/AGENTS.md` and role files | `WriteAgentConfig` | Every Codex launch and reload |
 | `.opencode/agents/*.md`, `.opencode/plugin/muxcode-scrub.ts` | `WriteAgentConfig` | Every OpenCode launch |
-| `.agents/agents/muxcode-<role>.md`, `.agents/hooks.json` | [MUX-017](../drafts/MUX-017-gemini-cli-provider.md), on its branch | Every `agy` launch |
+| `.agents/agents/muxcode-<role>.md`, `.agents/hooks.json` | [MUX-017](../completed/MUX-017-gemini-cli-provider.md) | Every `agy` launch |
 | `.gemini/system-<role>.md`, `.gemini/settings.json` | MUX-017, not yet built | Every `gemini` launch |
 
 MUX-207 creates its files "untracked and never overwriting". Untracked is not ignored.
@@ -107,7 +107,7 @@ Fixed whatever the answers, because the alternative loses work or hides it:
 ### Related
 
 - [MUX-207](../completed/MUX-207-xcode-project-compatibility.md) — session-start init
-- [MUX-017](../drafts/MUX-017-gemini-cli-provider.md) — decision M1 and its Phase 2 gitignore criterion
+- [MUX-017](../completed/MUX-017-gemini-cli-provider.md) — decision M1 and its Phase 2 gitignore criterion
 - [MUX-261](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) — the same first-session path; the `.claude/settings.json` muxcode creates there is also what Claude's trust dialog names
 - MUX-236 — nothing an integration script runs writes into the checkout
 

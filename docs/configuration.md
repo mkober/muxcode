@@ -232,7 +232,7 @@ Opt-in providers (MUX-017), never a role default. Select one per role with `MUXC
 
 The installer's default-provider menu has five entries: `claude`, `opencode`, `codex`, `agy`, `gemini`.
 
-**Measured and not measured** (2026-12-18, [MUX-017](requirements/drafts/MUX-017-gemini-cli-provider.md)):
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/completed/MUX-017-gemini-cli-provider.md)):
 
 | Fact | Status |
 |------|--------|
