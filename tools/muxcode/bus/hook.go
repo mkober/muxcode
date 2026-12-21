@@ -30,6 +30,10 @@ import (
 // both its status line and its output, with no tool_response (MUX-204). It is
 // kept raw because every hook returns silently on a parse error, the guard
 // included: a non-string `error` on some other event must not fail the parse.
+//
+// Dialect is DialectAgy or DialectGemini for an event folded in from that
+// CLI's shape, "" for Claude and Codex; Agy carries agy's turn context, and
+// NativeTool a gemini event's tool name before normalization.
 type ToolEvent struct {
 	HookEventName string          `json:"hook_event_name,omitempty"`
 	ToolName      string          `json:"tool_name,omitempty"`
@@ -44,10 +48,10 @@ type ToolEvent struct {
 	Prompt               string `json:"prompt,omitempty"`
 	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
 	StopHookActive       bool   `json:"stop_hook_active,omitempty"`
-	// Dialect is DialectAgy or DialectGemini for an event folded in from that
-	// CLI's shape, "" for Claude and Codex; Agy carries agy's turn context.
-	Dialect string      `json:"-"`
-	Agy     *AgyContext `json:"-"`
+	// agy and gemini event context — see the type doc.
+	Dialect    string      `json:"-"`
+	Agy        *AgyContext `json:"-"`
+	NativeTool string      `json:"-"`
 	// exitCode memoizes GetExitCode: the Codex path reads the transcript.
 	exitCode *string
 }
@@ -1465,7 +1469,21 @@ func CheckEditGuard(command string) *GuardDecision {
 // patched second is refused as surely as one patched first. Both roads carry
 // the never-author rule for build, test and review (MUX-157): a file-tool path
 // through CheckSourceWriteGuard, a shell write through CheckSourceShellWriteGuard.
+// A gemini call those rules pass is then held to the role's tool profile
+// (CheckGeminiToolProfile) — last, so a refusal a named rule makes keeps its
+// reason and its role-write-refused path.
 func GuardDecisionFor(role string, ev *ToolEvent) *GuardDecision {
+	d := guardRuleDecision(role, ev)
+	if d != nil && d.Blocked {
+		return d
+	}
+	if p := CheckGeminiToolProfile(role, ev); p != nil {
+		return p
+	}
+	return d
+}
+
+func guardRuleDecision(role string, ev *ToolEvent) *GuardDecision {
 	if d := CheckAtlassianMCPGuard(role, ev.ToolName); d != nil && d.Blocked {
 		return d
 	}

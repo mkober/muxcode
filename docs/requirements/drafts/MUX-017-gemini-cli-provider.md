@@ -678,11 +678,11 @@ now measured; almost nothing of `gemini` is.
 
 ### Phase 6: Tool name translation
 
-- [ ] A `gemini` table maps `Bash(...)` → `run_shell_command`, `Read` → `read_file` and `read_many_files`, `Write` → `write_file`, `Edit` → `replace`, `Grep` → `grep_search`, `Glob` → `glob`, `WebSearch` → `google_web_search`, `WebFetch` → `web_fetch`
-- [ ] An `agy` table follows the mapping `agy` ships in its own `migrate-agent-settings` skill: `Bash(...)` → `run_command` and `manage_task`, `Read`, `Glob` and `Grep` → `read_file`, `Edit` → `edit_file`, `Write` → `write_file`, `WebSearch` and `WebFetch` → `search_web`
-- [ ] A pattern with no equivalent is left out and named in the result, never passed through unchanged (control), for both tables
-- [ ] A role's `CdPrefix` reaches the agent as an instruction in its prompt, for both providers
-- [ ] `gemini` (M4): the hook guard refuses a tool call whose tool is outside the role's translated profile and passes one inside it (control); no `--policy` file is written and `.gemini/settings.json` carries no per-role tool list. Claude and Codex guard behaviour is unchanged (control)
+- [x] A `gemini` table maps `Bash(...)` → `run_shell_command`, `Read` → `read_file` and `read_many_files`, `Write` → `write_file`, `Edit` → `replace`, `Grep` → `grep_search`, `Glob` → `glob`, `WebSearch` → `google_web_search`, `WebFetch` → `web_fetch`
+- [x] An `agy` table follows the mapping `agy` ships in its own `migrate-agent-settings` skill: `Bash(...)` → `run_command` and `manage_task`, `Read`, `Glob` and `Grep` → `read_file`, `Edit` → `edit_file`, `Write` → `write_file`, `WebSearch` and `WebFetch` → `search_web`
+- [x] A pattern with no equivalent is left out and named in the result, never passed through unchanged (control), for both tables
+- [x] A role's `CdPrefix` reaches the agent as an instruction in its prompt, for both providers
+- [x] `gemini` (M4): the hook guard refuses a tool call whose tool is outside the role's translated profile and passes one inside it (control); no `--policy` file is written and `.gemini/settings.json` carries no per-role tool list. Claude and Codex guard behaviour is unchanged (control) — as built (`CheckGeminiToolProfile`): the check is by tool name only, so any `Bash(...)` grant allows `run_shell_command` as a whole and the existing guard rules still judge the command; a `gemini` tool no Claude tool maps to (`list_directory`, `save_memory`, an MCP tool) is refused for every role with a profile. Not yet run against the real CLI
 
 ### Phase 7: History-row witness for agy
 
@@ -856,7 +856,7 @@ post-merge; 4 is one shared settings file with a per-role system file; 5 is that
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-017-gemini-cli-provider | 1h 4m | 2026-12-18 23:16 |
+| MUX-017-gemini-cli-provider | 1h 8m | 2026-12-19 00:01 |
 
 ## Status
 

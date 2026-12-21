@@ -38,9 +38,42 @@ func writeOwnedFile(path string, content []byte) error {
 	return os.WriteFile(path, content, 0o644)
 }
 
+// translateTools translates a Claude tool profile into a CLI's native tool
+// names through table, keyed by an entry's base name (`Bash(go *)` → `Bash`),
+// in first-seen order, and returns the entries with no equivalent — left out,
+// never passed through. A deny entry (`!Bash(...)`) is not a grant and is
+// enforced by the hook guard, so it is neither translated nor reported.
+func translateTools(profile []string, table map[string][]string) (tools, unmapped []string) {
+	seen := map[string]bool{}
+	for _, entry := range profile {
+		if strings.HasPrefix(entry, "!") {
+			continue
+		}
+		base, _, _ := strings.Cut(entry, "(")
+		native, ok := table[base]
+		if !ok {
+			unmapped = append(unmapped, entry)
+			continue
+		}
+		for _, t := range native {
+			if !seen[t] {
+				seen[t] = true
+				tools = append(tools, t)
+			}
+		}
+	}
+	return tools, unmapped
+}
+
+// cdPrefixInstruction tells an agy or gemini agent what a CdPrefix profile
+// grants Claude as `Bash(cd * && …)` variants: their tool lists cannot carry
+// a command pattern, so it travels in the prompt instead.
+const cdPrefixInstruction = "To run a command in another directory, prefix it with one `cd <dir> &&` — `cd <dir> && <command>` — rather than chaining further statements."
+
 // roleInstructions returns the role definition's description and its body
 // followed by the shared prompt — what Claude receives as --agents plus
-// --append-system-prompt. The description falls back to the role name.
+// --append-system-prompt — and, for a CdPrefix role, cdPrefixInstruction.
+// The description falls back to the role name.
 func roleInstructions(role string) (description, body string) {
 	description = role
 	var parts []string
@@ -59,6 +92,9 @@ func roleInstructions(role string) (description, body string) {
 	}
 	if shared := strings.TrimSpace(BuildSharedPrompt(role)); shared != "" {
 		parts = append(parts, shared)
+	}
+	if RoleCdPrefix(role) {
+		parts = append(parts, cdPrefixInstruction)
 	}
 	return description, strings.Join(parts, "\n\n")
 }

@@ -2,6 +2,8 @@ package bus
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // DialectGemini marks a ToolEvent folded in from Gemini CLI's hook shape.
@@ -31,10 +33,32 @@ func (ev *ToolEvent) normalizeGemini() {
 		"web_fetch":         "WebFetch",
 	}
 	ev.HookEventName = event
+	ev.NativeTool = ev.ToolName
 	if name, ok := tools[ev.ToolName]; ok {
 		ev.ToolName = name
 	}
 	ev.Dialect = DialectGemini
+}
+
+// CheckGeminiToolProfile refuses a gemini tool call whose native tool is
+// outside the role's profile translated by geminiTools (MUX-017 M4): gemini
+// runs every role under --approval-mode yolo, so this guard is the role's tool
+// boundary. A role with no profile, and any event of another dialect, pass.
+func CheckGeminiToolProfile(role string, ev *ToolEvent) *GuardDecision {
+	if ev.Dialect != DialectGemini {
+		return nil
+	}
+	profile := ResolveTools(role)
+	if profile == nil {
+		return nil
+	}
+	tools, _ := geminiTools(profile)
+	if slices.Contains(tools, ev.NativeTool) {
+		return nil
+	}
+	return &GuardDecision{Blocked: true, Reason: fmt.Sprintf(
+		"BLOCKED: the %s role's tool profile does not allow gemini's %q tool; allowed: %s",
+		role, ev.NativeTool, strings.Join(tools, ", "))}
 }
 
 // GeminiGuardDeny is a gemini guard refusal: Gemini CLI blocks a tool call on

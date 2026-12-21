@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Gemini CLI values from its documentation; none has met a real gemini agent
@@ -107,9 +108,35 @@ func (p *GeminiProvider) SelfPollsInbox() bool   { return false }
 func (p *GeminiProvider) PaneIsEvidence() bool   { return false }
 func (p *GeminiProvider) IdlePromptChar() string { return geminiIdlePrompt }
 
+// geminiToolsByBase maps a profile entry's base name to gemini's native tools.
+var geminiToolsByBase = map[string][]string{
+	"Bash":      {"run_shell_command"},
+	"Read":      {"read_file", "read_many_files"},
+	"Write":     {"write_file"},
+	"Edit":      {"replace"},
+	"Grep":      {"grep_search"},
+	"Glob":      {"glob"},
+	"WebSearch": {"google_web_search"},
+	"WebFetch":  {"web_fetch"},
+}
+
+// geminiTools translates a Claude tool profile into gemini's native tool names.
+func geminiTools(profile []string) (tools, unmapped []string) {
+	return translateTools(profile, geminiToolsByBase)
+}
+
 // WriteAgentConfig writes the role's system prompt file and muxcode's hook
-// groups in the shared .gemini/settings.json.
+// groups in the shared .gemini/settings.json. The role's tools are not written
+// anywhere — no --policy file, no per-role list in settings — since the hook
+// guard enforces them (CheckGeminiToolProfile); profile entries with no gemini
+// equivalent are named in one lifecycle row.
 func (p *GeminiProvider) WriteAgentConfig(role string) error {
+	if profile := ResolveTools(role); profile != nil {
+		if _, unmapped := geminiTools(profile); len(unmapped) > 0 {
+			LogLifecycle(BusSession(), "info", "launch", "gemini-tools-unmapped",
+				fmt.Sprintf("%s: no gemini equivalent, refused by the guard: %s", role, strings.Join(unmapped, ", ")))
+		}
+	}
 	_, body := roleInstructions(role)
 	content := []byte(GeneratedMarker + "\n\n" + body + "\n")
 	if err := writeOwnedFile(filepath.Join(".gemini", "system-"+role+".md"), content); err != nil {

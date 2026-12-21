@@ -196,30 +196,9 @@ var agyToolsByBase = map[string][]string{
 	"WebFetch":  {"search_web"},
 }
 
-// agyTools translates a Claude tool profile into agy's native tool names, in
-// first-seen order, and returns the entries with no equivalent. A deny entry
-// (`!Bash(...)`) is not a grant and is enforced by the hook guard, so it is
-// neither translated nor reported.
+// agyTools translates a Claude tool profile into agy's native tool names.
 func agyTools(profile []string) (tools, unmapped []string) {
-	seen := map[string]bool{}
-	for _, entry := range profile {
-		if strings.HasPrefix(entry, "!") {
-			continue
-		}
-		base, _, _ := strings.Cut(entry, "(")
-		native, ok := agyToolsByBase[base]
-		if !ok {
-			unmapped = append(unmapped, entry)
-			continue
-		}
-		for _, t := range native {
-			if !seen[t] {
-				seen[t] = true
-				tools = append(tools, t)
-			}
-		}
-	}
-	return tools, unmapped
+	return translateTools(profile, agyToolsByBase)
 }
 
 // renderAgyAgentFile renders the agent file: frontmatter agy reads — name,
