@@ -574,12 +574,10 @@ fi
 # with Claude and OpenCode already present — printed "codex not found" and
 # never asked. roleDefaultCLI in bus/provider.go sends build, test, watch,
 # review, analyze and research to Codex (Claude when codex is absent) and every
-# other role to Claude, so Claude and Codex default to yes. OpenCode defaults
-# to no: no default role uses it, and an unattended run installs nothing unused.
-#
-# Gemini is deliberately absent from this catalogue: ResolveProvider in
-# bus/provider.go has no Gemini backend and falls through to Claude, so an
-# agent configured for it would silently launch Claude instead.
+# other role to Claude, so Claude and Codex default to yes. OpenCode, Antigravity
+# CLI (agy) and Gemini CLI default to no: no default role uses them, and an
+# unattended run installs nothing unused. agy signs in with `agy login`; gemini
+# needs GEMINI_API_KEY, since personal Google sign-in no longer works in it.
 # ─────────────────────────────────────────────────────────────────────────────
 
 provider_label() {
@@ -587,6 +585,8 @@ provider_label() {
     claude)   printf 'Claude Code' ;;
     opencode) printf 'OpenCode' ;;
     codex)    printf 'Codex CLI' ;;
+    agy)      printf 'Antigravity CLI' ;;
+    gemini)   printf 'Gemini CLI' ;;
   esac
 }
 
@@ -595,6 +595,8 @@ provider_desc() {
     claude)   printf 'recommended — full hook support' ;;
     opencode) printf 'optional — no role uses it by default' ;;
     codex)    printf 'default for build/test/watch/review/analyze/research' ;;
+    agy)      printf 'optional — signs in with agy login' ;;
+    gemini)   printf 'optional — needs GEMINI_API_KEY' ;;
   esac
 }
 
@@ -603,6 +605,8 @@ provider_installed() {
     claude)   $use_claude ;;
     opencode) $use_opencode ;;
     codex)    $use_codex ;;
+    agy)      $use_agy ;;
+    gemini)   $use_gemini ;;
     *)        false ;;
   esac
 }
@@ -711,6 +715,13 @@ verify_claude() {
   if $from_npm; then allow_claude_scripts; fi
 }
 
+# agy_present — true when an agy binary is on PATH or at its installer's
+# default location, ~/.local/bin/agy. The Homebrew cask is antigravity-cli;
+# the antigravity cask is the desktop app and never installs agy.
+agy_present() {
+  command -v agy >/dev/null 2>&1 || [ -x "$HOME/.local/bin/agy" ]
+}
+
 # install_provider <key> — install one AI CLI, preferring its native installer
 # and falling back to Homebrew. Sets the matching use_* flag and returns 0 on
 # success; on failure names the manual command and returns 1 so the caller can
@@ -760,6 +771,40 @@ install_provider() {
       warn "Auto-install failed — install manually:"
       note "npm install -g @openai/codex"
       ;;
+    agy)
+      # pipefail and agy_present: a failed download piped into bash exits 0.
+      if run_spinner "Installing Antigravity CLI..." bash -c 'set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash' \
+          && agy_present; then
+        ok "Antigravity CLI installed"; use_agy=true
+      elif run_logged "brew install --cask antigravity-cli" brew install --cask antigravity-cli && agy_present; then
+        ok "Antigravity CLI installed via Homebrew"; use_agy=true
+      else
+        warn "Auto-install failed — install manually:"
+        note "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        note "see $INSTALL_LOG for the failure reason"
+        return 1
+      fi
+      case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH" || true ;;
+      esac
+      note "Sign in before launching an agy agent: agy login"
+      return 0
+      ;;
+    gemini)
+      if run_spinner "Installing Gemini CLI..." npm install -g @google/gemini-cli; then
+        ok "Gemini CLI installed"; use_gemini=true
+      elif run_logged "brew install gemini-cli" brew install gemini-cli; then
+        ok "Gemini CLI installed via Homebrew"; use_gemini=true
+      else
+        warn "Auto-install failed — install manually:"
+        note "npm install -g @google/gemini-cli"
+        note "see $INSTALL_LOG for the failure reason"
+        return 1
+      fi
+      note "gemini needs GEMINI_API_KEY — personal Google sign-in no longer works in it"
+      return 0
+      ;;
   esac
   note "see $INSTALL_LOG for the failure reason"
   return 1
@@ -775,6 +820,8 @@ echo ""
 use_claude=false
 use_opencode=false
 use_codex=false
+use_agy=false
+use_gemini=false
 
 # --- Claude Code ---
 if command -v claude >/dev/null 2>&1; then
@@ -819,8 +866,33 @@ else
   fi
 fi
 
+# --- Antigravity CLI — its installer's default location is ~/.local/bin ---
+if [ -x "$HOME/.local/bin/agy" ] && [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+if command -v agy >/dev/null 2>&1; then
+  row "$C_OK" "✓" "agy" "$(version_of "$(agy --version 2>/dev/null || echo '')")"
+  use_agy=true
+else
+  row "$C_DIM" "·" "agy" "not found"
+  if ask "Install Antigravity CLI? ($(provider_desc agy))" N; then
+    install_provider agy || true
+  fi
+fi
+
+# --- Gemini CLI ---
+if command -v gemini >/dev/null 2>&1; then
+  row "$C_OK" "✓" "gemini" "$(version_of "$(gemini --version 2>/dev/null || echo '')")"
+  use_gemini=true
+else
+  row "$C_DIM" "·" "gemini" "not found"
+  if ask "Install Gemini CLI? ($(provider_desc gemini))" N; then
+    install_provider gemini || true
+  fi
+fi
+
 echo ""
-if ! $use_claude && ! $use_opencode && ! $use_codex; then
+if ! $use_claude && ! $use_opencode && ! $use_codex && ! $use_agy && ! $use_gemini; then
   fail "At least one AI CLI provider is required. Re-run and select a provider."
 fi
 
@@ -832,7 +904,7 @@ step "Default provider"
 # doubles as the discovery path for one the user does not have yet. Numbering is
 # fixed — option 2 is always OpenCode — so it never shifts with what happens to
 # be present. Choosing a missing provider offers to install it on the spot.
-PROVIDER_KEYS=(claude opencode codex)
+PROVIDER_KEYS=(claude opencode codex agy gemini)
 
 # The default is the first provider actually present. The previous menu always
 # defaulted to option 1 (claude) even when claude was the one provider missing,
@@ -852,10 +924,10 @@ idx=0
 for key in "${PROVIDER_KEYS[@]}"; do
   idx=$((idx + 1))
   if provider_installed "$key"; then
-    printf '    %s%s%s  %-12s %s(%s)%s\n' \
+    printf '    %s%s%s  %-16s %s(%s)%s\n' \
       "$C_KEY" "$idx" "$NC" "$(provider_label "$key")" "$C_DIM" "$(provider_desc "$key")" "$NC"
   else
-    printf '    %s%s%s  %-12s %s(%s)%s  %s· not installed%s\n' \
+    printf '    %s%s%s  %-16s %s(%s)%s  %s· not installed%s\n' \
       "$C_KEY" "$idx" "$NC" "$(provider_label "$key")" "$C_DIM" "$(provider_desc "$key")" "$NC" "$C_WARN" "$NC"
   fi
 done
@@ -874,7 +946,7 @@ while true; do
   esac
   if [ -z "$chosen" ]; then
     $INTERACTIVE || break
-    warn "Enter 1, 2, or 3."
+    warn "Enter a number from 1 to ${#PROVIDER_KEYS[@]}."
     continue
   fi
   if provider_installed "$chosen"; then
@@ -1186,6 +1258,21 @@ if $use_codex; then
   fi
 fi
 
+# --- Antigravity CLI auth: Google sign-in, never an API key ---
+if $use_agy; then
+  note "Antigravity CLI — sign in before launching an agy agent: agy login"
+fi
+
+# --- Gemini CLI auth: API key only — personal Google sign-in no longer works ---
+if $use_gemini; then
+  if [ -n "${GEMINI_API_KEY:-}" ] || { [ -f "$CONFIG_FILE" ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?GEMINI_API_KEY=' "$CONFIG_FILE"; }; then
+    ok "Gemini CLI — GEMINI_API_KEY found"
+  else
+    warn "Gemini CLI — no GEMINI_API_KEY; gemini agents stop at its sign-in menu until it is set"
+    note "export GEMINI_API_KEY=...   or add it to $CONFIG_FILE"
+  fi
+fi
+
 # --- Default provider in the muxcode config ---
 if [ -f "$CONFIG_FILE" ]; then
   # Matches the commented form too. The generated config ships the setting
@@ -1195,7 +1282,7 @@ if [ -f "$CONFIG_FILE" ]; then
   if grep -qE '^[[:space:]]*#?[[:space:]]*MUXCODE_AGENT_CLI=' "$CONFIG_FILE"; then
     ok "MUXCODE_AGENT_CLI already present in config"
   else
-    printf '\n# Default AI CLI provider (claude, opencode, codex, local).\n# Uncomment to force all roles to a single provider:\n# MUXCODE_AGENT_CLI=%s\n' "$default_cli" >> "$CONFIG_FILE"
+    printf '\n# Default AI CLI provider (claude, opencode, codex, agy, gemini, local).\n# Uncomment to force all roles to a single provider:\n# MUXCODE_AGENT_CLI=%s\n' "$default_cli" >> "$CONFIG_FILE"
     ok "Added commented MUXCODE_AGENT_CLI=$default_cli to config"
   fi
 else
@@ -1546,12 +1633,14 @@ echo ""
 $use_claude   && row "$C_OK" "✓" "Claude Code" "$([ "$default_cli" = claude ]   && echo 'default' || echo 'available')"
 $use_opencode && row "$C_OK" "✓" "OpenCode"    "$([ "$default_cli" = opencode ] && echo 'default' || echo 'available')"
 $use_codex    && row "$C_OK" "✓" "Codex CLI"   "$([ "$default_cli" = codex ]    && echo 'default' || echo 'available')"
+$use_agy      && row "$C_OK" "✓" "Antigravity CLI" "$([ "$default_cli" = agy ] && echo 'default' || echo 'available')"
+$use_gemini   && row "$C_OK" "✓" "Gemini CLI"  "$([ "$default_cli" = gemini ]   && echo 'default' || echo 'available')"
 
 echo ""
 printf '  %sNext steps%s\n' "$BOLD" "$NC"
 printf '    %s1%s  Launch a session      %smuxcode%s\n'                       "$C_KEY" "$NC" "$C_DIM" "$NC"
 printf '    %s2%s  Edit config           %s$EDITOR ~/.config/muxcode/config%s\n' "$C_KEY" "$NC" "$C_DIM" "$NC"
-if $use_opencode || $use_codex; then
+if $use_opencode || $use_codex || $use_agy || $use_gemini; then
   printf '    %s3%s  Per-role provider     %sMUXCODE_BUILD_CLI=opencode muxcode%s\n' "$C_KEY" "$NC" "$C_DIM" "$NC"
 fi
 echo ""

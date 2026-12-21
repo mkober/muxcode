@@ -182,7 +182,7 @@ helpers_to=$(( $(grep -n '^# install_provider <key>' "$INSTALL" | cut -d: -f1) -
 # Starts at the use_* initialisation, not at the Claude comment, so the
 # extracted region is self-contained under set -u.
 body_from=$(grep -n '^use_claude=false' "$INSTALL" | cut -d: -f1)
-body_to=$(( $(grep -n '^if ! \$use_claude && ! \$use_opencode && ! \$use_codex; then' "$INSTALL" | cut -d: -f1) - 1 ))
+body_to=$(( $(grep -n '^if ! \$use_claude && ! \$use_opencode && ! \$use_codex && ! \$use_agy && ! \$use_gemini; then' "$INSTALL" | cut -d: -f1) - 1 ))
 
 PROV_DIR="$(mktemp -d)"
 mkdir -p "$PROV_DIR/home"
@@ -214,6 +214,8 @@ offers_when() {
         Install*Claude*)   echo "OFFER claude" ;;
         Install*OpenCode*) echo "OFFER opencode" ;;
         Install*Codex*)    echo "OFFER codex" ;;
+        Install*Antigravity*) echo "OFFER agy" ;;
+        Install*Gemini*)   echo "OFFER gemini" ;;
       esac
       return 1
     }
@@ -222,14 +224,16 @@ offers_when() {
   ' | awk '/^OFFER /{print $2}' | sort | tr '\n' ' ' | sed 's/ *$//'
 }
 
-check "$(offers_when claude opencode)" "codex" \
-  "codex offered when claude+opencode already present"
-check "$(offers_when claude)" "codex opencode" \
-  "opencode+codex offered when only claude present"
-check "$(offers_when)" "claude codex opencode" \
-  "all three offered on a bare machine"
-check "$(offers_when claude opencode codex)" "" \
-  "nothing offered when all three present"
+check "$(offers_when claude opencode agy gemini)" "codex" \
+  "codex offered when claude+opencode+agy+gemini already present"
+check "$(offers_when claude agy gemini)" "codex opencode" \
+  "opencode+codex offered when claude+agy+gemini present"
+check "$(offers_when claude opencode codex)" "agy gemini" \
+  "agy+gemini offered when the other three are present"
+check "$(offers_when)" "agy claude codex gemini opencode" \
+  "all five offered on a bare machine"
+check "$(offers_when claude opencode codex agy gemini)" "" \
+  "nothing offered when all five present"
 
 # installs_unattended — echoes the providers an unattended (-y) run installs on
 # a bare machine, sorted, through the installer's real ask(). Codex must be
@@ -256,7 +260,7 @@ installs_unattended() {
 }
 
 check "$(installs_unattended)" "claude codex" \
-  "unattended run installs claude+codex (default roles need codex), not opencode"
+  "unattended run installs claude+codex (default roles need codex), not opencode, agy or gemini"
 
 rm -rf "$PROV_DIR"
 
@@ -458,6 +462,64 @@ else
 fi
 
 rm -rf "$HK_DIR"
+
+# --- 10. A failed agy download falls back to Homebrew -------------------------
+# Sources the real agy_present and install_provider with fake curl and brew at
+# the boundary. Regression: `curl ... | bash` with no pipefail exits 0 when the
+# download fails (bash runs an empty script), so the installer reported agy
+# installed and never tried the Homebrew fallback.
+
+AG_DIR="$(mktemp -d)"
+ag_from=$(grep -n '^agy_present() {' "$INSTALL" | cut -d: -f1)
+ag_to=$(awk -v s="$ag_from" 'NR > s && /^}/ { print NR; exit }' "$INSTALL")
+ip_from=$(grep -n '^install_provider() {' "$INSTALL" | cut -d: -f1)
+ip_to=$(awk -v s="$ip_from" 'NR > s && /^}/ { print NR; exit }' "$INSTALL")
+{ sed -n "${ag_from},${ag_to}p" "$INSTALL"; sed -n "${ip_from},${ip_to}p" "$INSTALL"; } > "$AG_DIR/helpers.sh"
+
+mkdir -p "$AG_DIR/bin"
+cat > "$AG_DIR/bin/curl" <<'EOF'
+#!/bin/sh
+echo "curl" >> "$AG_LOG"
+case "$FAKE_CURL" in
+  fail)  exit 22 ;;
+  empty) exit 0 ;;
+  ok)    printf 'mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\\n" > "$HOME/.local/bin/agy"; chmod +x "$HOME/.local/bin/agy"\n' ;;
+esac
+EOF
+chmod +x "$AG_DIR/bin/curl"
+
+# agy_case <curl: fail|empty|ok> <brew: ok|fail> — prints rc, use_agy and the
+# boundary calls made, in order.
+agy_case() {
+  rm -rf "$AG_DIR/home" "$AG_DIR/brewbin"; mkdir -p "$AG_DIR/home" "$AG_DIR/brewbin"; : > "$AG_DIR/log"
+  PATH="$AG_DIR/bin:$AG_DIR/brewbin:/usr/bin:/bin" HOME="$AG_DIR/home" AG_LOG="$AG_DIR/log" AG_DIR="$AG_DIR" \
+    FAKE_CURL="$1" FAKE_BREW="$2" AG_HELPERS="$AG_DIR/helpers.sh" "$PROV_BASH" -c '
+      set -euo pipefail
+      INSTALL_LOG=/dev/null; use_agy=false
+      ok() { :; }; warn() { :; }; note() { :; }
+      run_spinner() { shift; "$@"; }
+      run_logged()  { shift; "$@"; }
+      brew() {
+        echo "brew $*" >> "$AG_LOG"
+        [ "$FAKE_BREW" = ok ] || return 1
+        printf "#!/bin/sh\n" > "$AG_DIR/brewbin/agy"; chmod +x "$AG_DIR/brewbin/agy"
+      }
+      . "$AG_HELPERS"
+      install_provider agy && rc=0 || rc=1
+      echo "rc=$rc use_agy=$use_agy calls=$(tr "\n" "," < "$AG_LOG")"
+    ' 2>/dev/null
+}
+
+check "$(agy_case fail ok)" "rc=0 use_agy=true calls=curl,brew install --cask antigravity-cli," \
+  "install_provider agy: failed download falls back to brew"
+check "$(agy_case empty ok)" "rc=0 use_agy=true calls=curl,brew install --cask antigravity-cli," \
+  "install_provider agy: a script that installs no agy falls back to brew"
+check "$(agy_case fail fail)" "rc=1 use_agy=false calls=curl,brew install --cask antigravity-cli," \
+  "install_provider agy: both roads fail → failure, use_agy stays false"
+check "$(agy_case ok fail)" "rc=0 use_agy=true calls=curl," \
+  "install_provider agy: working vendor script → no brew (negative control)"
+
+rm -rf "$AG_DIR"
 
 # --- Summary ----------------------------------------------------------------
 echo ""

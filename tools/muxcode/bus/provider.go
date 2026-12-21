@@ -78,7 +78,7 @@ func captureInjectionTarget(session, target, role string) (string, error) {
 		LogLifecycle(session, "warn", "notify", "injection-refused", role+": codex self-update in progress, last line: "+last)
 		return content, fmt.Errorf("%s: pane shows a codex self-update (last line %q), not a live agent: %w", role, last, ErrInjectionSkipped)
 	}
-	if last, shell := paneEndsAtShellPrompt(content); shell {
+	if last, shell := paneEndsAtShellPrompt(content); shell && !agentOwnsPromptLine(target, role, last) {
 		LogLifecycle(session, "warn", "notify", "injection-refused", role+": pane ends at a shell prompt: "+last)
 		return content, fmt.Errorf("%s: pane ends at a shell prompt (%q), not an agent: %w", role, last, ErrInjectionSkipped)
 	}
@@ -91,6 +91,21 @@ func captureInjectionTarget(session, target, role string) (string, error) {
 		return content, fmt.Errorf("%s: pane at the folder-trust prompt, accepted; injection deferred: %w", role, ErrInjectionSkipped)
 	}
 	return content, nil
+}
+
+// agentOwnsPromptLine reports whether a last line that reads as a shell prompt
+// is role's own agent composer instead. agy and gemini draw a bare ">" (MUX-017),
+// which hasShellPromptSuffix cannot tell from sh's, so the line alone never
+// decides: it must equal the provider's IdlePromptChar exactly and the pane's
+// foreground process must be readable and not a shell. A Claude ❯ never
+// reaches here; Codex, OpenCode and local declare no prompt.
+func agentOwnsPromptLine(target, role, line string) bool {
+	prompt := ResolveProvider(role).IdlePromptChar()
+	if prompt == "" || line != prompt {
+		return false
+	}
+	shell, cmd, err := paneForegroundIsShell(target)
+	return err == nil && cmd != "" && !shell
 }
 
 // paneEndsAtShellPrompt reports whether a capture's last non-blank line is a
@@ -222,6 +237,10 @@ func ResolveProvider(role string) Provider {
 		return &CodexProvider{hooks: CodexHooksActive(BusSession(), role)}
 	case "local":
 		return &LocalProvider{}
+	case "agy":
+		return &AntigravityProvider{}
+	case "gemini":
+		return &GeminiProvider{}
 	default:
 		return &ClaudeCodeProvider{}
 	}

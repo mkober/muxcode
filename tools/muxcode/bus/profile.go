@@ -264,6 +264,13 @@ func ResolveTools(role string) []string {
 	return resolveProfile(cfg, profile)
 }
 
+// RoleCdPrefix reports whether a role's profile admits a leading `cd <dir> &&`
+// before its Bash commands.
+func RoleCdPrefix(role string) bool {
+	profile, ok := Config().ToolProfiles[resolveRoleAlias(role)]
+	return ok && profile.CdPrefix
+}
+
 // RoleBashTimeout returns the bash timeout in seconds for a role.
 // Returns 0 if the role has no custom timeout (caller should use default).
 func RoleBashTimeout(role string) int {

@@ -701,7 +701,24 @@ const (
 	PaneIdle                            // Agent at ❯ prompt (ready)
 	PaneApprovalPrompt                  // Agent parked mid-turn asking to run a command
 	PaneUpdatePrompt                    // Codex self-update prompt; Enter installs and exits
+	PaneBlockedPrompt                   // startup screen only a person answers (sign-in); reported, never typed into
 )
+
+// startupReporter is a provider whose pane can stop at a startup screen
+// muxcode never answers (PaneBlockedPrompt); it tells edit what the person
+// must do.
+type startupReporter interface {
+	reportBlockedStartup(session, role, content string)
+}
+
+// reportBlockedStartup hands a PaneBlockedPrompt pane to its provider's
+// reporter and logs it under source; nothing is typed into the pane.
+func reportBlockedStartup(session, source, role string, provider Provider, content string) {
+	if r, ok := provider.(startupReporter); ok {
+		r.reportBlockedStartup(session, role, content)
+	}
+	LogLifecycle(session, "warn", source, "startup-blocked", role)
+}
 
 // ClassifyPane determines the state of an agent pane from its captured content.
 // Delegates to ClaudeCodeProvider as the default implementation.
@@ -760,6 +777,10 @@ func AutoAccept(session string, windows []string) {
 			case PaneBypassPrompt:
 				provider.AcceptStartup(session, pane, state)
 				LogLifecycle(session, "info", "auto-accept", "bypass-prompt", win)
+				accepted[win] = true
+
+			case PaneBlockedPrompt:
+				reportBlockedStartup(session, "auto-accept", win, provider, content)
 				accepted[win] = true
 
 			case PaneIdle:

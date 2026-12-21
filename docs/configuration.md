@@ -192,7 +192,7 @@ Each agent window independently resolves its AI CLI provider. A single session c
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MUXCODE_AGENT_CLI` | (unset) | Session-wide provider (`claude`, `opencode`, `codex`, or `local`). Set, it wins over every role's built-in default — `MUXCODE_AGENT_CLI=claude` moves the six Codex-default roles to Claude |
+| `MUXCODE_AGENT_CLI` | (unset) | Session-wide provider (`claude`, `opencode`, `codex`, `agy`, `gemini` or `local`). Set, it wins over every role's built-in default — `MUXCODE_AGENT_CLI=claude` moves the six Codex-default roles to Claude |
 | `MUXCODE_{ROLE}_CLI` | (unset) | Per-role override (e.g. `MUXCODE_BUILD_CLI=opencode`, `MUXCODE_COMMIT_CLI=local`, `MUXCODE_ANALYZE_CLI=codex`) |
 
 Resolution order (first non-empty wins):
@@ -210,6 +210,37 @@ Built-in defaults (`roleDefaultCLI`, `bus/provider.go`, 2026-12-08):
 | every other role (`edit`, `auto`, `plan`, `docs`, `commit`, `deploy`, `run`, `serve`, `api`, `pr-read`, `webhook`) | `claude` |
 
 OpenCode and `local` are opt-in only; OpenCode is no longer any role's default (the prompt role's backend, [Prompt-agent backend](#prompt-agent-backend), is a separate setting and unchanged). `commit`, `deploy`, `run` and `serve` stay on Claude because a default must hold in both Codex sandbox modes, and under `MUXCODE_CODEX_SANDBOX=workspace-write` Codex refuses `.git` writes, the ssh-agent and Docker sockets and `~/.aws`.
+
+### Antigravity CLI and Gemini CLI
+
+Opt-in providers (MUX-017), never a role default. Select one per role with `MUXCODE_{ROLE}_CLI=agy` or `gemini`, or session-wide with `MUXCODE_AGENT_CLI`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MUXCODE_{ROLE}_CLI` | (unset) | `agy` or `gemini` puts that role on the CLI |
+| `MUXCODE_{ROLE}_MODEL` | (unset) | Per-role model, shared across providers; wins over the two below |
+| `MUXCODE_AGY_MODEL` | (unset) | Model for every `agy` role. Unset leaves `agy` on the account's own default |
+| `MUXCODE_GEMINI_MODEL` | `gemini-2.5-flash` | Model for every `gemini` role. The default id is unverified |
+| `GEMINI_API_KEY` | (unset) | Required for `gemini`: personal Google sign-in no longer works in it. Without it a `gemini` agent stops at its sign-in menu, which muxcode reports to edit and never answers. `agy` does not use it — it signs in with `agy login` |
+
+`install.sh` lists both, each defaulting to **N**:
+
+| CLI | Install | Fallback | Notes |
+|-----|---------|----------|-------|
+| `agy` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `brew install --cask antigravity-cli` — never the `antigravity` cask, which is the desktop app | Adds `~/.local/bin` to `PATH` when `agy` is there; notes `agy login` |
+| `gemini` | `npm install -g @google/gemini-cli` | `brew install gemini-cli` | Warns when no `GEMINI_API_KEY` is in the environment or the config file |
+
+The installer's default-provider menu has five entries: `claude`, `opencode`, `codex`, `agy`, `gemini`.
+
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/completed/MUX-017-gemini-cli-provider.md)):
+
+| Fact | Status |
+|------|--------|
+| `agy` hook payload shapes, its transcript format, `stepIdx` equal to the result step's index, `exit_code` present only in the transcript, and the `PostToolUse` then `PreInvocation` timing | Measured live against `agy` 1.6.x |
+| `agy`'s idle prompt, footer, sign-in and trust screens; a transcript with several tool calls in one response | Not measured — built from documentation and tested against constructed panes and transcripts |
+| Every `gemini` value: hook stdin shape, exit code 2 blocking a call, the idle prompt, `/compress`, the model ids, `--skip-trust` | Not measured — built from the Gemini CLI documentation and tested against a stub; no `GEMINI_API_KEY` was available |
+
+The spec's post-merge checks close these: one live `agy` agent end to end, the real guard refusing a prohibited command, a witnessed history row in an interactive session, the `agy` TUI against a captured pane, several `agy` roles in one checkout, and for `gemini` a live agent, its hook shape and exit code, idle prompt, compaction command, model names and transcript format.
 
 ### Codex model selection
 

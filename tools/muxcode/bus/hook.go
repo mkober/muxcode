@@ -30,6 +30,10 @@ import (
 // both its status line and its output, with no tool_response (MUX-204). It is
 // kept raw because every hook returns silently on a parse error, the guard
 // included: a non-string `error` on some other event must not fail the parse.
+//
+// Dialect is DialectAgy or DialectGemini for an event folded in from that
+// CLI's shape, "" for Claude and Codex; Agy carries agy's turn context, and
+// NativeTool a gemini event's tool name before normalization.
 type ToolEvent struct {
 	HookEventName string          `json:"hook_event_name,omitempty"`
 	ToolName      string          `json:"tool_name,omitempty"`
@@ -44,6 +48,10 @@ type ToolEvent struct {
 	Prompt               string `json:"prompt,omitempty"`
 	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
 	StopHookActive       bool   `json:"stop_hook_active,omitempty"`
+	// agy and gemini event context — see the type doc.
+	Dialect    string      `json:"-"`
+	Agy        *AgyContext `json:"-"`
+	NativeTool string      `json:"-"`
 	// exitCode memoizes GetExitCode: the Codex path reads the transcript.
 	exitCode *string
 }
@@ -51,7 +59,8 @@ type ToolEvent struct {
 // ToolInput holds the input fields of a tool event.
 //
 // Content carries Write's whole-file payload where Edit sends NewString, so a
-// check that reads only one of the two silently skips half the writes. Patch
+// check that reads only one of the two silently skips half the writes;
+// OldString is the text an Edit replaces. Patch
 // and PatchPaths are filled for a Codex apply_patch call, and FilePath then
 // mirrors the first patched path so file guards and the analyze hook read one
 // field for both dialects.
@@ -63,6 +72,7 @@ type ToolInput struct {
 	Description     string          `json:"description,omitempty"`
 	FilePath        string          `json:"file_path,omitempty"`
 	NotebookPath    string          `json:"notebook_path,omitempty"`
+	OldString       string          `json:"old_string,omitempty"`
 	NewString       string          `json:"new_string,omitempty"`
 	Content         string          `json:"content,omitempty"`
 	RunInBackground json.RawMessage `json:"-"`
@@ -78,6 +88,7 @@ func (ti *ToolInput) UnmarshalJSON(data []byte) error {
 		Description     string          `json:"description"`
 		FilePath        string          `json:"file_path"`
 		NotebookPath    string          `json:"notebook_path"`
+		OldString       string          `json:"old_string"`
 		NewString       string          `json:"new_string"`
 		Content         string          `json:"content"`
 		RunInBackground json.RawMessage `json:"run_in_background"`
@@ -90,6 +101,7 @@ func (ti *ToolInput) UnmarshalJSON(data []byte) error {
 		Description:     raw.Description,
 		FilePath:        raw.FilePath,
 		NotebookPath:    raw.NotebookPath,
+		OldString:       raw.OldString,
 		NewString:       raw.NewString,
 		Content:         raw.Content,
 		RunInBackground: raw.RunInBackground,
@@ -125,12 +137,18 @@ func isShellBinary(p string) bool {
 	return false
 }
 
-// ParseToolEvent parses a JSON tool event from raw bytes, in either dialect.
+// ParseToolEvent parses a JSON tool event from raw bytes in any dialect —
+// Claude, Codex, agy (parseAgyEvent) or gemini (normalizeGemini) — into the
+// Claude shape: Claude tool names and Claude input fields.
 func ParseToolEvent(data []byte) (*ToolEvent, error) {
+	if IsAgyHookPayload(data) {
+		return parseAgyEvent(data)
+	}
 	var ev ToolEvent
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return nil, err
 	}
+	ev.normalizeGemini()
 	ev.normalizeCodex()
 	return &ev, nil
 }
@@ -954,7 +972,8 @@ func nonEmptyLines(s string) []string {
 // ancestor, so it never tells an observed row from a forged one (MUX-185 D4).
 // ToolUseID and TranscriptPath are copied from the hook payload where it
 // supplies them (Claude, hook-road Codex) and name the provider transcript
-// record a reader corroborates a hook row against.
+// record a reader corroborates a hook row against; an agy row names its
+// record by TranscriptPath and StepIdx instead (ToolEvent.historyWitness).
 type HookHistoryEntry struct {
 	TS          int64  `json:"ts"`
 	Command     string `json:"command"`
@@ -978,6 +997,7 @@ type HookHistoryEntry struct {
 	// The transcript witness — see the type doc.
 	ToolUseID      string `json:"tool_use_id,omitempty"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
+	StepIdx        *int   `json:"step_idx,omitempty"`
 }
 
 // WriteHookHistory appends a history entry to a JSONL file with file-level locking
@@ -1181,6 +1201,7 @@ func ProcessBashHook(session, role string, ev *ToolEvent) HookBashResult {
 	}
 
 	observed := func() HookHistoryEntry {
+		toolUseID, transcript, step := ev.historyWitness()
 		return HookHistoryEntry{
 			TS:             ts,
 			Command:        command,
@@ -1189,8 +1210,9 @@ func ProcessBashHook(session, role string, ev *ToolEvent) HookBashResult {
 			Outcome:        outcome,
 			Output:         output,
 			Actor:          BusActorVerified(),
-			ToolUseID:      ev.ToolUseID,
-			TranscriptPath: ev.TranscriptPath,
+			ToolUseID:      toolUseID,
+			TranscriptPath: transcript,
+			StepIdx:        step,
 		}
 	}
 
@@ -1451,7 +1473,21 @@ func CheckEditGuard(command string) *GuardDecision {
 // patched second is refused as surely as one patched first. Both roads carry
 // the never-author rule for build, test and review (MUX-157): a file-tool path
 // through CheckSourceWriteGuard, a shell write through CheckSourceShellWriteGuard.
+// A gemini call those rules pass is then held to the role's tool profile
+// (CheckGeminiToolProfile) — last, so a refusal a named rule makes keeps its
+// reason and its role-write-refused path.
 func GuardDecisionFor(role string, ev *ToolEvent) *GuardDecision {
+	d := guardRuleDecision(role, ev)
+	if d != nil && d.Blocked {
+		return d
+	}
+	if p := CheckGeminiToolProfile(role, ev); p != nil {
+		return p
+	}
+	return d
+}
+
+func guardRuleDecision(role string, ev *ToolEvent) *GuardDecision {
 	if d := CheckAtlassianMCPGuard(role, ev.ToolName); d != nil && d.Blocked {
 		return d
 	}

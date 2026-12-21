@@ -30,6 +30,11 @@ import (
 // Facts parsed from a transcript are cached by canonical path plus id, never a
 // row's acceptance, so every row is compared against them on every read. A
 // miss is cached with the file's size and re-scanned once the file grows.
+//
+// An agy transcript call carries no id (MUX-017 M3): an agy row names its
+// record by step_idx, the step_index of the call's result step, and the
+// command is read from the PLANNER_RESPONSE that issued it (readAgyStep). A
+// gemini row names no witness and stays evidence of last resort.
 
 // witnessKind names which provider's transcript format a path holds.
 type witnessKind int
@@ -38,7 +43,29 @@ const (
 	witnessNone witnessKind = iota
 	witnessClaude
 	witnessCodex
+	witnessAgy
 )
+
+// historyWitness returns the witness a hook row records for ev: an agy call's
+// transcript and result step, nothing for gemini, and the payload's
+// tool_use_id and transcript_path for every other provider.
+func (ev *ToolEvent) historyWitness() (toolUseID, transcript string, step *int) {
+	switch ev.Dialect {
+	case DialectGemini:
+		return "", "", nil
+	case DialectAgy:
+		if ev.Agy == nil || !ev.Agy.HasStep {
+			return "", "", nil
+		}
+		s := ev.Agy.StepIdx
+		return "", ev.TranscriptPath, &s
+	}
+	return ev.ToolUseID, ev.TranscriptPath, nil
+}
+
+// agyTranscriptRoot is where agy writes conversation transcripts under the
+// home directory, as brain/<conversationId>/transcript_full.jsonl (measured).
+var agyTranscriptRoot = filepath.Join(".gemini", "antigravity-cli", "brain")
 
 // witnessFacts is what a transcript records about one tool call.
 type witnessFacts struct {
@@ -77,6 +104,7 @@ func transcriptRoots() map[string]witnessKind {
 	if home, err := os.UserHomeDir(); err == nil {
 		add(filepath.Join(home, ".claude", "projects"), witnessClaude)
 		add(filepath.Join(home, ".codex", "sessions"), witnessCodex)
+		add(filepath.Join(home, agyTranscriptRoot), witnessAgy)
 	}
 	return roots
 }
@@ -108,23 +136,31 @@ func locateWitness(path string) (string, witnessKind, string) {
 }
 
 // corroborateHookRow returns "" when a hook row's witness confirms it, else
-// the reason it does not.
+// the reason it does not. A row's witness is a tool_use_id, or for agy a
+// step_idx, and must match the provider whose root holds its transcript.
 func corroborateHookRow(e ConsoleEntry) string {
-	if e.ToolUseID == "" || e.TranscriptPath == "" {
+	id, label := e.ToolUseID, "tool_use_id"
+	if e.StepIdx != nil {
+		id, label = strconv.Itoa(*e.StepIdx), fmt.Sprintf("step %d", *e.StepIdx)
+	}
+	if id == "" || e.TranscriptPath == "" {
 		return reasonNoWitness
 	}
 	canon, kind, reason := locateWitness(e.TranscriptPath)
 	if reason != "" {
 		return reason
 	}
-	facts := witnessFactsFor(kind, canon, e.ToolUseID)
+	if (e.StepIdx != nil) != (kind == witnessAgy) {
+		return fmt.Sprintf("%s does not name a record in this provider's transcript", label)
+	}
+	facts := witnessFactsFor(kind, canon, id)
 	switch {
 	case !facts.found:
-		return "tool_use_id not in transcript"
-	case facts.command != e.Command:
-		return "command differs from transcript"
+		return label + " not in transcript"
 	case facts.exitCode == "":
 		return "call not final in transcript: " + facts.nonFinal
+	case facts.command != e.Command:
+		return "command differs from transcript"
 	case facts.exitCode != rowExitCode(e):
 		return fmt.Sprintf("exit code %s, transcript says %s", rowExitCode(e), facts.exitCode)
 	case e.Outcome != HookOutcome(facts.exitCode):
@@ -161,6 +197,8 @@ func witnessFactsFor(kind witnessKind, canon, id string) witnessFacts {
 		facts = scanClaudeWitness(canon, id)
 	case witnessCodex:
 		facts = scanCodexWitness(canon, id)
+	case witnessAgy:
+		facts = scanAgyWitness(canon, id)
 	}
 	witnessCache.Lock()
 	witnessCache.m[key] = cachedWitness{facts: facts, size: info.Size()}
@@ -321,6 +359,33 @@ func scanCodexWitness(path, id string) witnessFacts {
 	return facts
 }
 
+// scanAgyWitness reads an agy transcript through readAgyStep, the lookup that
+// resolved the call: the step at step_index id must be a GENERIC result with
+// status DONE and an exit_code, issued by a run_command call of the
+// PLANNER_RESPONSE before it, whose CommandLine is the command.
+func scanAgyWitness(path, id string) witnessFacts {
+	step, err := strconv.Atoi(id)
+	if err != nil {
+		return witnessFacts{}
+	}
+	s := readAgyStep(path, step)
+	facts := witnessFacts{found: s.found, command: s.command}
+	switch {
+	case !s.found:
+	case !s.result:
+		facts.nonFinal = fmt.Sprintf("step %d is a %s step, not a result", step, s.kind)
+	case s.callName != "run_command":
+		facts.nonFinal = fmt.Sprintf("step %d is not the result of a run_command call (issued by %q)", step, s.callName)
+	case s.status != "DONE":
+		facts.nonFinal = fmt.Sprintf("step %d status %q, not DONE", step, s.status)
+	case s.exitCode == "":
+		facts.nonFinal = fmt.Sprintf("step %d result has no exit_code", step)
+	default:
+		facts.exitCode = s.exitCode
+	}
+	return facts
+}
+
 // codexShellCommand reads a rollout's command: an argv whose last word is the
 // shell's -c string, or a bare string.
 func codexShellCommand(raw json.RawMessage) string {
@@ -346,7 +411,11 @@ var rejectedRows = struct {
 // once is refused identically on every later read.
 func logHistoryRowRejected(session, role string, e ConsoleEntry, reason string) {
 	file := HistoryPath(session, role)
-	key := fmt.Sprintf("%s\x00%d\x00%s\x00%s", file, e.TS, e.ToolUseID, reason)
+	step := -1
+	if e.StepIdx != nil {
+		step = *e.StepIdx
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%s\x00%d\x00%s", file, e.TS, e.ToolUseID, step, reason)
 	rejectedRows.Lock()
 	dup := rejectedRows.seen[key]
 	rejectedRows.seen[key] = true

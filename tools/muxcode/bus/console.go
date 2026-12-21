@@ -53,6 +53,7 @@ type ConsoleEntry struct {
 	// The transcript witness a hook row names (MUX-185) — see corroborateHookRow.
 	ToolUseID      string `json:"tool_use_id"`
 	TranscriptPath string `json:"transcript_path"`
+	StepIdx        *int   `json:"step_idx"`
 	// API-specific fields
 	Method       string `json:"method"`
 	URL          string `json:"url"`

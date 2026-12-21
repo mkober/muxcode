@@ -212,8 +212,9 @@ func runProvenancePath(session, toolUseID string) string {
 
 // RecordRunProvenance captures, at PreToolUse, what stands behind a test
 // invocation — an unanswered request (OpenRequestFor) and the graph run that
-// owns the role (GraphOwnsRunningSendNode) — keyed by its tool_use_id, for
-// TakeTestRunOrigin to read when the call completes.
+// owns the role (GraphOwnsRunningSendNode) — keyed by its ProvenanceKey (the
+// tool_use_id, or an agy call's id), for TakeTestRunOrigin to read when the
+// call completes.
 //
 // Both answers have to be taken before the command runs. Claude's `hook bash`
 // is async: a requested suite finishes, the agent replies — which marks the
@@ -229,7 +230,7 @@ func RecordRunProvenance(session, role string, ev *ToolEvent) {
 	if ev == nil || ev.ToolInput.Command == "" || ClassifyCommand(ev.ToolInput.Command) != CmdTest {
 		return
 	}
-	path := runProvenancePath(session, ev.ToolUseID)
+	path := runProvenancePath(session, ev.ProvenanceKey())
 	if path == "" {
 		return
 	}

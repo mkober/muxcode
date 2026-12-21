@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,10 +14,10 @@ import (
 )
 
 // Hook handles the "muxcode hook" subcommand.
-// Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record>
+// Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record|agy-resolve|normalize>
 func Hook(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record>\n")
+		fmt.Fprintf(os.Stderr, "Usage: muxcode hook <bash|scrub|guard|analyze|inbox-poll|stop|prompt-submit|comment-block|record|agy-resolve|normalize>\n")
 		os.Exit(1)
 	}
 
@@ -40,10 +41,53 @@ func Hook(args []string) {
 		hookCommentBlock()
 	case "record":
 		hookRecord()
+	case "agy-resolve":
+		hookAgyResolve()
+	case "normalize":
+		hookNormalize()
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown hook: %s\nAvailable: bash, scrub, guard, analyze, inbox-poll, stop, prompt-submit, comment-block, record\n", subcmd)
+		fmt.Fprintf(os.Stderr, "Unknown hook: %s\nAvailable: bash, scrub, guard, analyze, inbox-poll, stop, prompt-submit, comment-block, record, agy-resolve, normalize\n", subcmd)
 		os.Exit(1)
 	}
+}
+
+// hookAgyResolve is agy's PreInvocation and Stop hook: it resolves the role's
+// pending run_command calls whose result step is now in the transcript,
+// writing each one's history row and firing its chain (bus.ResolveAgyPending);
+// at Stop it also drops what is still unresolved. It always answers `{}` with
+// exit 0 — valid in both events' strict schemas, injecting nothing and
+// blocking no turn — on malformed input and on a panic too.
+func hookAgyResolve() {
+	defer fmt.Println(bus.AgyEmptyAnswer)
+	defer func() { _ = recover() }()
+	data, _ := io.ReadAll(os.Stdin)
+	session := hookSession()
+	if session == "" {
+		return
+	}
+	role := bus.BusRole()
+	event, conversation, cwd := bus.AgyTurn(data)
+	if cwd != "" {
+		_ = os.Chdir(cwd)
+	}
+	for _, ev := range bus.ResolveAgyPending(session, role, conversation, event == "Stop") {
+		runBashChain(session, role, ev)
+	}
+}
+
+// hookNormalize prints a tool event from any dialect in the Claude shape —
+// tool_name and tool_input's file_path, old_string, new_string, content and
+// command — so a hook script reads one shape and names no other dialect's
+// fields. Input it cannot parse is echoed unchanged.
+func hookNormalize() {
+	data, _ := io.ReadAll(os.Stdin)
+	ev, err := bus.ParseToolEvent(data)
+	if err != nil {
+		os.Stdout.Write(data)
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"hook_event_name": ev.HookEventName, "tool_name": ev.ToolName, "tool_input": ev.ToolInput})
+	fmt.Println(string(out))
 }
 
 // hookSession returns the bus session a hook subprocess belongs to, or "" when
@@ -70,6 +114,10 @@ func hookSession() string {
 // instructions for bus messaging instead of hook-driven chains; the provider
 // gate below also protects against a misconfigured hook registration.
 func hookBash() {
+	data, _ := io.ReadAll(os.Stdin)
+	if agyHook(data) {
+		defer fmt.Println(bus.AgyEmptyAnswer)
+	}
 	session := hookSession()
 	if session == "" {
 		return
@@ -77,12 +125,7 @@ func hookBash() {
 	role := bus.BusRole()
 
 	provider := bus.ResolveProvider(role)
-	if !provider.SupportsHooks() {
-		return
-	}
-
-	data, err := io.ReadAll(os.Stdin)
-	if err != nil || len(data) == 0 {
+	if !provider.SupportsHooks() || len(data) == 0 {
 		return
 	}
 
@@ -90,13 +133,22 @@ func hookBash() {
 	if err != nil || ev.ToolInput.Command == "" {
 		return
 	}
+	if ev.Dialect == bus.DialectAgy {
+		_ = bus.RecordAgyPending(session, role, ev)
+		return
+	}
+	runBashChain(session, role, ev)
+}
 
+// runBashChain writes a finished shell call's history row and fires its chain.
+// An agy call reaches it only from hookAgyResolve, once its exit code is read.
+func runBashChain(session, role string, ev *bus.ToolEvent) {
 	result := bus.ProcessBashHook(session, role, ev)
 	if result.Chain == "" {
 		return
 	}
 	exitCode := ev.GetExitCode()
-	triggerChain(session, role, result.Chain, bus.HookOutcome(exitCode), exitCode, ev.ToolInput.Command, ev.ToolUseID, bus.BuildChainContext(ev))
+	triggerChain(session, role, result.Chain, bus.HookOutcome(exitCode), exitCode, ev.ToolInput.Command, ev.ProvenanceKey(), bus.BuildChainContext(ev))
 }
 
 // hookScrub implements the synchronous Claude PostToolUse Bash hook (MUX-203):
@@ -285,6 +337,12 @@ func triggerChain(session, from, eventType, outcome, exitCode, command, toolUseI
 // `tail -f`) is warned about, never denied: a `guard-warned` row, and on
 // Claude a warn-only answer (bus.BlockingForegroundWarning, MUX-241).
 func hookGuard() {
+	data, _ := io.ReadAll(os.Stdin)
+	if agyHook(data) {
+		fmt.Println(agyGuardAnswer(data))
+		return
+	}
+
 	session := hookSession()
 	if session == "" {
 		return
@@ -292,12 +350,7 @@ func hookGuard() {
 
 	role := bus.BusRole()
 	provider := bus.ResolveProvider(role)
-	if !provider.SupportsHooks() {
-		return
-	}
-
-	data, err := io.ReadAll(os.Stdin)
-	if err != nil || len(data) == 0 {
+	if !provider.SupportsHooks() || len(data) == 0 {
 		return
 	}
 
@@ -306,8 +359,71 @@ func hookGuard() {
 		return
 	}
 
+	reason, answer := guardEvaluate(session, role, provider, ev)
+	if reason != "" && ev.Dialect == bus.DialectGemini {
+		stderr, code := bus.GeminiGuardDeny(reason)
+		fmt.Fprintln(os.Stderr, stderr)
+		os.Exit(code)
+	}
+	if answer != "" {
+		fmt.Println(answer)
+	}
+}
+
+// agyGuardAnswer is the guard's one JSON decision for an agy event, exit 0
+// always: a deny on a refusal, else an allow — outside a session, on input it
+// cannot parse, and on a panic too, since agy runs the tool anyway on any
+// other answer (MUX-017 M2). It acts in the agent's working directory, never
+// agy's hook directory.
+func agyGuardAnswer(data []byte) (answer string) {
+	answer = bus.AgyGuardAllow
+	defer func() {
+		if recover() != nil {
+			answer = bus.AgyGuardAllow
+		}
+	}()
+	session := hookSession()
+	if session == "" {
+		return answer
+	}
+	role := bus.BusRole()
+	provider := bus.ResolveProvider(role)
+	ev, err := bus.ParseToolEvent(data)
+	if err != nil || !provider.SupportsHooks() {
+		return answer
+	}
+	enterAgentDir(ev)
+	if reason, _ := guardEvaluate(session, role, provider, ev); reason != "" {
+		return bus.FormatAgyGuardDeny(reason)
+	}
+	return answer
+}
+
+// agyHook reports whether a hook must answer in agy's strict JSON: the payload
+// is agy's, or the role runs on agy — so malformed or empty input from agy,
+// which carries no dialect to recognise, still gets a valid answer.
+func agyHook(data []byte) bool {
+	if bus.IsAgyHookPayload(data) {
+		return true
+	}
+	return hookSession() != "" && bus.ResolveProviderCLI(bus.BusRole()) == "agy"
+}
+
+// enterAgentDir moves an agy hook into the agent's working directory: agy
+// runs hooks in the directory holding hooks.json, and every check that
+// resolves a path or reads git must see the agent's.
+func enterAgentDir(ev *bus.ToolEvent) {
+	if dir := ev.AgyWorkDir(); dir != "" {
+		_ = os.Chdir(dir)
+	}
+}
+
+// guardEvaluate applies the guard to a parsed event. reason is the refusal,
+// with its lifecycle rows and filed denial written, or "" when allowed;
+// answer is what a Claude or Codex agent is told — the block in its dialect,
+// a warn-only answer, or the Codex scrub wrap.
+func guardEvaluate(session, role string, provider bus.Provider, ev *bus.ToolEvent) (reason, answer string) {
 	if d := bus.GuardDecisionFor(role, ev); d != nil && d.Blocked {
-		fmt.Println(bus.FormatGuardBlockFor(provider, d.Reason))
 		bus.LogLifecycle(session, "info", "hook", "guard-denied",
 			fmt.Sprintf("%s: %s — %s", role, ev.ToolName, firstLine(d.Reason, 160)))
 		_ = bus.RecordGuardDenial(session, role, ev.ToolName, d.Reason)
@@ -315,20 +431,20 @@ func hookGuard() {
 			bus.LogLifecycle(session, "warn", "hook", bus.RoleWriteRefusedEvent,
 				fmt.Sprintf("%s: %s %s", role, ev.ToolName, firstLine(d.Path, 160)))
 		}
-		return
+		return d.Reason, bus.FormatGuardBlockFor(provider, d.Reason)
 	}
 	bus.RecordRunProvenance(session, role, ev)
 	if command, warning := bus.BlockingForegroundWarning(role, ev); warning != "" {
 		bus.LogLifecycle(session, "info", "hook", "guard-warned",
 			fmt.Sprintf("%s: %s — blocking foreground command: %s", role, ev.ToolName, firstLine(command, 160)))
 		if bus.IsClaudeTUI(provider) {
-			fmt.Println(bus.FormatGuardWarn(warning))
-			return
+			return "", bus.FormatGuardWarn(warning)
 		}
 	}
-	if answer, ok := bus.CodexScrubWrapAnswer(session, role, provider, ev); ok {
-		fmt.Println(answer)
+	if scrub, ok := bus.CodexScrubWrapAnswer(session, role, provider, ev); ok {
+		return "", scrub
 	}
+	return "", ""
 }
 
 // firstLine trims s to its first line and at most max runes, for log rows.
@@ -346,6 +462,10 @@ func firstLine(s string, max int) string {
 // (replaces muxcode-analyze-hook.sh). On Codex it fires for apply_patch, once
 // per path the patch names. Only fires for providers on the hook road.
 func hookAnalyze() {
+	data, _ := io.ReadAll(os.Stdin)
+	if agyHook(data) {
+		defer fmt.Println(bus.AgyEmptyAnswer)
+	}
 	session := hookSession()
 	if session == "" {
 		return
@@ -354,12 +474,7 @@ func hookAnalyze() {
 	// Gate: skip for scrape-road providers
 	window := bus.BusRole()
 	provider := bus.ResolveProvider(window)
-	if !provider.SupportsHooks() {
-		return
-	}
-
-	data, err := io.ReadAll(os.Stdin)
-	if err != nil || len(data) == 0 {
+	if !provider.SupportsHooks() || len(data) == 0 {
 		return
 	}
 
@@ -367,6 +482,7 @@ func hookAnalyze() {
 	if err != nil {
 		return
 	}
+	enterAgentDir(ev)
 
 	if len(ev.ToolInput.PatchPaths) <= 1 {
 		bus.ProcessAnalyzeHook(session, window, ev)

@@ -9,7 +9,11 @@ SESSION="${BUS_SESSION:-$(tmux display-message -p '#S' 2>/dev/null)}" || exit 0
 WINDOW_NAME=$(tmux display-message -t "${TMUX_PANE:-}" -p '#W' 2>/dev/null) || exit 0
 [ "$WINDOW_NAME" = "edit" ] || exit 0
 
-EVENT_JSON=$(cat)
+# Any CLI's dialect (agy, gemini, Claude) is normalized to the Claude shape by
+# muxcode itself, so this script names only Claude's fields.
+RAW_JSON=$(cat)
+EVENT_JSON=$(printf '%s' "$RAW_JSON" | muxcode hook normalize 2>/dev/null)
+[ -n "$EVENT_JSON" ] || EVENT_JSON="$RAW_JSON"
 
 FILE_PATH=$(echo "$EVENT_JSON" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)
 [ -z "$FILE_PATH" ] && exit 0

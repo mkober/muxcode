@@ -487,6 +487,10 @@ func modeAutoAcceptAndWake(session string, agent *ModeAgent) {
 			LogLifecycle(session, "info", "mode-accept", "bypass-prompt", agent.Role)
 			// Fall through to check for idle on next iteration
 
+		case PaneBlockedPrompt:
+			reportBlockedStartup(session, "mode-accept", agent.Role, provider, content)
+			return
+
 		case PaneIdle:
 			LogLifecycle(session, "info", "mode-accept", "agent-ready", agent.Role)
 

@@ -7,14 +7,14 @@ import (
 
 func TestAvailableProviders_Count(t *testing.T) {
 	providers := AvailableProviders()
-	if len(providers) != 4 {
-		t.Errorf("AvailableProviders() returned %d providers, want 4", len(providers))
+	if len(providers) != 6 {
+		t.Errorf("AvailableProviders() returned %d providers, want 6", len(providers))
 	}
 }
 
 func TestAvailableProviders_CLIs(t *testing.T) {
 	providers := AvailableProviders()
-	expectedCLIs := []string{"claude", "opencode", "codex", "local"}
+	expectedCLIs := []string{"claude", "opencode", "codex", "local", "agy", "gemini"}
 	for i, expected := range expectedCLIs {
 		if i >= len(providers) {
 			t.Fatalf("missing provider at index %d", i)
@@ -27,7 +27,7 @@ func TestAvailableProviders_CLIs(t *testing.T) {
 
 func TestAvailableProviders_Names(t *testing.T) {
 	providers := AvailableProviders()
-	expectedNames := []string{"Claude Code", "OpenCode", "Codex", "Local (Ollama)"}
+	expectedNames := []string{"Claude Code", "OpenCode", "Codex", "Local (Ollama)", "Antigravity CLI", "Gemini CLI"}
 	for i, expected := range expectedNames {
 		if i >= len(providers) {
 			t.Fatalf("missing provider at index %d", i)

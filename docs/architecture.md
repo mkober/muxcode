@@ -71,6 +71,8 @@ Provider
 | `OpenCodeProvider` | `opencode` | No | Not supported (TUI) | display-message / send-keys with payload | No-op (auto-compact) | `permission` blocks in frontmatter |
 | `CodexProvider` | `codex` | No | Heuristic (`>` prompt / "Summarize") | send-keys with payload (self-message filtered) | No-op | `.codex/AGENTS.md` shared config |
 | `LocalProvider` | `muxcode-llm-harness` | No | Not supported | N/A (daemon-driven) | N/A (context reset) | `IsToolAllowed()` in Go |
+| `AntigravityProvider` | `agy` | Yes | A bare `>` prompt line | send-keys text + Enter, at the idle prompt only | None known — logs `compact-unsupported` | `--dangerously-skip-permissions`; the hook guard |
+| `GeminiProvider` | `gemini` | Yes | A bare `>` prompt line | send-keys text + Enter, at the idle prompt only | `/compress` at the idle prompt | `--approval-mode yolo`; the hook guard holds the role's translated tool profile |
 
 ### Provider resolution
 
@@ -2359,6 +2361,59 @@ composer (the `"Task completed"` fallback is gone); and both consumers refuse a 
 non-result — `checkNonHookTasks` logs `task-nonresult-ignored` and leaves the task in flight,
 `sendResponseIsNonResult` keeps the graph node `running`. Still a heuristic: two further shapes
 (`└ go test ./...`, a bare `…`) are recorded in the spec as open signatures.
+
+### Antigravity and Gemini CLI agent flow
+
+Two opt-in providers (MUX-017), never a role default. Tables of hook events, tool names and prompt files: [Agents](agents.md#antigravity-cli-and-gemini-cli). Settings and install: [Configuration](configuration.md#antigravity-cli-and-gemini-cli).
+
+```
+1. Provider resolved via MUXCODE_{ROLE}_CLI="agy" or "gemini" (or MUXCODE_AGENT_CLI)
+2. WriteAgentConfig writes the role's prompt file and the hook file; a file muxcode did not
+   generate is never overwritten (ErrAgentConfigRefused), and a hook file with no guard refuses the launch
+3. Launch:
+   agy     agy --dangerously-skip-permissions --agent muxcode-<role> --settings <trust settings>
+   gemini  gemini --approval-mode yolo -m <model> --skip-trust
+           with GEMINI_SYSTEM_MD=<absolute .gemini/system-<role>.md> and GEMINI_CLI_TRUST_WORKSPACE
+4. Every tool call passes muxcode hook guard; build/test results write history rows and fire chains
+5. Idle, startup and wake-up read the pane through one shared vocabulary (hookTUIScreens)
+```
+
+**Guard answers.** The guard's decision is the same for every provider; only its wire form differs:
+
+| CLI | Allow | Refuse |
+|-----|-------|--------|
+| `agy` | `{"decision":"allow"}` on stdout, exit 0 | Deny JSON with the reason on stdout, exit 0 |
+| `gemini` | Exit 0 | Exit 2, the reason on stderr |
+
+**Idle, startup and wake-up.** Both CLIs draw a bare `>` as their composer. `IsIdle` is that prompt line; `IsAlive` follows the pane's foreground process and is false on a bare shell. A sign-in or trust screen is a startup state: it is reported to edit once per role per 30 minutes (`agent-startup-blocked`), naming `agy login` or `GEMINI_API_KEY`, and never typed into, even on a forced wake. The injection guard refuses a shell prompt as before; a last line of exactly `>` passes only for a role whose provider declares that prompt and whose foreground process is readable and not a shell (`agentOwnsPromptLine`).
+
+**`agy`'s pending-call flow.** `agy`'s `PostToolUse` payload carries no exit code, so a result cannot be written when the call ends:
+
+```
+PostToolUse (run_command)   → the call is recorded as pending, with its transcript path and step index
+next PreInvocation or Stop  → muxcode hook agy-resolve reads exit_code from that transcript step,
+                              writes the history row and fires the chain
+still unresolved at Stop    → no row is written
+```
+
+**History-row witness** (an extension of MUX-185, see [Hooks](hooks.md#hook-bash-bash-hook)):
+
+| CLI | Row carries | Accepted when |
+|-----|-------------|---------------|
+| `agy` | `transcript_path` and `step_idx`, no `tool_use_id` | The path resolves under `~/.gemini/antigravity-cli/brain`; the step at that index is a `GENERIC` result with `status` `DONE` and an `exit_code`; the `PLANNER_RESPONSE` that issued it holds a `run_command` call with the same `CommandLine`; exit code and outcome agree |
+| `gemini` | No witness | Never corroborated — evidence of last resort, as for any provider without a transcript witness |
+
+One function, `readAgyStep`, reads the transcript for both the pending-call resolution and the witness. A result step is tied to its call by position: the k-th `GENERIC` step after a `PLANNER_RESPONSE` answers its k-th tool call.
+
+**Measured and not measured** (2026-12-18, [MUX-017](requirements/completed/MUX-017-gemini-cli-provider.md)):
+
+| Fact | Status |
+|------|--------|
+| `agy` hook payload shapes, its transcript format, `stepIdx` equal to the result step's index, `exit_code` present only in the transcript, and the `PostToolUse` then `PreInvocation` timing | Measured live against `agy` 1.6.x |
+| `agy`'s idle prompt, footer, sign-in and trust screens; a transcript with several tool calls in one response | Not measured — built from documentation and tested against constructed panes and transcripts |
+| Every `gemini` value: hook stdin shape, exit code 2 blocking a call, the idle prompt, `/compress`, the model ids, `--skip-trust` | Not measured — built from the Gemini CLI documentation and tested against a stub; no `GEMINI_API_KEY` was available |
+
+The spec's post-merge checks close these: one live `agy` agent end to end, the real guard refusing a prohibited command, a witnessed history row in an interactive session, the `agy` TUI against a captured pane, several `agy` roles in one checkout, and for `gemini` a live agent, its hook shape and exit code, idle prompt, compaction command, model names and transcript format.
 
 ### Local LLM Agent Flow
 
