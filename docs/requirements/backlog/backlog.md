@@ -175,6 +175,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-265`](./MUX-265-env-scoped-cdk-destroy.md) | Allow `cdk destroy` on Non-Prod Environments for the Deploy Agent (a guard rule replaces the static deny; five user decisions open) | Medium | — |
 | [`MUX-199`](./MUX-199-remove-f2-mode-cycling.md) | Remove F2 Mode Cycling (modal windows behind a toggle replace it) | Medium | ⇄ [MUX-146](./MUX-146-remove-research-and-auto-agents.md) |
 | [`MUX-200`](./MUX-200-live-agent-test-auto-startup-behaviour.md) | Live-Agent Test of Auto Startup and Restore Behaviour | Low | [MUX-141](../completed/MUX-141-auto-agent-restart-relaunches-graph-runs.md) |
 | [`MUX-146`](./MUX-146-remove-research-and-auto-agents.md) | Remove the Research and Auto Agents | Medium | — |
