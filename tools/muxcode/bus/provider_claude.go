@@ -132,25 +132,20 @@ func (p *ClaudeCodeProvider) IsIdle(session, role string) bool {
 	if err != nil {
 		return false
 	}
-	content := string(out)
+	return claudeIdleContent(string(out))
+}
 
-	// Check for thinking/ideating state first — during Claude Code's extended
-	// thinking phase, the ❯ prompt is visible but the agent cannot accept input.
-	// Injecting send-keys during this state wastes context tokens and causes
-	// notification spam.
-	if isClaudeThinking(content) {
+// claudeIdleContent is IsIdle's verdict on a capture. A thinking agent shows
+// ❯ but cannot take input, and injecting into it piles up wakes. An agent that
+// exited untrusted (MUX-261) leaves its "❯ No, exit" row above the shell, which
+// would otherwise read idle and alive. Otherwise any line that is ❯ or starts
+// with "❯ " is the prompt — Claude draws a footer below it, and stale typed
+// text after it is still idle; a working agent shows ❯ only mid-line.
+func claudeIdleContent(content string) bool {
+	if isClaudeThinking(content) || claudeUntrustedExit(content) {
 		return false
 	}
-
-	lines := strings.Split(content, "\n")
-	// Scan all lines — the ❯ prompt may not be the last non-empty line
-	// due to Claude Code's decorative footer (borders, help text).
-	// Accept lines that are exactly ❯ OR start with "❯ " (prompt with
-	// stale text in the input buffer). An agent at "❯ push it" is still
-	// idle — it's at the prompt with leftover text, not actively executing.
-	// When the agent is truly active, ❯ appears mid-line in tool output
-	// or status text, not as the line prefix after trimming.
-	for _, line := range lines {
+	for _, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == idlePromptChar || strings.HasPrefix(trimmed, idlePromptChar+" ") {
 			return true
@@ -271,40 +266,38 @@ func isClaudeStatusFooter(trimmed string) bool {
 //
 // Detection heuristic (in order):
 //  1. IsIdle sees ❯ → alive (idle Claude Code)
-//  2. Last non-empty line ends with shell prompt ($, %, ->, >) and no ❯ → dead
-//  3. "muxcode agent launch" or "claude" or "opencode" in capture → alive (starting up)
-//  4. Default: assume alive if indeterminate
+//  2. An agent that exited at the folder-trust prompt → dead (MUX-261)
+//  3. Last non-empty line ends with shell prompt ($, %, ->, >) and no ❯ → dead
+//  4. "muxcode agent launch" or "claude" or "opencode" in capture → alive (starting up)
+//  5. Default: assume alive if indeterminate; an uncapturable pane too
 //
-// Shell prompt check (2) must come before startup text check (3) because
-// Claude Code's exit message contains "claude" in "Resume this session
-// with: claude --resume ..." which would false-positive the startup check.
+// The exit checks (2, 3) must come before the startup text check (4): Claude
+// Code's exit messages contain "claude" ("Resume this session with: claude
+// --resume ...", "Run claude again and choose Yes"), and the untrusted exit
+// keeps a "❯ No, exit" row on screen that exempts it from check 3.
 func (p *ClaudeCodeProvider) IsAlive(session, role string) bool {
-	// 1. Idle check (❯ present = Claude Code is running)
 	if p.IsIdle(session, role) {
 		return true
 	}
-
-	// Capture pane content for heuristic checks
 	target := PaneTarget(session, role)
 	cmd := exec.Command("tmux", "capture-pane", "-t", target, "-p", "-S", "-5")
 	out, err := cmd.Output()
 	if err != nil {
-		// Can't reach pane — assume alive (indeterminate)
 		return true
 	}
+	return claudeAliveContent(string(out))
+}
 
-	lines := strings.Split(string(out), "\n")
-
-	// 2. Shell prompt check — bare shell prompt with no ❯ → dead.
-	// This must come BEFORE the startup text check because Claude Code's
-	// exit message ("Resume this session with: claude --resume ...") contains
-	// the word "claude", which would false-positive the startup check.
+// claudeAliveContent is IsAlive's verdict on a pane IsIdle did not find idle;
+// see IsAlive for the order.
+func claudeAliveContent(content string) bool {
+	if claudeUntrustedExit(content) {
+		return false
+	}
+	lines := strings.Split(content, "\n")
 	if isShellPrompt(lines) {
 		return false
 	}
-
-	// 3. Startup check — look for agent launcher or CLI text
-	// Only reached if we're NOT at a shell prompt (agent is mid-startup).
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.Contains(trimmed, "muxcode agent launch") ||
@@ -313,8 +306,6 @@ func (p *ClaudeCodeProvider) IsAlive(session, role string) bool {
 			return true
 		}
 	}
-
-	// 4. Default: assume alive
 	return true
 }
 
@@ -323,8 +314,12 @@ func (p *ClaudeCodeProvider) IsAlive(session, role string) bool {
 // drawn (claudeTrustMenuDrawing) is not ready, because its "❯" option line
 // would otherwise read as an idle composer. Trust text with anything but its
 // own menu below it is an answered prompt in scrollback and is ignored, so an
-// idle agent reads idle (Copilot on PR #89 and #91).
+// idle agent reads idle (Copilot on PR #89 and #91). An agent that exited at
+// the trust prompt is PaneBlockedPrompt: reported, never typed into (MUX-261).
 func (p *ClaudeCodeProvider) ClassifyPane(content string) PaneState {
+	if claudeUntrustedExit(content) {
+		return PaneBlockedPrompt
+	}
 	if claudeTrustPromptLive(content) {
 		return PaneTrustPrompt
 	}
@@ -363,6 +358,14 @@ func (p *ClaudeCodeProvider) AcceptStartup(session, pane string, state PaneState
 	}
 }
 
+// reportBlockedStartup reports an agent that exited untrusted
+// (ReportClaudeUntrustedExit); any other pane reports nothing.
+func (p *ClaudeCodeProvider) reportBlockedStartup(session, role, content string) {
+	if claudeUntrustedExit(content) {
+		_ = ReportClaudeUntrustedExit(session, role, func() string { return paneFolder(PaneTarget(session, role)) })
+	}
+}
+
 // claudeTrustOption is the trust prompt's accept option, and the anchor that
 // tells its menu apart from any other "Enter to confirm" menu.
 const claudeTrustOption = "trust this folder"
@@ -384,7 +387,7 @@ func claudeTrustMenu(content string) []string {
 	lines := lastNonEmptyLines(content, claudeTrustOptionsWindow)
 	footer := -1
 	for i := 0; i < len(lines) && i < 2; i++ {
-		if strings.Contains(lines[i], "Enter to confirm") {
+		if claudeConfirmFooter(lines[i]) {
 			footer = i
 			break
 		}
@@ -394,7 +397,7 @@ func claudeTrustMenu(content string) []string {
 	}
 	menu := lines[footer+1:]
 	for i, line := range menu {
-		if strings.Contains(line, "Enter to confirm") {
+		if claudeConfirmFooter(line) {
 			menu = menu[:i]
 			break
 		}
@@ -411,24 +414,41 @@ func claudeTrustMenu(content string) []string {
 // that may follow the trust option inside its menu.
 const claudeTrustExitOption = "No, exit"
 
-// claudeTrustMenuDrawing reports whether the pane ends in a trust menu with no
-// footer yet: the trust option is in the tail and every line below it is one
-// of the menu's option rows — the exit option, or a highlight marker whose
-// text is not drawn yet. Anything else below it, an "Enter to confirm" footer
-// or a composer status line, means the prompt was answered and the trust text
-// is scrollback. A lone "❯" under the trust text stays ambiguous with an idle
-// composer and reads as drawing: a not-ready pane is retried, an idle
-// misread types into a prompt.
+// claudeConfirmFooter reports whether a line is a Claude menu's confirm
+// footer, in either case: 2.1.353 draws "enter to confirm · esc to cancel",
+// and a case-sensitive match read the live trust menu's "❯ No, exit" as an idle
+// composer, so the startup wake's Enter chose it (MUX-261).
+func claudeConfirmFooter(line string) bool {
+	return strings.Contains(strings.ToLower(line), "enter to confirm")
+}
+
+// claudeTrustMenuDrawing reports whether the pane ends in a trust menu that is
+// not a recognised live prompt: the trust option is in the tail and every line
+// below it is one of the menu's option rows — the exit option, or a highlight
+// marker whose text is not drawn yet — or a confirm/cancel footer of any
+// wording. Anything else below it, such as a composer status line, means the
+// prompt was answered and the trust text is scrollback. A lone "❯" under the
+// trust text stays ambiguous with an idle composer and reads as drawing, and
+// so does an unknown footer variant: a not-ready pane is retried, an idle
+// misread types into a prompt whose pre-selected option is "No, exit".
 func claudeTrustMenuDrawing(content string) bool {
 	for _, line := range lastNonEmptyLines(content, claudeTrustOptionsWindow) {
 		if strings.Contains(line, claudeTrustOption) {
 			return true
 		}
-		if !claudeTrustMenuRow(line) {
+		if !claudeTrustMenuRow(line) && !claudeMenuFooterLike(line) {
 			return false
 		}
 	}
 	return false
+}
+
+// claudeMenuFooterLike reports whether a line reads as a menu's key-hint
+// footer in any wording Claude has used or may use: it names confirming or
+// cancelling.
+func claudeMenuFooterLike(line string) bool {
+	l := strings.ToLower(line)
+	return strings.Contains(l, "to confirm") || strings.Contains(l, "to cancel")
 }
 
 // claudeTrustMenuRow reports whether a trimmed line can be a row of the trust

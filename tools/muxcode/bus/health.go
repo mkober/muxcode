@@ -339,6 +339,21 @@ func RestartLocalAgent(session, role string, heartbeat func()) error {
 	return err
 }
 
+// RestartNeverStartedAgent relaunches role fresh, verified like
+// RestartLocalAgent, for an agent proven never to have started — a Claude
+// agent that exited at the folder-trust prompt (MUX-261). There is no
+// conversation to lose, so even a resume-only role (edit) launches fresh: its
+// resume-only rule would otherwise leave it down for good.
+func RestartNeverStartedAgent(session, role string, heartbeat func()) error {
+	release, err := acquireReloadMarker(session, role)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = scrapeAndRelaunch(session, role, PaneTarget(session, role), "daemon", "", LaunchReasonRestart, relaunchUnstarted, heartbeat, "")
+	return err
+}
+
 // autoResumeDisableEnv opts the daemon out of MUX-139's auto-resume.
 const autoResumeDisableEnv = "MUXCODE_AUTO_RESUME_DISABLE"
 
@@ -388,6 +403,7 @@ const (
 	relaunchResume     relaunchMode = iota // resume when the pane offers a session, else fresh
 	relaunchResumeOnly                     // resume, or type nothing and return ErrResumeUnavailable
 	relaunchFresh                          // never scrape (MUXCODE_AUTO_RESUME_DISABLE)
+	relaunchUnstarted                      // never scrape: the agent never started, so there is nothing to resume
 )
 
 // scrapeAndRelaunch is the one scrape-then-relaunch body, shared by the
@@ -413,7 +429,9 @@ func scrapeAndRelaunch(session, role, target, source, actor string, reason Launc
 		by = " (by " + actor + ")"
 	}
 	id := ""
-	if mode == relaunchFresh {
+	if mode == relaunchUnstarted {
+		LogLifecycle(session, "info", source, "resume-skipped", role+": never started — no conversation to resume, launching fresh"+by)
+	} else if mode == relaunchFresh {
 		LogLifecycle(session, "info", source, "resume-disabled", role+": "+autoResumeDisableEnv+"=1 — launching fresh"+by)
 	} else {
 		content, captureErr := captureResumePane(target)

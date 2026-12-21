@@ -139,17 +139,15 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
-| 1 | 2 | [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a new repo, Claude's trust dialog is read as an idle agent and the startup wake answers "No" — every first session leaves its Claude agents dead | High | — |
-| 2 | 2 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A typed notification runs as a shell command when its pane is a shell — stray `context]` and `startup]` files, and unescaped payload text | High | ⇄ [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) |
-| 3 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
-| 4 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
-| 5 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 1 | 2 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A typed notification runs as a shell command when its pane is a shell — stray `context]` and `startup]` files, and unescaped payload text | High | ⇄ [`MUX-261`](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) |
+| 2 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
+| 3 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
+| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
 ### Reliability & observability
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-261`](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a New Repo, Claude's Trust Dialog Is Read as an Idle Agent and the Startup Wake Answers "No" (defect; issue [#322](https://github.com/mkober/muxcode/issues/322); one user decision open) | High | — |
 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323)) | High | ⇄ MUX-261 |
 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A Graph Run's Spec Writes Miss Their Commit and Leave a Dirty Tree That Stops the Loop (defect; issue [#325](https://github.com/mkober/muxcode/issues/325); four user decisions open) | High | — |
 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode Generates in a Project Are Not Gitignored (defect; issue [#324](https://github.com/mkober/muxcode/issues/324); four user decisions open) | Medium | — |
@@ -198,6 +196,7 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-266`](./MUX-266-orchestration-layer-default-session.md) | A Default Session Holding an Orchestration Layer Over the Subsessions (TUI mockups; all fourteen decisions made 2026-12-21: session and assistant named `mux`, the assistant acts as the user) | High | — |
 | [`MUX-158`](./MUX-158-api-surface-in-control-pane.md) | API Testing as a Control-Pane Surface, Served Without an LLM | Medium | — |
 | [`MUX-128`](./MUX-128-fkey-navigation-for-spawn-windows.md) | F11 and F12 Navigate to Spawned Worker Windows | Medium | — |
 | [`MUX-129`](./MUX-129-gate-waiting-announcement.md) | Audible and Visual Announcement of Waiting Graph Gates | Medium | — |
@@ -224,6 +223,7 @@ Delivered specs. Ids stay claimed permanently; MUX-028–MUX-099 are retroactive
 | [`MUX-003`](../completed/MUX-003-echo-as-result.md) | Echo As Result |
 | [`MUX-004`](../completed/MUX-004-lifecycle-log-test-leak.md) | Lifecycle Log Test Leak |
 | [`MUX-017`](../completed/MUX-017-gemini-cli-provider.md) | Antigravity CLI and Gemini CLI Providers (11 post-merge checks open) |
+| [`MUX-261`](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a New Repo, Claude's Trust Dialog Is Read as an Idle Agent and the Startup Wake Answers "No" (defect; issue [#322](https://github.com/mkober/muxcode/issues/322); 1 post-merge check open) |
 | [`MUX-028`](../completed/MUX-028-agent-debug-skill.md) | Agent Debug Skill |
 | [`MUX-029`](../completed/MUX-029-agent-diagnostic-command.md) | Agent diagnostic command |
 | [`MUX-030`](../completed/MUX-030-agent-health-monitoring.md) | Agent Health Monitoring |

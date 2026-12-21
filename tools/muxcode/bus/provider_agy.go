@@ -389,7 +389,11 @@ func (s hookTUIScreens) report(session, role, content string) {
 	}
 	detail := fmt.Sprintf("%s: %s stopped at its %s screen; muxcode types nothing into it. To fix: %s, then relaunch: muxcode agent launch %s",
 		role, s.cli, screen, fix, role)
-	if err := SendNoCC(session, NewMessage(NormalizeBusRole(role), "edit", "event", "agent-startup-blocked", detail, "")); err != nil {
+	from := NormalizeBusRole(role)
+	if from == "edit" {
+		from = "daemon" // edit-to-edit is a self-send the bus drops (MUX-261 review)
+	}
+	if err := SendNoCC(session, NewMessage(from, "edit", "event", "agent-startup-blocked", detail, "")); err != nil {
 		return
 	}
 	if os.MkdirAll(filepath.Dir(marker), 0o755) == nil {

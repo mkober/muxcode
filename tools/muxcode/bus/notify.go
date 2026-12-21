@@ -500,7 +500,15 @@ func PaneHasIdlePrompt(content string) bool {
 // content, or "" when the prompt is empty or absent. Used by the daemon's pane
 // sweep to distinguish text that persists across sweeps (dropped-Enter residue)
 // from a transient in-flight injection.
+//
+// A pane showing Claude's folder-trust dialog, or the shell after an untrusted
+// exit, has no composer: its "❯ No, exit" row is a menu highlight, and reading
+// it as parked text sent `deliver --force`'s clearing keys into the dialog
+// (MUX-261 integration test).
 func ParkedInputText(content string) string {
+	if claudeTrustPromptLive(content) || claudeTrustMenuDrawing(content) || claudeUntrustedExit(content) {
+		return ""
+	}
 	promptPrefix := idlePromptChar + " "
 	lines := strings.Split(content, "\n")
 	// Scan BACKWARD. The live composer is the LAST ❯ in the pane; every earlier

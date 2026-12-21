@@ -2555,7 +2555,7 @@ The launcher handles all prompts automatically via `provider.ClassifyPane()` and
 
 1. Polls each agent pane every 2 seconds (30 attempts, ~60 seconds max)
 2. Captures pane content with `tmux capture-pane -p`
-3. If "trust this folder" detected: sends Enter to accept (marks as not-done — bypass prompt may follow)
+3. If Claude's folder-trust dialog is detected (`PaneTrustPrompt`): `AcceptClaudeTrust` presses Down until "Yes, I trust this folder" is the highlighted line and sends Enter only then — Claude Code 2.1.353 pre-selects "No, exit", and its footer is the lowercase "enter to confirm". Marks as not-done — the bypass prompt may follow
 4. If a Codex "Update available!" prompt is detected (`PaneUpdatePrompt`): `SkipCodexUpdate` moves the highlight to "2. Skip" and presses Enter only on a re-capture showing Skip highlighted — never *Update now*, which is pre-selected, installs a new Codex and exits (marks as not-done; logs `update-prompt`, or `update-skip-failed` with nothing pressed). See [Agents](agents.md#multi-cli-provider-support)
 5. If "Bypass Permissions" detected: sends Down + Enter to select "Yes, I accept"
 6. If `❯` idle prompt detected: agent is past all prompts — marks as accepted
@@ -2564,6 +2564,26 @@ The launcher handles all prompts automatically via `provider.ClassifyPane()` and
 8. Exits early once all panes are handled
 
 Core code: `AutoAccept()` in `bus/launcher.go`
+
+### Claude's folder-trust dialog (MUX-261)
+
+**muxcode trusts the folder on the user's behalf.** Launching a session in a folder is the statement of trust: every Claude agent's trust dialog is answered Yes, including the permissions a `.claude/settings.json` in that folder pre-approves. This was the user's decision of 2026-12-21 (option A in [MUX-261](requirements/completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md)).
+
+| Pane | What muxcode does |
+|------|-------------------|
+| A recognised live trust menu | Answered Yes, as step 3 above |
+| Trust-dialog text that is not a recognised live menu | Classified not ready, never idle: no `agent-ready`, no startup wake, and any typed injection into it is refused (`injection-refused`) |
+| "Claude Code didn't start because this folder isn't trusted" | Its own state, not a crash and not idle — the agent exited untrusted |
+
+An agent that exited untrusted is handled once, not restarted in a loop:
+
+- One `claude-untrusted-exit` lifecycle row per role, and one `agent-startup-blocked` event to edit per session.
+- No strike and no relaunch while the folder is untrusted: a relaunch would meet the same dialog.
+- The daemon reads Claude's state file once per health sweep, and only while a role is held: `bus.LoadClaudeTrust()` returns a `ClaudeTrust` snapshot, and `ClaudeTrust.Trusts(folder)` looks up `projects[<resolved path, or an ancestor>].hasTrustDialogAccepted`. The file is `$CLAUDE_CONFIG_DIR/.claude.json` when that variable is set, else `~/.claude.json`. Each sweep reads it again, so a newly recorded trust is seen on the next one.
+- Once the folder is trusted the daemon makes one relaunch in the same pane (`claude-untrusted-relaunch`), with no session restart. It is a fresh, verified start — `bus.RestartNeverStartedAgent`, logged `resume-skipped` "never started — no conversation to resume, launching fresh" — not a resume.
+- That relaunch applies to every role, edit included. An agent that never started has no conversation to resume, so edit's resume-only rule, which would leave it down with `agent-resume-unavailable`, does not apply here. The rule is unchanged for every other restart of edit.
+
+Code: `bus/claude_untrusted.go`, and `checkAgentHealth` in `daemon/daemon.go`.
 
 ### Attach-time daemon freshness check
 

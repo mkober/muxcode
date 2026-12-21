@@ -26,7 +26,7 @@ are a notification bug, filed here; the unignored folders are
 
 From the user's screenshot of an agent's report in a new-repo session (described by edit; plan did
 not see the image), very likely session `is-data-services`, the session of
-[MUX-261](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md):
+[MUX-261](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md):
 
 - Two 0-byte files at the repo root, named `context]` and `startup]`. The user deleted them.
 
@@ -125,7 +125,7 @@ Item 1 is the defence; item 2 lowers how often it is needed.
 
 ### Related
 
-- [MUX-261](./MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) — why the panes were shells
+- [MUX-261](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) — why the panes were shells
 - [MUX-164](../completed/MUX-164-codex-trust-prompt-reads-idle-wakeup-into-shell.md) — a wake-up typed into the shell a Codex trust prompt left behind
 - MUX-163 — a bare Escape fusing with the next typed byte
 - [MUX-010](../completed/MUX-010-delegation-message-hygiene.md) — typed wakes already flatten newlines
