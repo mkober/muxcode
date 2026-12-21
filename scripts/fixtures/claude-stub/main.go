@@ -83,14 +83,21 @@
 // before the stub started is ignored, so a relaunched stub is not frozen by
 // the file that froze its predecessor; the stub resets the tty at start, since
 // a SIGKILLed predecessor left it raw.
+//
+// With CLAUDE_STUB_TRUST_DIALOG=1 it first draws Claude Code's folder-trust
+// dialog unless the folder is already trusted (trustDialog, MUX-261's
+// scripts/test-claude-trust-first-launch.sh).
 package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,6 +132,10 @@ func main() {
 				prompt.WriteString(args[i+1])
 			}
 		}
+	}
+
+	if os.Getenv("CLAUDE_STUB_TRUST_DIALOG") == "1" {
+		trustDialog()
 	}
 
 	fmt.Printf("claude-stub pid=%d agent=%v agents=%v resume=%v skip-perms=%v resume-id=%s\n",
@@ -245,6 +256,85 @@ func main() {
 		fmt.Print("❯ \n")
 	}
 	teardown()
+}
+
+// trustDialog is Claude Code 2.1.353's folder-trust dialog, drawn before
+// anything else unless Claude's state file ($CLAUDE_CONFIG_DIR/.claude.json
+// when set, else $HOME/.claude.json) records the working folder, or one
+// above it, as trusted (MUX-261's scripts/test-claude-trust-first-launch.sh).
+// "No, exit" is pre-selected; Up/Down move the highlight. Enter on "Yes"
+// records the trust as Claude does and returns; Enter on "No" prints Claude's
+// exit text and exits 1. Any other byte is logged to CLAUDE_STUB_TYPED_LOG as
+// "dialog:<bytes>" — input that reached the dialog.
+func trustDialog() {
+	cwd, _ := os.Getwd()
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = resolved
+	}
+	state := map[string]any{}
+	path := filepath.Join(os.Getenv("HOME"), ".claude.json")
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		path = filepath.Join(dir, ".claude.json")
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &state)
+	}
+	projects, _ := state["projects"].(map[string]any)
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		if p, ok := projects[dir].(map[string]any); ok && p["hasTrustDialogAccepted"] == true {
+			return
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+
+	stty("-echo", "-icanon", "min", "1", "time", "0")
+	yes := false
+	draw := func() {
+		no, ok := "❯", " "
+		if yes {
+			no, ok = " ", "❯"
+		}
+		fmt.Print("\033[H\033[J")
+		fmt.Printf("────────────────────────────────────────\n Trust this folder?\n\n %s\n\n Files here can run code without asking. Learn more\n\n", cwd)
+		fmt.Printf(" %s No, exit\n %s Yes, I trust this folder\n\n enter to confirm · esc to cancel\n", no, ok)
+	}
+	draw()
+	b := make([]byte, 1)
+	for {
+		if n, err := os.Stdin.Read(b); err != nil || n == 0 {
+			os.Exit(1)
+		}
+		switch b[0] {
+		case 0x1b:
+			seq := make([]byte, 2)
+			_, _ = io.ReadFull(os.Stdin, seq)
+			if seq[1] == 'A' || seq[1] == 'B' {
+				yes = !yes
+				draw()
+			}
+		case '\r', '\n':
+			stty("sane")
+			if !yes {
+				fmt.Println("Claude Code didn't start because this folder isn't trusted.")
+				fmt.Println("Run claude again and choose Yes, or run it in another folder.")
+				os.Exit(1)
+			}
+			if projects == nil {
+				projects = map[string]any{}
+			}
+			projects[cwd] = map[string]any{"hasTrustDialogAccepted": true}
+			state["projects"] = projects
+			if data, err := json.Marshal(state); err == nil {
+				_ = os.WriteFile(path, data, 0o644)
+			}
+			fmt.Print("\033[H\033[J")
+			return
+		default:
+			logTyped("dialog:" + string(b))
+		}
+	}
 }
 
 // handleTyped logs a typed line and, when replies are on, runs the reply

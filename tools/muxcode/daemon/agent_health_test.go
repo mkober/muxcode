@@ -100,6 +100,151 @@ func TestCheckAgentHealthResetsFailCountAtRestartCap(t *testing.T) {
 	}
 }
 
+// MUX-261: a Claude agent that exited at the folder-trust prompt is held — no
+// strike, no restart into the same prompt, and no recovery announced. Liveness
+// reads such a pane alive (its "❯ No, exit" row stays on screen), so the stub
+// says alive and only probing the exit first can hold it.
+//
+// serve is pinned to Claude and its definition probe stubbed present, so
+// without the guard the alive branch announces a recovery; the second case,
+// with no untrusted exit, proves that branch is reachable.
+func TestCheckAgentHealthHoldsUntrustedExit(t *testing.T) {
+	t.Setenv("MUXCODE_SERVE_CLI", "claude")
+	for _, untrusted := range []bool{true, false} {
+		session := testSession(t)
+		d := New(session, 5, 8)
+		d.agentAlive = func(_, _ string) bool { return true }
+		d.windowNames = ownWindows
+		d.probeDefinition = func(_, _ string) bus.DefinitionProbe { return bus.DefinitionPresent }
+		d.untrustedExit = func(_, role string) bool { return untrusted && role == "serve" }
+		d.untrustedTrusted = func(_, _ string, _ bus.ClaudeTrust) bool { return false }
+		restarts := 0
+		d.restartAgent = func(_, _ string, _ func()) error { restarts++; return nil }
+		d.restartUnstarted = d.restartAgent
+		d.agentWasDown["serve"] = true
+
+		for i := 0; i < 3; i++ {
+			d.lastAgentHealthCheck = 0
+			d.checkAgentHealth()
+		}
+
+		if got := d.agentFailCounts["serve"]; got != 0 || restarts != 0 {
+			t.Errorf("untrusted=%v: fail count %d, restarts %d — want 0, 0", untrusted, got, restarts)
+		}
+		if untrusted && !d.agentWasDown["serve"] {
+			t.Error("untrusted exit: health announced a recovery for an agent that never started")
+		}
+		if !untrusted && d.agentWasDown["serve"] {
+			t.Error("control: an alive agent with its definition applied must recover — the recovery branch is unreachable")
+		}
+	}
+}
+
+// MUX-261 Phase 3: once Claude records the folder trusted, each held role is
+// relaunched fresh through the verified never-started path — once, with no
+// strike — and marked down so its verified start announces the recovery. edit
+// is resume-only with no resume ID here, so the resume path would leave it
+// down for good (review finding, 2026-12-21).
+func TestCheckAgentHealthRelaunchesUntrustedExitOnceTrusted(t *testing.T) {
+	for _, env := range []string{"MUXCODE_SERVE_CLI", "MUXCODE_EDIT_CLI"} {
+		t.Setenv(env, "claude")
+	}
+	t.Setenv("MUXCODE_AUTO_RESUME_DISABLE", "")
+	t.Setenv("MUXCODE_EDIT_AUTO_RESTART_DISABLE", "")
+	if !bus.ResumeOnlyRole("edit") {
+		t.Fatal("precondition: edit must be resume-only, or this test cannot catch the resume-only gate")
+	}
+	held := map[string]bool{"serve": true, "edit": true}
+	session := testSession(t)
+	d := New(session, 5, 8)
+	d.agentAlive = func(_, _ string) bool { return true }
+	d.windowNames = ownWindows
+	d.paneResumeID = func(_, _ string) (string, bool) { return "", false }
+	d.untrustedExit = func(_, role string) bool { return held[role] }
+	d.untrustedTrusted = func(_, role string, _ bus.ClaudeTrust) bool { return held[role] }
+	d.loadClaudeTrust = func() bus.ClaudeTrust { return bus.ClaudeTrust{} }
+	var fresh, resumed []string
+	d.restartUnstarted = func(_, role string, _ func()) error { fresh = append(fresh, role); return nil }
+	d.restartAgent = func(_, role string, _ func()) error { resumed = append(resumed, role); return nil }
+
+	d.lastAgentHealthCheck = 0
+	d.checkAgentHealth()
+
+	got := map[string]bool{}
+	for _, r := range fresh {
+		got[r] = true
+	}
+	if len(fresh) != 2 || !got["serve"] || !got["edit"] {
+		t.Fatalf("fresh relaunches = %v, want serve and edit once each", fresh)
+	}
+	if len(resumed) != 0 {
+		t.Errorf("a never-started agent went through the resume restart: %v", resumed)
+	}
+	if n := len(lifecycleDetails(t, session, "agent-resume-unavailable")); n != 0 {
+		t.Errorf("agent-resume-unavailable rows = %d — edit was left down by the resume-only gate", n)
+	}
+	for role := range held {
+		if got := d.agentFailCounts[role]; got != 0 {
+			t.Errorf("%s: a trusted relaunch takes no strike, fail count %d", role, got)
+		}
+		if !d.agentWasDown[role] {
+			t.Errorf("%s: the relaunched role must be marked down so its verified start is announced", role)
+		}
+	}
+}
+
+// MUX-261 review finding: Claude's state file is read once per sweep however
+// many roles are held, not at all when none is, and again on the next sweep
+// so a newly recorded trust is seen.
+func TestCheckAgentHealthReadsClaudeTrustOncePerSweep(t *testing.T) {
+	for _, env := range []string{"MUXCODE_SERVE_CLI", "MUXCODE_DEPLOY_CLI", "MUXCODE_COMMIT_CLI"} {
+		t.Setenv(env, "claude")
+	}
+	held := map[string]bool{"serve": true, "deploy": true, "commit": true}
+	for _, holding := range []bool{true, false} {
+		d := New(testSession(t), 5, 8)
+		d.agentAlive = func(_, _ string) bool { return true }
+		d.windowNames = ownWindows
+		d.untrustedExit = func(_, role string) bool { return holding && held[role] }
+		d.untrustedTrusted = func(_, _ string, _ bus.ClaudeTrust) bool { return false }
+		loads := 0
+		d.loadClaudeTrust = func() bus.ClaudeTrust { loads++; return bus.ClaudeTrust{} }
+
+		for i := 0; i < 2; i++ {
+			d.lastAgentHealthCheck = 0
+			d.checkAgentHealth()
+		}
+
+		want := 0
+		if holding {
+			want = 2
+		}
+		if loads != want {
+			t.Errorf("holding=%v: state file loaded %d times over 2 sweeps, want %d", holding, loads, want)
+		}
+	}
+}
+
+// muxcode:control
+// Negative control for TestCheckAgentHealthHoldsUntrustedExit: the same dead
+// pane without the untrusted exit strikes as before.
+func TestCheckAgentHealthStrikesDeadPaneWithoutUntrustedExit(t *testing.T) {
+	session := testSession(t)
+	d := New(session, 5, 8)
+	d.agentAlive = func(_, role string) bool { return role != "serve" }
+	d.windowNames = ownWindows
+	d.untrustedExit = func(_, _ string) bool { return false }
+	d.paneResumeID = func(_, _ string) (string, bool) { return "", false }
+	d.restartAgent = func(_, _ string, _ func()) error { return nil }
+
+	d.lastAgentHealthCheck = 0
+	d.checkAgentHealth()
+
+	if d.agentFailCounts["serve"] == 0 {
+		t.Error("a dead pane without the untrusted exit must strike")
+	}
+}
+
 // MUX-126 Phase 4: edit is swept like any role — strike 2 alerts agent-down,
 // and at the restart cap it goes alert-only without restarting. Only edit
 // reads dead and its cap is pre-set, so strike 3 reaches no real tmux restart.

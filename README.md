@@ -436,7 +436,9 @@ muxcode ~/Projects/my-app my-session
 
 ### Workspace trust
 
-When Claude Code opens a new workspace for the first time, it shows a "Yes, I trust this folder" safety prompt in every agent window. MuxCode automatically accepts this prompt on your behalf — a background process polls each agent pane after launch and presses Enter on any window showing the trust dialog. This runs over ~18 seconds to catch slow-starting agents, and skips panes that are already past the prompt.
+When Claude Code opens a folder it has not trusted, it shows a "Trust this folder?" prompt in every agent window, with "No, exit" pre-selected. **MuxCode trusts the folder on your behalf**: launching a session in a repo is taken as your statement of trust, including any tool permissions a `.claude/settings.json` in it pre-approves. A background process polls each agent pane after launch, moves the highlight to "Yes, I trust this folder" and presses Enter only once "Yes" is highlighted. This runs over ~18 seconds to catch slow-starting agents, and skips panes that are already past the prompt.
+
+A pane showing the prompt is never read as an idle agent, so no wake-up or notification is typed into it. If an agent still exits at the prompt ("Claude Code didn't start because this folder isn't trusted"), muxcode reports it to the edit agent once and does not relaunch it into the same prompt; once the folder is trusted — run `claude` in it and choose "Yes" — agent health relaunches the role in its pane, with no session restart (MUX-261).
 
 ## Configuration
 

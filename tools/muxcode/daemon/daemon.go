@@ -186,6 +186,10 @@ type Daemon struct {
 	snapshotAgentDown func(session, role string) (string, error)
 	restartAgent      func(session, role string, heartbeat func()) error
 	agentStarted      func(session, role string) bool
+	restartUnstarted  func(session, role string, heartbeat func()) error
+	untrustedExit     func(session, role string) bool
+	untrustedTrusted  func(session, role string, trust bus.ClaudeTrust) bool
+	loadClaudeTrust   func() bus.ClaudeTrust
 	paneResumeID      func(session, role string) (string, bool)
 	stopAgent         func(session, role string) error
 	recordAgentExit   func(session, role string, at int64) error
@@ -318,6 +322,10 @@ func New(session string, pollSecs, debounceSecs int) *Daemon {
 		snapshotAgentDown: bus.SnapshotAgentDown,
 		restartAgent:      bus.RestartLocalAgent,
 		agentStarted:      bus.AgentStarted,
+		restartUnstarted:  bus.RestartNeverStartedAgent,
+		untrustedExit:     bus.HoldUntrustedClaudeExit,
+		untrustedTrusted:  bus.UntrustedClaudeFolderTrusted,
+		loadClaudeTrust:   bus.LoadClaudeTrust,
 		paneResumeID:      bus.PaneResumeID,
 		recordAgentExit:   bus.RecordAgentExit,
 		recentAgentExits:  defaultRecentAgentExits,
@@ -2215,6 +2223,16 @@ func agentHealthCheckSecs() int64 {
 // alive only when its pane shows a started agent (agentStarted), not by the
 // liveness heuristic: that reads a launch line left unexecuted at the prompt
 // as alive, which once recorded agent-recovered for a pane with no agent.
+//
+// A Claude agent that exited at the folder-trust prompt (untrustedExit) is
+// reported once and takes no strike (MUX-261). It is held — not relaunched —
+// until Claude records its folder trusted (untrustedTrusted, against one read
+// of Claude's state file per sweep, taken only when a role is held), since a
+// relaunch before then meets the same prompt; once trusted it joins this
+// sweep's restarts as a fresh start, verified and capped like any other, with
+// no session restart — edit included, as it has no conversation to resume. It is
+// probed ahead of the liveness check, which must not get the chance to read
+// the exited pane alive and announce a recovery.
 func (d *Daemon) checkAgentHealth() {
 	now := time.Now().Unix()
 	if now-d.lastAgentHealthCheck < agentHealthCheckSecs() {
@@ -2228,6 +2246,7 @@ func (d *Daemon) checkAgentHealth() {
 	// inert cycle spawns no process at all.
 	windows := d.sessionWindows()
 	var restarts []deadAgent
+	claudeTrust := sync.OnceValue(d.loadClaudeTrust)
 
 	for _, role := range bus.KnownRoles {
 		// Skip excluded roles and spawn roles
@@ -2265,6 +2284,15 @@ func (d *Daemon) checkAgentHealth() {
 
 		// Skip intentionally stopped agents
 		if bus.IsAgentStopped(d.session, role) {
+			continue
+		}
+
+		if d.untrustedExit(d.session, role) { // see checkAgentHealth's doc comment
+			if d.untrustedTrusted(d.session, role, claudeTrust()) {
+				bus.LogLifecycle(d.session, "info", "daemon", "claude-untrusted-relaunch", role+": folder now trusted")
+				d.agentWasDown[role] = true
+				restarts = append(restarts, deadAgent{role: role, neverStarted: true})
+			}
 			continue
 		}
 
@@ -2315,7 +2343,7 @@ func (d *Daemon) checkAgentHealth() {
 			d.markAgentDown(role, now)
 		}
 		if count == 3 || hinted {
-			restarts = append(restarts, deadAgent{role, hinted})
+			restarts = append(restarts, deadAgent{role: role, hinted: hinted})
 		}
 	}
 
@@ -2325,14 +2353,16 @@ func (d *Daemon) checkAgentHealth() {
 	}
 	d.flushDownAlerts(mass)
 	for _, r := range restarts {
-		d.restartDeadAgent(r.role, now, ts, r.hinted)
+		d.restartDeadAgent(r, now, ts)
 	}
 }
 
-// deadAgent is a restart checkAgentHealth's probe pass decided on.
+// deadAgent is a restart checkAgentHealth's probe pass decided on. neverStarted
+// marks an agent proven never to have started (an untrusted exit, MUX-261).
 type deadAgent struct {
-	role   string
-	hinted bool
+	role         string
+	hinted       bool
+	neverStarted bool
 }
 
 // flushDownAlerts sends the agent-down alerts markAgentDown held this sweep,
@@ -2402,14 +2432,17 @@ func (d *Daemon) markAgentDown(role string, now int64) {
 //
 // A resume-only role (bus.ResumeOnlyRole: edit) with no resumable session is
 // left down and alerted rather than relaunched: a fresh edit discards the
-// conversation the user was in. That costs no restart attempt.
+// conversation the user was in. That costs no restart attempt. An agent that
+// never started (neverStarted) has no conversation to discard, so it is
+// relaunched fresh (restartUnstarted) whatever its role — edit included.
 //
 // A restart that returns an error is logged `agent-restart-failed` with its
 // attempt and reason and marks the role restartFailed, so no agent-recovered
 // follows it on the liveness heuristic alone (MUX-008). The waits inside the
 // restart beat the daemon's keepalive, so a sweep spent verifying restarts is
 // never read as a stalled daemon.
-func (d *Daemon) restartDeadAgent(role string, now int64, ts string, hinted bool) {
+func (d *Daemon) restartDeadAgent(dead deadAgent, now int64, ts string) {
+	role, hinted := dead.role, dead.hinted
 	defer func() { d.agentFailCounts[role] = 0 }()
 
 	if d.agentRestarts[role] >= 3 {
@@ -2425,7 +2458,7 @@ func (d *Daemon) restartDeadAgent(role string, now int64, ts string, hinted bool
 		return
 	}
 
-	if bus.ResumeOnlyRole(role) {
+	if !dead.neverStarted && bus.ResumeOnlyRole(role) {
 		if !hinted {
 			_, hinted = d.paneResumeID(d.session, role)
 		}
@@ -2452,7 +2485,11 @@ func (d *Daemon) restartDeadAgent(role string, now int64, ts string, hinted bool
 		d.refreshInboxSizes()
 	}
 
-	err := d.restartAgent(d.session, role, func() { bus.TouchKeepaliveDaemon(d.session) })
+	restart := d.restartAgent
+	if dead.neverStarted {
+		restart = d.restartUnstarted
+	}
+	err := restart(d.session, role, func() { bus.TouchKeepaliveDaemon(d.session) })
 	switch {
 	case errors.Is(err, bus.ErrResumeUnavailable):
 		d.alertResumeUnavailable(role, now)

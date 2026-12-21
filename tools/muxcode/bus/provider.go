@@ -31,7 +31,9 @@ const injectionGuardLines = 8
 // A live Claude Code folder-trust prompt is answered (AcceptClaudeTrust) and
 // the injection deferred: a daemon relaunch runs no AutoAccept pass, and the
 // wake's Escape preamble or Enter would choose the prompt's cancel or its
-// pre-selected "No, exit".
+// pre-selected "No, exit". A trust dialog that is not a recognised live menu —
+// still drawing, or a footer variant (claudeTrustMenuDrawing) — is refused
+// outright, never answered (MUX-261).
 // A blank capture refuses on the same fail-closed reasoning: an empty pane is
 // not positive evidence of an agent, only of a startup, a redraw, or a
 // promptless shell, and paneEndsAtShellPrompt has no last line to judge, so it
@@ -89,6 +91,10 @@ func captureInjectionTarget(session, target, role string) (string, error) {
 		}
 		LogLifecycle(session, "info", "auto-accept", "trust-prompt", role)
 		return content, fmt.Errorf("%s: pane at the folder-trust prompt, accepted; injection deferred: %w", role, ErrInjectionSkipped)
+	}
+	if claudeTrustMenuDrawing(content) {
+		LogLifecycle(session, "warn", "notify", "injection-refused", role+": pane shows the folder-trust dialog, not a recognised live menu")
+		return content, fmt.Errorf("%s: pane shows the folder-trust dialog, whose pre-selected option is \"No, exit\": %w", role, ErrInjectionSkipped)
 	}
 	return content, nil
 }

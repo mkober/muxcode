@@ -219,7 +219,7 @@ wait_for 15 "C/A: review launched once the file is gone" launched "agy review"
 echo "-- A: build and review on agy"
 for r in build review; do
   check "A: $r argv has --dangerously-skip-permissions" argv_has "agy-$r" --dangerously-skip-permissions
-  check "A: $r argv has --agent muxcode-$r" [ "$(argv_after "agy-$r" --agent)" = "muxcode-$r" ]
+  check "A: $r argv names agent muxcode-$r" [ "$(argv_after "agy-$r" --agent)" = "muxcode-$r" ]
   check "A: $r argv has a --settings trust argument" jq -e '.trustedWorkspaces | length == 1' <<<"$(argv_after "agy-$r" --settings)"
 done
 af() { cat "$P/.agents/agents/muxcode-$1.md" 2>/dev/null; }

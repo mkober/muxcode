@@ -338,6 +338,12 @@ func TestReportBlockedStartup_ReachesEdit(t *testing.T) {
 		t.Fatalf("gemini auth menu: %d reports to edit, want 1", n)
 	}
 
+	session = googlePaneEnv(t, "gemini")
+	reportBlockedStartup(session, "auto-accept", "edit", &GeminiProvider{}, geminiAuthPane)
+	if n := len(editEvents(t, session, "agent-startup-blocked")); n != 1 {
+		t.Fatalf("edit's own blocked startup: %d reports to edit, want 1 — not a dropped self-send", n)
+	}
+
 	session = googlePaneEnv(t, "agy")
 	reportBlockedStartup(session, "auto-accept", "build", &LocalProvider{}, geminiAuthPane)
 	if n := len(editEvents(t, session, "agent-startup-blocked")); n != 0 {
