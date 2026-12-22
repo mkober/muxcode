@@ -286,6 +286,19 @@ reply() { AGENT_ROLE="$ROLE" "$MUX" send "$TARGET" "$ACTION" "$1" --type respons
 in_repo() { (cd "$S_REPO" && "$@"); }
 active_spec() { in_repo "$MUX" spec get 2>/dev/null; }
 dirty() { git -C "$S_REPO" status --porcelain --untracked-files=all | tr '\n' ' '; }
+# foreign — dirty minus the run's own uncommitted writes, read by running the
+# muxcode graph own-writes command the dispatched message names (MUX-264 D1).
+# A message naming none lets nothing through.
+foreign() {
+  local id own
+  id=$(printf '%s' "$CONTENT" | grep -o 'graph own-writes [A-Za-z0-9._-]*' | head -1 | awk '{print $3}')
+  own="$S/own-writes"
+  : >"$own"
+  [ -n "$id" ] && "$MUX" graph own-writes "$id" >"$own" 2>/dev/null
+  git -C "$S_REPO" status --porcelain --untracked-files=all | while IFS= read -r line; do
+    grep -qxF -- "${line:3}" "$own" || printf '%s ' "$line"
+  done
+}
 
 act_plan() {
   local key story doc spec f
@@ -344,11 +357,11 @@ act_commit() {
     preflight)
       git -C "$S_REPO" fetch -q origin --prune
       br=$(git -C "$S_REPO" branch --show-current)
-      st=$(dirty)
+      st=$(foreign)
       [ "$br" = main ] && br="$br ON-MAIN"
       if [ -n "$st" ]; then reply "Branch $br. The tree is dirty: $st EXIT=1"; else reply "Branch $br, the tree is clean. EXIT=0"; fi ;;
     to-main)
-      st=$(dirty)
+      st=$(foreign)
       [ -n "$st" ] && { reply "Dirty: $st EXIT=1"; return; }
       git -C "$S_REPO" switch -q main && git -C "$S_REPO" pull -q --rebase origin main
       reply "On main at $(git -C "$S_REPO" rev-parse HEAD). EXIT=0" ;;
@@ -362,7 +375,7 @@ act_commit() {
       fi ;;
     adopt-branch)
       b=$(cat "$S/cur-branch")
-      st=$(dirty)
+      st=$(foreign)
       [ -n "$st" ] && { reply "Dirty: $st EXIT=1"; return; }
       git -C "$S_REPO" switch -q "$b" 2>/dev/null || { reply "git switch $b failed EXIT=1"; return; }
       if git -C "$S_REPO" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null; then
@@ -373,7 +386,7 @@ act_commit() {
       fi
       reply "Adopted $b at $(git -C "$S_REPO" rev-parse HEAD). EXIT=0" ;;
     create-branch)
-      st=$(dirty)
+      st=$(foreign)
       [ -n "$st" ] && { reply "Dirty: $st EXIT=1"; return; }
       br=$(git -C "$S_REPO" branch --show-current)
       [ "$br" = main ] || { reply "On $br, not main. EXIT=1"; return; }

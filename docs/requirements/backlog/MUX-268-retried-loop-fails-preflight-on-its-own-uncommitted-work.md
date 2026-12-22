@@ -70,7 +70,7 @@ has not been stopped by it; `55`'s `preflight` reports the tree and does not ref
 
 ### How this differs from MUX-264
 
-[MUX-264](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) starts from plan's
+[MUX-264](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) starts from plan's
 doc writes that reach no commit, and was filed on an earlier run that hit this same `preflight`
 failure with a doc write alone. Its decision D1 and one of its acceptance criteria cover the doc
 case of this defect.
@@ -134,7 +134,7 @@ Settled after D1 to D6. The parts that do not depend on them:
 
 ### Related
 
-- [MUX-264](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — plan's doc writes that miss their commit; shares the per-node record
+- [MUX-264](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — plan's doc writes that miss their commit; shares the per-node record
 - [MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker paused on a user decision; one of the ways a run stops mid-story
 - [MUX-258](../completed/MUX-258-epic-story-loop.md) — the 57 loop: "a dirty tree stops it, nothing is stashed"
 - [MUX-265](./MUX-265-env-scoped-cdk-destroy.md) — not related; named in the report as a candidate and checked

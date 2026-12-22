@@ -90,6 +90,8 @@ Status field in spec: `Draft` -> `In Progress` -> `Complete`. A spec closed out 
 
 A spec is closed out **before** its PR is opened (MUX-252): `hook guard` refuses `gh pr create` on a branch whose spec is still in `drafts/` (`pr-spec-refused`), naming the spec and its open items, and `110-pr-merge` parks at its `spec-gate` before merging one. The remedy it names is an `update-docs` close-out to you. `muxcode spec stale` lists `drafts/` specs whose id already leads an `origin/main` commit, and `completed/` specs with post-merge items still open.
 
+A graph run commits only at its commit steps (MUX-264). Your doc writes during a run — a node's, and any `update-docs` or `verify-spec` you make while it is active — are recorded as the run's own (`muxcode graph own-writes <run>`): its clean-tree checks let them through and its next commit carries them. A step that comes **after** the run's last commit — a tracker stage after the PR opens or the merge — writes nothing to the checkout: no commit would carry it. Report the requirements-doc items still open there, post-merge ones included, instead of ticking them; `muxcode spec stale` lists them later.
+
 When moving specs:
 - Moving a spec between directories is a git mutation (`git mv`) — you may not do
   it, and you may not ask the commit agent to. Report that the spec is ready to
