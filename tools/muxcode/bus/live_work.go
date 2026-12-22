@@ -29,23 +29,69 @@ func LiveBackgroundWork(session, role string) string {
 // failure: unreadable is non-nil only when no work was found and the process
 // tree could not be read, so "" then means unknown rather than none.
 func LiveBackgroundWorkDetail(session, role string) (work string, unreadable error) {
+	return NewLiveWorkSnapshot(session).Detail(role)
+}
+
+// LiveWorkSnapshot answers LiveBackgroundWorkDetail for many roles from one
+// read of each shared source — the proc and spawn registries and the process
+// table — each taken on first need and kept for the snapshot's life. It is
+// one sweep's view: a caller judging several roles builds one per sweep, so a
+// later sweep sees fresh state. Role-specific reads (the pane pid) are not
+// shared.
+type LiveWorkSnapshot struct {
+	session               string
+	procsRead, spawnsRead bool
+	procs                 []ProcEntry
+	procsErr              error
+	spawns                []SpawnEntry
+	spawnsErr             error
+	psRead                bool
+	ps                    string
+	psErr                 error
+}
+
+// NewLiveWorkSnapshot starts an empty snapshot of session; nothing is read
+// until a role is asked about.
+func NewLiveWorkSnapshot(session string) *LiveWorkSnapshot {
+	return &LiveWorkSnapshot{session: session}
+}
+
+// Detail is LiveBackgroundWorkDetail for role, read from the snapshot.
+func (s *LiveWorkSnapshot) Detail(role string) (work string, unreadable error) {
 	window := WindowForRole(role)
-	if procs, err := ReadProcEntries(session); err == nil {
-		for _, p := range procs {
+	if !s.procsRead {
+		s.procsRead = true
+		s.procs, s.procsErr = ReadProcEntries(s.session)
+	}
+	if s.procsErr == nil {
+		for _, p := range s.procs {
 			if p.Status == "running" && WindowForRole(p.Owner) == window && CheckProcAlive(p.PID) {
 				cmd, _ := ScrubForRole(role, p.Command)
 				return fmt.Sprintf("proc %s (pid %d: %s)", p.ID, p.PID, cmd), nil
 			}
 		}
 	}
-	if spawns, err := ReadSpawnEntries(session); err == nil {
-		for _, s := range spawns {
-			if (s.Status == "starting" || s.Status == "running") && s.RunID == "" && WindowForRole(s.Owner) == window {
-				return fmt.Sprintf("spawn %s (%s)", s.ID, s.SpawnRole), nil
+	if !s.spawnsRead {
+		s.spawnsRead = true
+		s.spawns, s.spawnsErr = ReadSpawnEntries(s.session)
+	}
+	if s.spawnsErr == nil {
+		for _, sp := range s.spawns {
+			if (sp.Status == "starting" || sp.Status == "running") && sp.RunID == "" && WindowForRole(sp.Owner) == window {
+				return fmt.Sprintf("spawn %s (%s)", sp.ID, sp.SpawnRole), nil
 			}
 		}
 	}
-	return ClaudeBackgroundShell(session, role)
+	return s.claudeBackgroundShell(role)
+}
+
+// processTable is the snapshot's one process-table read.
+func (s *LiveWorkSnapshot) processTable() (string, error) {
+	if !s.psRead {
+		s.psRead = true
+		s.ps, s.psErr = shellProbePS()
+	}
+	return s.ps, s.psErr
 }
 
 // ClaudeBackgroundShell names the first Claude background shell the role's
@@ -60,14 +106,20 @@ func LiveBackgroundWorkDetail(session, role string) (work string, unreadable err
 // process under the pane. The command is scrubbed (ScrubForRole) after the
 // listener is classified, so redaction cannot hide or fake the listener.
 func ClaudeBackgroundShell(session, role string) (string, error) {
+	return NewLiveWorkSnapshot(session).claudeBackgroundShell(role)
+}
+
+// claudeBackgroundShell is ClaudeBackgroundShell on the snapshot's process
+// table.
+func (s *LiveWorkSnapshot) claudeBackgroundShell(role string) (string, error) {
 	if !shellProbeIsClaude(role) {
 		return "", nil
 	}
-	pane, err := shellProbePanePID(session, role)
+	pane, err := shellProbePanePID(s.session, role)
 	if err != nil {
 		return "", fmt.Errorf("pane pid for %s: %w", role, err)
 	}
-	ps, err := shellProbePS()
+	ps, err := s.processTable()
 	if err != nil {
 		return "", fmt.Errorf("process table: %w", err)
 	}

@@ -30,8 +30,13 @@
 # refuses review's live turn and relaunches the frozen test; (G) the hook
 # guard warns on a blocking foreground command in a non-watch pane, does not
 # decide it, scrubs a credential from the warning and its row, and stays
-# silent in the watch pane. A coverage floor keeps a
-# skipped section from reporting green. ~4 min. Requires go, tmux, jq.
+# silent in the watch pane; (H) MUX-270 — deploy, its Bash calls in Claude's
+# snapshot-shell shape, freezes while a background shell runs: held off past
+# twice the threshold with no kill and the child alive, writing one
+# frozen-agent-held row and, past a 20 s live-work alert ceiling, one
+# agent-live-work-long alert to edit, then recovered once the work ends;
+# control: frozen holding only a listener-shaped shell, it is recovered. A coverage floor keeps a skipped section from reporting green.
+# ~6 min. Requires go, tmux, jq.
 set -uo pipefail
 
 PASS=0
@@ -107,6 +112,7 @@ unread()    { [ -n "$2" ] && jq -e --arg id "$2" 'select(.id == $id)' "$(busdir)
 frozen_pane() { tmux capture-pane -p -t "$SESSION:$1.1" | grep -v '^ *$' | tail -1 | grep -q 'esc to interrupt'; }
 frozen()    { frozen_pane "$1" && listener_gone "$1"; }
 alerts()    { local n; n=$(AGENT_ROLE=edit "$MUX" inbox --role edit --peek 2>/dev/null | grep -c "is frozen again"); echo "${n:-0}"; }
+live_alerts() { local n; n=$(AGENT_ROLE=edit "$MUX" inbox --role edit --peek 2>/dev/null | grep -c "Action: agent-live-work-long"); echo "${n:-0}"; }
 wait_for()  { local n=$(($1 * 4)) i; shift; for ((i = 0; i < n; i++)); do "$@" >/dev/null 2>&1 && return 0; sleep 0.25; done; return 1; }
 # send ROLE TEXT — a request from edit (run, when ROLE is edit); prints its
 # message id. --force: an earlier request on the same route stays an open
@@ -119,10 +125,12 @@ send() {
 # freeze ROLE MODE — freeze ROLE's running stub, a write it sees as newer
 # than its start.
 freeze() { sleep 1; echo "$2" >"$WORK/freeze-$1"; }
-# start_daemon FROZEN_SECS — a scratch daemon with that watchdog threshold.
+# start_daemon FROZEN_SECS [ALERT_SECS] — a scratch daemon with that watchdog
+# threshold and live-work alert ceiling (default: the 3600 s default).
 start_daemon() {
   if [ -n "$DPID" ]; then kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; fi
   (cd "$WORK/project" && MUXCODE_FROZEN_AGENT_SECS=$1 MUXCODE_FROZEN_DRAIN_SECS=8 \
+    MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS=${2:-3600} \
     exec "$MUX" watch "$SESSION" --poll 1 --debounce 1 >>"$WORK/daemon.log" 2>&1) &
   DPID=$!
   sleep 1
@@ -291,8 +299,60 @@ BG='{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"
 BG_OUT=$(printf '%s' "$BG" | AGENT_ROLE=commit BUS_ROLE=commit MUXCODE_COMMIT_CLI=claude "$MUX" hook guard 2>&1)
 check "G: control — silent for the same call in the background" eval '[ -z "$BG_OUT" ]'
 
+# ── H: MUX-270 — a frozen-looking agent waiting on its own background work ─
+echo "-- H: deploy waits on a live background shell (MUX-270), live-work alert ceiling 20 s"
+start_daemon 12 20
+check "H: daemon restarted with a 20 s live-work alert ceiling" kill -0 "$DPID"
+printf -- '---\ndescription: infra-deployer\n---\nStand-in.\n' >"$WORK/install/agents/infra-deployer.md"
+ROLES="$ROLES deploy"
+HWORK="$WORK/hwork.sh"
+printf 'while [ ! -e %s ]; do sleep 0.5; done\n' "$WORK/hwork.stop" >"$HWORK"
+tmux new-window -t "$SESSION" -n deploy -c "$WORK/project" "$SH"
+tmux split-window -h -t "$SESSION:deploy" -c "$WORK/project" "$SH"
+sleep 1
+type_in deploy "$(pane_env deploy); export MUXCODE_DEPLOY_CLI=claude CLAUDE_STUB_SNAPSHOT_SHELLS=1 CLAUDE_STUB_WORK_FILE=$WORK/work-deploy"
+type_in deploy "muxcode agent launch deploy"
+check "H: deploy: claude-stub up, Bash calls in Claude's snapshot-shell shape" wait_for 20 stub_new deploy
+check "H: deploy: inbox listener running" wait_for 20 listener_alive deploy
+work_alive() { pgrep -f "$HWORK" >/dev/null; }
+echo "bash $HWORK" >"$WORK/work-deploy"
+check "H: a background shell is running under deploy's claude" wait_for 10 work_alive
+H_PID=$(stub_pid deploy)
+freeze deploy 1
+check "H: deploy froze with its background shell still running" wait_for 10 eval 'frozen deploy && work_alive'
+H_ID=$(send deploy "frz-H request answered by the background work")
+check "H: a request is owed by the frozen deploy" unread deploy "$H_ID"
+sleep 30
+check "H: held off past twice the threshold — not detected, the same process" \
+  eval '! has_row frozen-agent-detected "^deploy: " && [ "$(stub_pid deploy)" = "$H_PID" ]'
+check "H: no restart spent and no kill while the work lives" eval '! has_row agent-killed "^deploy: " && ! has_row frozen-agent-restarted "^deploy"'
+check "H: the background child survived the hold" work_alive
+check "H: one frozen-agent-held row for the episode, naming the work" \
+  eval '[ "$(nrows frozen-agent-held "^deploy: ")" = 1 ] && rows frozen-agent-held | grep "^deploy: " | grep -q "shell pid"'
+check "H: past the ceiling, edit holds one agent-live-work-long alert" wait_for 15 eval '[ "$(live_alerts)" = 1 ]'
+check "H: the alert killed nothing — the same process, its child alive, one row" \
+  eval '[ "$(stub_pid deploy)" = "$H_PID" ] && work_alive && [ "$(nrows frozen-agent-held "^deploy: ")" = 1 ]'
+touch "$WORK/hwork.stop"
+check "H: the background work ended" wait_for 10 eval '! work_alive'
+if wait_for 45 has_row frozen-agent-detected "^deploy: "; then ok "H: once the work ends, the static pane is a freeze again"; else fail "H: detected after the work ended"; dump; fi
+check "H: the detection names the owed request" eval 'rows frozen-agent-detected | grep "^deploy: " | grep -q "$H_ID"'
+check "H: deploy killed and relaunched resume-first" wait_for 25 stub_new deploy "$H_PID"
+
+# muxcode:control listener-only — a listener is not work, so a frozen agent holding only one is recovered
+echo "-- H: negative control: a listener-shaped shell is not live work"
+wait_for 20 listener_alive deploy
+H2_PID=$(stub_pid deploy)
+echo "$MUX inbox --role analyze --poll --loop" >"$WORK/work-deploy"
+listener_shell() { pgrep -f "$MUX inbox --role analyze --poll --loop" >/dev/null; }
+check "H: a listener-shaped shell is running under deploy's claude" wait_for 10 listener_shell
+freeze deploy 1
+check "H: deploy froze holding only listener-shaped shells" wait_for 10 eval 'frozen deploy && listener_shell'
+H2_ID=$(send deploy "frz-H2 request held by a frozen deploy with only a listener")
+if wait_for 45 rows_ge frozen-agent-detected "^deploy: " 2; then ok "H: control — the listener-only freeze is detected"; else fail "H: control — listener-only freeze detected"; dump; fi
+check "H: control — recovered: a new claude-stub replaced it" wait_for 25 stub_new deploy "$H2_PID"
+
 echo "=== $PASS passed, $FAIL failed ==="
-FLOOR=64
+FLOOR=84
 [ "$PASS" -ge "$FLOOR" ] || { echo "FAIL: coverage floor not met ($PASS < $FLOOR)"; exit 1; }
 [ "$FAIL" -eq 0 ] || exit 1
 echo "PASS"

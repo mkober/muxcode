@@ -59,10 +59,10 @@ parking rounds, and what was decided for each spec since unparked or closed, are
 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
-| 1 | 2 | [`MUX-270`](./MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The frozen-agent watchdog kills an agent that is waiting on its own live background work — the command dies and a restart is spent on a healthy agent | High | — |
-| 2 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
-| 3 | 2 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A graph worker that stops on a user decision has no outcome of its own — `EXIT=0` runs build and review on nothing, no verdict parks a hold that hides the question | High | — |
-| 4 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
+| 1 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
+| 2 | 2 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A graph worker that stops on a user decision has no outcome of its own — `EXIT=0` runs build and review on nothing, no verdict parks a hold that hides the question | High | — |
+| 3 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
+| 4 | 2 | [`MUX-272`](./MUX-272-loop-has-no-road-for-a-live-check-before-the-pr.md) | A graph loop has no road for a live check the user asks for before the PR — edit holds the loop and hand-drives deploys and approvals outside the graph | High | ⇄ [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md), [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) |
 | 5 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
 | 6 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
@@ -70,7 +70,6 @@ parking rounds, and what was decided for each spec since unparked or closed, are
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-270`](./MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The Frozen-Agent Watchdog Kills an Agent That Is Waiting on Its Own Live Background Work (defect; issue [#331](https://github.com/mkober/muxcode/issues/331); two user decisions open) | High | — |
 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A Graph Run's Spec Writes Miss Their Commit and Leave a Dirty Tree That Stops the Loop (defect; issue [#325](https://github.com/mkober/muxcode/issues/325); four user decisions open) | High | — |
 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A Graph Worker That Stops on a User Decision Has No Outcome of Its Own, and No Way Back Into the Run (defect; issue [#329](https://github.com/mkober/muxcode/issues/329); six user decisions open) | High | — |
 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A Retried Story or Defect Loop Fails Preflight on Its Own Uncommitted Work (defect; issue [#330](https://github.com/mkober/muxcode/issues/330); six user decisions open) | High | ⇄ MUX-264 |
@@ -89,6 +88,7 @@ parking rounds, and what was decided for each spec since unparked or closed, are
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
 | [`MUX-271`](./MUX-271-auto-approve-ship-gate-on-a-clean-review.md) | Auto-Approve a Loop's Ship-Gate When Its Review Is Clean (feature; six user decisions open) | High | — |
+| [`MUX-272`](./MUX-272-loop-has-no-road-for-a-live-check-before-the-pr.md) | A Graph Loop Has No Road for a Live Check the User Asks for Before the PR (defect; issue [#333](https://github.com/mkober/muxcode/issues/333); D1–D7 decided 2026-12-22) | High | ⇄ MUX-267, MUX-268 |
 | [`MUX-257`](./MUX-257-tracker-sync-end-to-end-coverage.md) | Tracker Sync Is Not Exercised End to End Through the Builtin Templates | Medium | [MUX-256](../completed/MUX-256-graphs-keep-the-tracker-in-step.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
@@ -366,6 +366,7 @@ names any post-merge checks still open (`muxcode spec stale` lists them).
 | [`MUX-017`](../completed/MUX-017-gemini-cli-provider.md) | Antigravity CLI and Gemini CLI Providers (11 post-merge checks open) |
 | [`MUX-261`](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a New Repo, Claude's Trust Dialog Is Read as an Idle Agent and the Startup Wake Answers "No" (defect; issue [#322](https://github.com/mkober/muxcode/issues/322); 1 post-merge check open) |
 | [`MUX-262`](../completed/MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323); 1 post-merge check open) |
+| [`MUX-270`](../completed/MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The Frozen-Agent Watchdog Kills an Agent That Is Waiting on Its Own Live Background Work (defect; issue [#331](https://github.com/mkober/muxcode/issues/331); 1 post-merge check open) |
 
 ## Ideas without specs
 

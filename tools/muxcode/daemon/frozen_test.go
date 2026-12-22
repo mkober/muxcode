@@ -25,6 +25,10 @@ type frozenFixture struct {
 	unread     map[string][]string
 	unanswered map[string][]string
 	pendingErr map[string]error
+	liveWork   map[string]string
+	liveErr    map[string]error
+	liveSweeps int      // live-work views opened, one per sweep
+	liveAsked  []string // roles asked about, in order
 	recovered  chan string
 	notified   []string
 	snapshots  int
@@ -47,8 +51,19 @@ func newFrozenFixture(t *testing.T) *frozenFixture {
 		unread:     map[string][]string{},
 		unanswered: map[string][]string{},
 		pendingErr: map[string]error{},
+		liveWork:   map[string]string{},
+		liveErr:    map[string]error{},
 		recovered:  make(chan string, 16),
 	}
+	origLive := liveWorkSweepFn
+	liveWorkSweepFn = func(string) func(string) (string, error) {
+		f.liveSweeps++
+		return func(role string) (string, error) {
+			f.liveAsked = append(f.liveAsked, role)
+			return f.liveWork[role], f.liveErr[role]
+		}
+	}
+	t.Cleanup(func() { liveWorkSweepFn = origLive })
 	f.d = f.newDaemon()
 	return f
 }
@@ -129,7 +144,10 @@ func (f *frozenFixture) alerts(t *testing.T, action string) int {
 }
 
 // MUX-241: static, active and owed work for the threshold — recovered, with
-// the evidence on the row. Not a sample earlier.
+// the evidence on the row. Not a sample earlier. With no live background work
+// this is also MUX-270's control: the hold-off must not swallow a real freeze.
+//
+// muxcode:control
 func TestFrozenAgent_RecoveredAtTheThreshold(t *testing.T) {
 	f := newFrozenFixture(t)
 	f.freeze("build", "req-1")
@@ -143,6 +161,171 @@ func TestFrozenAgent_RecoveredAtTheThreshold(t *testing.T) {
 	rows := f.rows("frozen-agent-detected")
 	if len(rows) != 1 || !strings.Contains(rows[0].Detail, "pane static 5m") || !strings.Contains(rows[0].Detail, "unread [req-1]") {
 		t.Errorf("frozen-agent-detected rows = %+v, want one carrying the evidence", rows)
+	}
+}
+
+// MUX-270: an agent waiting on its own background shell — static, active,
+// owing the request the shell answers — is held off however long it waits,
+// spending no restart; once the work ends the threshold counts from there.
+// The 2026-12-21 incident: the run agent was killed mid-script.
+func TestFrozenAgent_LiveBackgroundWorkHoldsOff(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.liveWork["build"] = "background shell pid 59959 (bash scripts/test-x.sh)"
+	if got := f.run(t, 1800); len(got) != 0 {
+		t.Fatalf("an agent waiting on live work was recovered: %v", got)
+	}
+	if rows := f.rows("frozen-agent-detected"); len(rows) != 0 {
+		t.Errorf("a held-off agent must not be detected, rows %+v", rows)
+	}
+	if n := len(f.d.frozen.attempts["build"]); n != 0 {
+		t.Errorf("a hold-off spent %d of the hour's restarts", n)
+	}
+
+	delete(f.liveWork, "build")
+	if got := f.run(t, 270); len(got) != 0 {
+		t.Fatalf("recovered %v before a full threshold after the work ended", got)
+	}
+	if got := f.run(t, 60); len(got) != 1 || got[0] != "build" {
+		t.Fatalf("once the work ends a static pane is a freeze again: recovered %v", got)
+	}
+}
+
+// MUX-270: a process tree that cannot be read is no known work — the freeze
+// is judged as before, and the unknown is logged once for the spell.
+func TestFrozenAgent_UnreadableLiveWorkFallsBack(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.liveErr["build"] = errors.New("ps: operation not permitted")
+	if got := f.run(t, 330); len(got) != 1 || got[0] != "build" {
+		t.Fatalf("an unreadable tree must not hold the watchdog off: recovered %v", got)
+	}
+	if rows := f.rows("frozen-agent-live-work-unknown"); len(rows) != 1 {
+		t.Errorf("want one frozen-agent-live-work-unknown row for the spell, have %d", len(rows))
+	}
+}
+
+// MUX-270 D1/D2: an episode of live work writes one frozen-agent-held row
+// once it holds off a detection, and one agent-live-work-long alert once the
+// hold reaches the ceiling — nothing killed, no restart spent. A second
+// episode after the work ends gets its own row and alert.
+func TestFrozenAgent_LiveWorkHoldRowAndAlertPerEpisode(t *testing.T) {
+	f := newFrozenFixture(t)
+	t.Setenv("MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS", "900")
+	f.freeze("build", "req-1")
+	f.liveWork["build"] = "background shell pid 59959 (bash scripts/test-x.sh)"
+	if got := f.run(t, 1800); len(got) != 0 {
+		t.Fatalf("a held-off agent was recovered: %v", got)
+	}
+	held := f.rows("frozen-agent-held")
+	if len(held) != 1 || !strings.Contains(held[0].Detail, "pid 59959") {
+		t.Errorf("frozen-agent-held rows = %+v, want one naming the work", held)
+	}
+	if n := f.alerts(t, "agent-live-work-long"); n != 1 {
+		t.Errorf("edit holds %d agent-live-work-long alerts, want 1", n)
+	}
+	if n := len(f.d.frozen.attempts["build"]); n != 0 {
+		t.Errorf("the hold spent %d restarts", n)
+	}
+
+	delete(f.liveWork, "build")
+	f.run(t, 30)
+	f.liveWork["build"] = "background shell pid 60001 (bash scripts/test-y.sh)"
+	if got := f.run(t, 1800); len(got) != 0 {
+		t.Fatalf("the second episode was recovered: %v", got)
+	}
+	if held := f.rows("frozen-agent-held"); len(held) != 2 || !strings.Contains(held[1].Detail, "pid 60001") {
+		t.Errorf("a new episode must write its own row, rows %+v", held)
+	}
+	if n := f.alerts(t, "agent-live-work-long"); n != 2 {
+		t.Errorf("a new episode must send its own alert, edit holds %d", n)
+	}
+}
+
+// MUX-270 D1: a ceiling of 0 sends no alert; the hold and its row stand.
+func TestFrozenAgent_LiveWorkAlertOff(t *testing.T) {
+	f := newFrozenFixture(t)
+	t.Setenv("MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS", "0")
+	f.freeze("build", "req-1")
+	f.liveWork["build"] = "background shell pid 59959"
+	if got := f.run(t, 7200); len(got) != 0 {
+		t.Fatalf("recovered %v", got)
+	}
+	if n := f.alerts(t, "agent-live-work-long"); n != 0 {
+		t.Errorf("alert off, yet edit holds %d agent-live-work-long alerts", n)
+	}
+	if rows := f.rows("frozen-agent-held"); len(rows) != 1 {
+		t.Errorf("want one frozen-agent-held row, have %d", len(rows))
+	}
+}
+
+// MUX-270 D1: a hold shorter than the ceiling alerts nobody.
+//
+// muxcode:control
+func TestFrozenAgent_LiveWorkHoldBelowCeilingSendsNoAlert(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.liveWork["build"] = "background shell pid 59959"
+	f.run(t, 3000)
+	if n := f.alerts(t, "agent-live-work-long"); n != 0 {
+		t.Errorf("a 50-minute hold under the 3600 s default sent %d alerts", n)
+	}
+	if rows := f.rows("frozen-agent-held"); len(rows) != 1 {
+		t.Errorf("the hold itself must still be logged once, have %d rows", len(rows))
+	}
+}
+
+// MUX-270 review: the unknown row counts as written only once it lands — a
+// failed write is retried on the next sweep, and once one succeeds the spell
+// is reported and no further row is written.
+func TestFrozenAgent_UnknownRowRetriedAfterAFailedWrite(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.liveErr["build"] = errors.New("ps: operation not permitted")
+	attempts, failing := 0, true
+	orig := frozenLogChecked
+	frozenLogChecked = func(session, level, source, event, detail string) error {
+		attempts++
+		if failing {
+			return errors.New("lifecycle log unwritable")
+		}
+		return orig(session, level, source, event, detail)
+	}
+	t.Cleanup(func() { frozenLogChecked = orig })
+
+	f.run(t, 60)
+	if attempts < 2 {
+		t.Fatalf("a failed write must be retried next sweep, attempted %d times", attempts)
+	}
+	failing = false
+	f.run(t, 60)
+	before := attempts
+	f.run(t, 90)
+	if attempts != before {
+		t.Errorf("once written, the spell must not be logged again: %d more attempts", attempts-before)
+	}
+	if rows := f.rows("frozen-agent-live-work-unknown"); len(rows) != 1 {
+		t.Errorf("want exactly one row once the write succeeds, have %d", len(rows))
+	}
+}
+
+// MUX-270 review: one sweep opens one live-work view for every role it
+// judges, and a sweep with no eligible role asks nothing.
+func TestFrozenAgent_OneLiveWorkViewPerSweep(t *testing.T) {
+	f := newFrozenFixture(t)
+	f.freeze("build", "req-1")
+	f.freeze("test", "req-2")
+	f.now += 30
+	f.d.checkFrozenAgentsAt(f.now)
+	if f.liveSweeps != 1 || len(f.liveAsked) != 2 {
+		t.Errorf("one sweep over build and test: %d views, roles asked %v; want 1 view, both roles", f.liveSweeps, f.liveAsked)
+	}
+
+	g := newFrozenFixture(t)
+	g.now += 30
+	g.d.checkFrozenAgentsAt(g.now)
+	if len(g.liveAsked) != 0 {
+		t.Errorf("no eligible role must ask nothing, asked %v", g.liveAsked)
 	}
 }
 
@@ -463,6 +646,46 @@ func TestFrozenAgent_AlertsSurviveAFullInbox(t *testing.T) {
 			t.Errorf("alerts %d — want exactly one eventual delivery", n)
 		}
 	})
+}
+
+// MUX-270 review: two live-work episodes reaching the ceiling while edit's
+// inbox is full each keep their own pending alert — the second does not
+// replace the first — and both are delivered once there is room.
+func TestFrozenAgent_LiveWorkAlertsOfTwoEpisodesSurviveAFullInbox(t *testing.T) {
+	f := newFrozenFixture(t)
+	t.Setenv("MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS", "600")
+	f.freeze("build", "req-1")
+	f.fillEdit(t)
+	f.liveWork["build"] = "background shell pid 59959"
+	f.run(t, 900)
+	delete(f.liveWork, "build")
+	f.run(t, 30)
+	f.liveWork["build"] = "background shell pid 60001"
+	f.run(t, 900)
+	if n := f.alerts(t, "agent-live-work-long"); n != 0 || len(f.d.frozen.alerts) != 2 {
+		t.Fatalf("edit full: %d delivered, %d pending — want none delivered, two pending", n, len(f.d.frozen.alerts))
+	}
+
+	queued, _ := bus.Peek(f.session, "edit")
+	for _, m := range queued[:2] {
+		if _, err := bus.ConsumeByID(f.session, "edit", m.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.run(t, 60)
+	msgs, _ := bus.Peek(f.session, "edit")
+	var got []string
+	for _, m := range msgs {
+		if m.Action == "agent-live-work-long" {
+			got = append(got, m.Payload)
+		}
+	}
+	if len(got) != 2 || !strings.Contains(strings.Join(got, "\n"), "pid 59959") || !strings.Contains(strings.Join(got, "\n"), "pid 60001") {
+		t.Errorf("delivered %q — want one alert per episode, both episodes named", got)
+	}
+	if len(f.d.frozen.alerts) != 0 {
+		t.Errorf("%d alerts still pending after delivery", len(f.d.frozen.alerts))
+	}
 }
 
 // giveUpWithEditFull drives build to the third freeze with edit's inbox full,

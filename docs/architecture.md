@@ -665,6 +665,38 @@ failure logged once as `frozen-agent-drain-unreadable`.
 reloading, restart-verifying, harness or health-excluded role; and any non-Claude provider —
 their idle probes are not trusted for this, and they cannot resume.
 
+**Live background work holds the watchdog off**
+([MUX-270](requirements/completed/MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md)).
+A Claude agent that starts a long command in the background and waits for it has a static pane
+and an owed request, and is not frozen. Before a role is counted frozen the watchdog asks the
+idle rescue's own definition of live work (`bus.LiveBackgroundWorkDetail`, one definition, not a
+second): a running `muxcode proc`, a spawn worker, or a background shell under its `claude`
+process other than its inbox listener. The registries and the process table are read once per
+sweep (`bus.LiveWorkSnapshot`), the pane pid once per role.
+
+| Case | What the watchdog does | Lifecycle row |
+|------|------------------------|---------------|
+| The role owns live background work | Its static spell is reset: no detection, no kill, no restart counted. The threshold counts from the end of the work | — |
+| Its only background shell is the inbox listener | Not live work: judged as before | — |
+| The process tree cannot be read | No known work: judged as before | `frozen-agent-live-work-unknown`, once per role per spell. The spell counts as reported only once the row is written (`LogLifecycleChecked`), so a failed write is retried |
+
+The hold has no limit, and a long one is reported, never killed. An **episode** starts the first
+sweep live work holds the role, and ends the first sweep it does not, or when the role goes idle,
+owes nothing or is no longer watched.
+
+| Within an episode | What happens | Lifecycle row |
+|-------------------|--------------|---------------|
+| The pane has been static for the threshold — a detection the work prevented | One row naming the work, once per episode; a failed write is retried | `frozen-agent-held` |
+| The episode has lasted `MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS` (3600; `0` off), measured from its start | Edit gets one `agent-live-work-long` alert naming the role, the work and the duration. No kill, no restart counted | `frozen-agent-live-work-long` |
+
+Each episode's alert is queued under its own key, persisted and retried like the watchdog's
+other alerts, so a full inbox delays it and a later episode never replaces it. The alert never
+kills: the watchdog cannot tell a long job from a hung one, so it tells a person.
+
+The incident: on 2026-12-21 the run agent was waiting on a background integration script,
+which the idle rescue correctly left alone (`task-timeout`, "still waiting on its live
+background work"). Ten minutes later this watchdog killed it, taking the script with it.
+
 **The response** is `bus.KillAgent`, the same road as [`muxcode kill`](agent-bus.md#muxcode-kill):
 SIGTERM, then SIGKILL, then a resume-first relaunch. The daemon does not force it: the kill
 goes through `KillAgent`'s moving-spinner check, so an agent that resumed a live turn between
@@ -708,7 +740,11 @@ behaviour that MUX-241 leaves as it was.
 
 **`muxcode diagnose`** names `muxcode kill <role>` as the remedy for a Claude pane that ignores
 keystrokes, and reconciles a pane's "N shells still running" indicator against the agent's
-process tree (`shell_reconcile`), so a stale indicator is not read as a live hang.
+process tree (`shell_reconcile`), so a stale indicator is not read as a live hang. It agrees
+with the watchdog on live work (MUX-270): the report carries live-work evidence at role level
+(`LiveWork`, also when the task has expired or there is none), and for an active agent with live
+background work the last remedy reads "A long job, not a frozen agent … let the work finish",
+not `muxcode kill`.
 
 Core code: `daemon/frozen.go` (`checkFrozenAgents`, `respondToFreeze`, `checkFrozenDrains`),
 `bus/kill.go` (`KillAgent`, `FindAgentProcess`), `bus/inbox.go` (`PendingRequests`, `PendingWork`),
