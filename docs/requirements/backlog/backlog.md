@@ -91,6 +91,7 @@ parking rounds, and what was decided for each spec since unparked or closed, are
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
+| [`MUX-271`](./MUX-271-auto-approve-ship-gate-on-a-clean-review.md) | Auto-Approve a Loop's Ship-Gate When Its Review Is Clean (feature; six user decisions open) | High | — |
 | [`MUX-257`](./MUX-257-tracker-sync-end-to-end-coverage.md) | Tracker Sync Is Not Exercised End to End Through the Builtin Templates | Medium | [MUX-256](../completed/MUX-256-graphs-keep-the-tracker-in-step.md) |
 | [`MUX-246`](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) | The Daemon Auto-Approves Gates on Runs Whose Creator May Self-Approve | Medium | — |
 | [`MUX-138`](./MUX-138-github-versioning-releases.md) | GitHub versioning & releases | Medium | — |
