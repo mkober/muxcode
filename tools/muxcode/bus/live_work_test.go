@@ -175,6 +175,27 @@ func TestClaudeBackgroundShell(t *testing.T) {
 	}
 }
 
+// MUX-270 review: a snapshot reads the process table once however many roles
+// it judges, each role still classified on its own pane; a new snapshot reads
+// it afresh.
+func TestLiveWorkSnapshot_OneProcessTableForManyRoles(t *testing.T) {
+	useTempBusDir(t)
+	work := shellTree(snapshotShell(500, 200, `'sleep 600'`))
+	calls := stubShellProbe(t, true, 100, nil, work, nil)
+	snap := NewLiveWorkSnapshot("s")
+	for _, role := range []string{"build", "test", "review"} {
+		if got, err := snap.Detail(role); err != nil || got != "shell pid 500: sleep 600" {
+			t.Errorf("%s: %q, %v", role, got, err)
+		}
+	}
+	if *calls != 1 {
+		t.Errorf("one snapshot over three roles read the process table %d times, want 1", *calls)
+	}
+	if _, err := NewLiveWorkSnapshot("s").Detail("build"); err != nil || *calls != 2 {
+		t.Errorf("a new snapshot must read afresh: %d reads, %v", *calls, err)
+	}
+}
+
 // MUX-253 Phase 3: diagnose lists the live shell on the in-flight task, in
 // JSON and text; with no shell the field and the line are absent.
 func TestDiagnoseInFlightTaskNamesLiveShell(t *testing.T) {
@@ -203,6 +224,40 @@ func TestDiagnoseInFlightTaskNamesLiveShell(t *testing.T) {
 	}
 	if out := StripANSI(FormatDiagnosticReport(&DiagnosticReport{Role: "commit", InFlightTasks: tasks})); strings.Contains(out, "waiting on live background work") {
 		t.Errorf("control: a waiting line with no live work:\n%s", out)
+	}
+}
+
+// MUX-270 review: a background command that outlived its task — no task in
+// flight, the request only unread or unanswered — is still live work on the
+// report, so diagnose agrees with the watchdog and offers no kill. Control:
+// no shell, and the kill road is back.
+func TestDiagnoseLiveWorkWithNoInFlightTask(t *testing.T) {
+	useTempBusDir(t)
+	const session = "live-work-expired"
+	if err := os.MkdirAll(BusDir(session), 0755); err != nil {
+		t.Fatal(err)
+	}
+	stubShellProbe(t, true, 100, nil, shellTree(snapshotShell(500, 200, `'bash scripts/test-x.sh'`)), nil)
+	report := CollectEvidenceWith(session, "commit", TmuxServerEvidence{})
+	report.AgentState.Provider = "claude"
+	if len(report.InFlightTasks) != 0 || report.LiveWork != "shell pid 500: bash scripts/test-x.sh" {
+		t.Fatalf("no task in flight: tasks %+v, LiveWork %q — want the shell on the report", report.InFlightTasks, report.LiveWork)
+	}
+	if got := wedgedRemedy(&report); !strings.Contains(got, "long job") || strings.Contains(got, "muxcode kill") {
+		t.Errorf("remedy with live work and no task = %q, want a long job and no kill", got)
+	}
+	if out := StripANSI(FormatDiagnosticReport(&report)); !strings.Contains(out, "Live background work: shell pid 500") {
+		t.Errorf("text report does not name the live work:\n%s", out)
+	}
+
+	stubShellProbe(t, true, 100, nil, shellTree(), nil)
+	report = CollectEvidenceWith(session, "commit", TmuxServerEvidence{})
+	report.AgentState.Provider = "claude"
+	if report.LiveWork != "" {
+		t.Errorf("control: no shell, yet LiveWork = %q", report.LiveWork)
+	}
+	if got := wedgedRemedy(&report); !strings.Contains(got, "muxcode kill commit") {
+		t.Errorf("control: with no live work the kill road must stand, got %q", got)
 	}
 }
 

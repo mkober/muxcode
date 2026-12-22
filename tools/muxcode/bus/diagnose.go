@@ -27,6 +27,8 @@ type DiagnosticReport struct {
 	InFlightTasks []InFlightTaskEvidence `json:"in_flight_tasks"`
 	// RescuedTasks is a consumer-visible JSON field (`diagnose --json`, MUX-255).
 	RescuedTasks []RescuedTaskEvidence `json:"rescued_tasks,omitempty"`
+	// LiveWork is consumer-visible (`diagnose --json`): see reportLiveWork (MUX-270).
+	LiveWork string `json:"live_work,omitempty"`
 	// TmuxServer is a consumer-visible JSON field (`diagnose --json`, MUX-254).
 	TmuxServer TmuxServerEvidence  `json:"tmux_server"`
 	Timeline   []TimelineEvent     `json:"timeline"`
@@ -375,6 +377,7 @@ func CollectEvidence(session, role string) DiagnosticReport {
 // collects it once — an lsof per role, and a probe timeout per role on an
 // unresponsive server, otherwise.
 func CollectEvidenceWith(session, role string, tmux TmuxServerEvidence) DiagnosticReport {
+	liveWork := LiveBackgroundWork(session, role)
 	return DiagnosticReport{
 		Role:          role,
 		Session:       session,
@@ -383,7 +386,8 @@ func CollectEvidenceWith(session, role string, tmux TmuxServerEvidence) Diagnost
 		InboxState:    CollectInboxState(session, role),
 		NotifyState:   CollectNotifyState(session, role),
 		DaemonState:   CollectDaemonState(session),
-		InFlightTasks: CollectInFlightTasks(session, role),
+		LiveWork:      liveWork,
+		InFlightTasks: collectInFlightTasks(session, role, func() string { return liveWork }),
 		RescuedTasks:  CollectRescuedTasks(session, role),
 		TmuxServer:    tmux,
 	}
@@ -392,6 +396,12 @@ func CollectEvidenceWith(session, role string, tmux TmuxServerEvidence) Diagnost
 // CollectInFlightTasks lists the tracked tasks still in flight to role, each
 // with any answer already found and whether the wake gate blocks on it.
 func CollectInFlightTasks(session, role string) []InFlightTaskEvidence {
+	return collectInFlightTasks(session, role, func() string { return LiveBackgroundWork(session, role) })
+}
+
+// collectInFlightTasks is CollectInFlightTasks with the live-work answer
+// supplied, asked only once a task to role is found.
+func collectInFlightTasks(session, role string, live func() string) []InFlightTaskEvidence {
 	tasks, _ := ListTasks(session, TaskInFlight)
 	blocker, _, blocked := wakeBlockedByTask(session, role)
 	now := time.Now().Unix()
@@ -403,7 +413,7 @@ func CollectInFlightTasks(session, role string) []InFlightTaskEvidence {
 			continue
 		}
 		if !workRead {
-			liveWork, workRead = LiveBackgroundWork(session, role), true
+			liveWork, workRead = live(), true
 		}
 		ev := InFlightTaskEvidence{
 			ID: t.ID, From: t.From, Action: t.Action, AgeSecs: now - t.SentAt,
@@ -1544,7 +1554,14 @@ func checkActiveWithStaleMessages(report *DiagnosticReport) *DiagnosticFinding {
 // wedgedRemedy is the last road for an active agent that will not drain: for
 // Claude, `muxcode kill` — a frozen TUI ignores every keystroke, so the
 // send-keys roads (deliver, reload, resume --force) cannot reach it (MUX-241).
+// An agent waiting on its own live background work is a long job, not a
+// frozen one — the frozen-agent watchdog holds off it (MUX-270) — so diagnose
+// says so rather than offer the kill.
 func wedgedRemedy(report *DiagnosticReport) string {
+	if work := reportLiveWork(report); work != "" {
+		return fmt.Sprintf("A long job, not a frozen agent: it is waiting on its own live background work (%s), "+
+			"and the frozen-agent watchdog leaves it alone — let the work finish; kill only if the work itself is hung", work)
+	}
 	if report.AgentState.Provider == "claude" && !IsHostedRole(report.Role) {
 		return fmt.Sprintf("If the pane ignores keystrokes (a frozen TUI), kill and relaunch it resume-first: muxcode kill %s "+
 			"(add --force over a live spinner) — deliver, reload and resume all type into the pane and cannot reach it", report.Role)
@@ -1553,6 +1570,22 @@ func wedgedRemedy(report *DiagnosticReport) string {
 		return fmt.Sprintf("If the pane ignores keystrokes (a frozen TUI), kill and relaunch its host: muxcode kill %s", WindowForRole(report.Role))
 	}
 	return "If wedged, restart it: " + relaunchCommand(report, true)
+}
+
+// reportLiveWork is the role's live background work — the report's own
+// LiveWork, read once per report whether or not a task is in flight, else any
+// in-flight task's — or "". It is the frozen-agent watchdog's own question,
+// so diagnose and the watchdog agree even after a task has expired (MUX-270).
+func reportLiveWork(report *DiagnosticReport) string {
+	if report.LiveWork != "" {
+		return report.LiveWork
+	}
+	for _, t := range report.InFlightTasks {
+		if t.LiveWork != "" {
+			return t.LiveWork
+		}
+	}
+	return ""
 }
 
 // checkAgentDown detects an agent whose process is gone without an intentional
@@ -1948,6 +1981,9 @@ func FormatDiagnosticReport(report *DiagnosticReport) string {
 			diagColorPurple, m.From, m.Action, diagColorReset,
 			m.Preview,
 			diagColorComment, m.AgeSecs, diagColorReset))
+	}
+	if report.LiveWork != "" {
+		b.WriteString(fmt.Sprintf("\n  %sLive background work:%s %s\n", diagColorComment, diagColorReset, report.LiveWork))
 	}
 	if len(report.InFlightTasks) > 0 {
 		b.WriteString(fmt.Sprintf("\n  %sIn-flight tasks:%s %d\n", diagColorComment, diagColorReset, len(report.InFlightTasks)))

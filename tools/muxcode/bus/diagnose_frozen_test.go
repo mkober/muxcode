@@ -61,3 +61,15 @@ func TestWedgedRemedy_NamesTheKillRoadForClaude(t *testing.T) {
 		t.Errorf("codex remedy = %q, want reload", got)
 	}
 }
+
+// MUX-270: diagnose agrees with the watchdog — an agent whose in-flight task
+// waits on its own live background work is a long job, not a frozen agent,
+// and is not steered to the kill road.
+func TestWedgedRemedy_LiveWorkIsALongJob(t *testing.T) {
+	waiting := &DiagnosticReport{Role: "run", AgentState: AgentStateEvidence{Provider: "claude"},
+		InFlightTasks: []InFlightTaskEvidence{{ID: "T1", LiveWork: "shell pid 59959: bash scripts/test-x.sh"}}}
+	got := wedgedRemedy(waiting)
+	if !strings.Contains(got, "long job") || !strings.Contains(got, "shell pid 59959") || strings.Contains(got, "muxcode kill") {
+		t.Errorf("live-work remedy = %q, want a long job naming the work and no kill", got)
+	}
+}

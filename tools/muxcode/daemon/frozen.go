@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mkober/muxcode/tools/muxcode/bus"
@@ -59,6 +60,31 @@ func frozenDrainSecs() int64 {
 	return 120
 }
 
+// frozenLiveWorkAlertSecs is MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS: how long one
+// episode of live background work may hold the watchdog off before edit is
+// alerted (D1 of MUX-270, default 3600); 0 sends no alert. An unset,
+// unparsable or negative value is the default.
+func frozenLiveWorkAlertSecs() int64 {
+	v, err := strconv.ParseInt(frozenSetting("MUXCODE_FROZEN_LIVE_WORK_ALERT_SECS"), 10, 64)
+	if err != nil || v < 0 {
+		return 3600
+	}
+	return v
+}
+
+// frozenHold is one episode of live background work holding a role off
+// (MUX-270). It begins on the first sweep that sees the work and ends on the
+// first that does not. pane and since time the static spell inside it; held
+// and alerted record the episode's one frozen-agent-held row and one
+// agent-live-work-long alert.
+type frozenHold struct {
+	start   int64
+	pane    string
+	since   int64
+	held    bool
+	alerted bool
+}
+
 // frozenWatch is the watchdog's per-role memory. attempts, gaveUp and alerts
 // are persisted together (frozenState); the rest lives and dies with the
 // daemon. loaded is false until the persisted state has been read — or found
@@ -73,6 +99,8 @@ type frozenWatch struct {
 	gaveUp     map[string]bool    // role → alerted edit for the current hour's cap
 	drain      map[string]*frozenDrain
 	alerts     map[string]*frozenAlert // role/action → an alert not yet delivered
+	liveUnread map[string]bool         // role → its unreadable-process-tree row is written for this spell
+	held       map[string]*frozenHold  // role → the live-work episode holding it off
 }
 
 // frozenDrain is one recovery's pending check that the relaunched agent read
@@ -122,12 +150,16 @@ func (w *frozenWatch) init() {
 		w.gaveUp = map[string]bool{}
 		w.drain = map[string]*frozenDrain{}
 		w.alerts = map[string]*frozenAlert{}
+		w.liveUnread = map[string]bool{}
+		w.held = map[string]*frozenHold{}
 	}
 }
 
+// reset ends role's static spell and any live-work episode.
 func (w *frozenWatch) reset(role string) {
 	delete(w.pane, role)
 	delete(w.since, role)
+	delete(w.held, role)
 }
 
 // loadFrozenState restores the cap and the undelivered alerts from
@@ -229,6 +261,22 @@ func (d *Daemon) withholdRecovery(role, reason, evidence string) {
 // spawn or health-excluded role, nor any non-Claude provider, whose idle
 // probe is not trusted here and which cannot resume.
 //
+// Nor is an agent waiting on its own live background work (MUX-270): a
+// Claude agent waiting on a background shell shows a static, active pane
+// while it owes the request the shell is answering. Live work is the idle
+// rescue's own definition (bus.LiveBackgroundWorkDetail, read once per sweep
+// through liveWorkSweepFn — a
+// running `muxcode proc`, a spawn worker, a background shell other than the
+// inbox listener). While it holds, the role's static spell is reset, so the
+// threshold counts from the end of the work and no restart is spent. A
+// process tree that cannot be read is no known work: the freeze is judged
+// as before, logged once per spell (frozen-agent-live-work-unknown). The
+// hold has no limit, but it is not silent (holdForLiveWork): an episode
+// whose pane stays static past the threshold writes one frozen-agent-held
+// row, and one held off for frozenLiveWorkAlertSecs sends edit one
+// agent-live-work-long alert — a person, not the watchdog, tells a long job
+// from a hung one.
+//
 // The response is bus.KillAgent — SIGTERM then SIGKILL, relaunched
 // resume-first — at most frozenAttemptsPerHour times per role per hour,
 // counted on disk (frozenStatePath) so a daemon restart cannot reset it; a
@@ -261,6 +309,8 @@ func (d *Daemon) checkFrozenAgentsAt(now int64) {
 	d.checkFrozenDrains(now, pending)
 
 	windows := d.sessionWindows()
+	live := liveWorkSweepFn(d.session)
+	alertSecs := sync.OnceValue(frozenLiveWorkAlertSecs)
 	for _, role := range bus.KnownRoles {
 		if !d.frozenWatched(role, windows) {
 			w.reset(role)
@@ -271,6 +321,11 @@ func (d *Daemon) checkFrozenAgentsAt(now int64) {
 			w.reset(role)
 			continue
 		}
+		if work := d.frozenLiveWork(role, live); work != "" {
+			d.holdForLiveWork(role, now, threshold, work, alertSecs)
+			continue
+		}
+		delete(w.held, role)
 		content, err := d.capturePane(bus.PaneTarget(d.session, role), 0)
 		if err != nil {
 			w.reset(role)
@@ -290,6 +345,89 @@ func (d *Daemon) checkFrozenAgentsAt(now int64) {
 		d.respondToFreeze(role, now, evidence, unread)
 	}
 	d.flushFrozenAlerts()
+}
+
+// liveWorkSweepFn opens one sweep's live-work view: the shared definition
+// (bus.LiveBackgroundWorkDetail) over one bus.LiveWorkSnapshot, so a sweep
+// judging several roles reads the registries and the process table once. A
+// seam so tests stand in a background shell without a process tree.
+var liveWorkSweepFn = func(session string) func(role string) (string, error) {
+	return bus.NewLiveWorkSnapshot(session).Detail
+}
+
+// frozenLogChecked writes a lifecycle row and reports whether it landed; a
+// seam so a failed write can be tested.
+var frozenLogChecked = bus.LogLifecycleChecked
+
+// frozenLiveWork is the live background work role owns, which holds the
+// watchdog off (MUX-270), or "" for none. An unreadable process tree holds
+// nothing and writes frozen-agent-live-work-unknown once per spell — the
+// spell counts as reported only once the row is written, so a failed write is
+// retried.
+func (d *Daemon) frozenLiveWork(role string, live func(string) (string, error)) string {
+	work, unreadable := live(role)
+	if work != "" || unreadable == nil {
+		delete(d.frozen.liveUnread, role)
+		return work
+	}
+	if !d.frozen.liveUnread[role] {
+		err := frozenLogChecked(d.session, "warn", "daemon", "frozen-agent-live-work-unknown",
+			fmt.Sprintf("%s: its process tree cannot be read, so a background shell cannot be seen — judged as before: %v", role, unreadable))
+		d.frozen.liveUnread[role] = err == nil
+	}
+	return ""
+}
+
+// holdForLiveWork holds role off for its live work and keeps the episode's
+// record (frozenHold). The role's freeze spell is cleared, so the threshold
+// counts from the end of the work. Within the episode, a pane static for the
+// threshold — a detection the work prevented — writes frozen-agent-held once
+// (retried until it lands), and once that hold has lasted
+// frozenLiveWorkAlertSecs from the episode's start, edit is sent one
+// agent-live-work-long alert, queued under the episode's own key and persisted
+// like the watchdog's other alerts. Nothing is killed and no restart is
+// counted. alertSecs is the sweep's one read of the ceiling.
+func (d *Daemon) holdForLiveWork(role string, now, threshold int64, work string, alertSecs func() int64) {
+	w := &d.frozen
+	delete(w.pane, role)
+	delete(w.since, role)
+	h := w.held[role]
+	if h == nil {
+		h = &frozenHold{start: now}
+		w.held[role] = h
+	}
+	content, err := d.capturePane(bus.PaneTarget(d.session, role), 0)
+	if err != nil {
+		return
+	}
+	if h.since == 0 || content != h.pane {
+		h.pane, h.since = content, now
+		return
+	}
+	if now-h.since < threshold {
+		return
+	}
+	if !h.held {
+		err := frozenLogChecked(d.session, "info", "daemon", "frozen-agent-held",
+			fmt.Sprintf("%s: not restarted — pane static %s while it waits on its own live background work: %s",
+				role, formatWatchdogDuration(now-h.since), work))
+		h.held = err == nil
+	}
+	if h.alerted {
+		return
+	}
+	if ceiling := alertSecs(); ceiling == 0 || now-h.start < ceiling {
+		return
+	}
+	h.alerted = true
+	ran := formatWatchdogDuration(now - h.start)
+	fmt.Printf("  %s  Frozen-agent watchdog: %s held off %s by live work — alerting edit\n", time.Now().Format("15:04:05"), role, ran)
+	bus.LogLifecycle(d.session, "warn", "daemon", "frozen-agent-live-work-long",
+		fmt.Sprintf("%s: held off %s by its own live background work: %s", role, ran, work))
+	d.queueFrozenAlertAs(fmt.Sprintf("%s/agent-live-work-long/%d", role, h.start), role, "agent-live-work-long", fmt.Sprintf("%s has waited %s on its own live background work (%s) with a static pane. "+
+		"It is not restarted — the watchdog cannot tell a long job from a hung one. Look at its pane; if the work is hung, stop it there or `muxcode halt %s`.",
+		role, ran, work, role))
+	d.persistFrozenState()
 }
 
 // frozenWatched reports whether role is one the watchdog may judge at all.
@@ -420,9 +558,16 @@ func (d *Daemon) checkFrozenDrains(now int64, pending func(role string) (unread,
 }
 
 // queueFrozenAlert holds an alert for edit until flushFrozenAlerts delivers
-// it; the caller persists it with the state that suppresses its repeat.
+// it; the caller persists it with the state that suppresses its repeat. One
+// alert is pending per role and action — a repeat replaces it.
 func (d *Daemon) queueFrozenAlert(role, action, text string) {
-	d.frozen.alerts[role+"/"+action] = &frozenAlert{Role: role, Msg: bus.NewMessage("daemon", "edit", "event", action, text, "")}
+	d.queueFrozenAlertAs(role+"/"+action, role, action, text)
+}
+
+// queueFrozenAlertAs queues under key, so alerts that must each be delivered
+// — one per live-work episode — do not replace one another while undelivered.
+func (d *Daemon) queueFrozenAlertAs(key, role, action, text string) {
+	d.frozen.alerts[key] = &frozenAlert{Role: role, Msg: bus.NewMessage("daemon", "edit", "event", action, text, "")}
 }
 
 // deliveredMessageIDs is every message id already in the session log or in
