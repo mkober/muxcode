@@ -65,7 +65,7 @@ func TestEpicStoryLoopTemplate(t *testing.T) {
 		}
 	}
 	sort.Strings(hold)
-	if want := "adopt-branch-unverified,create-branch-unverified,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,sync-conflict,to-main-unverified"; strings.Join(hold, ",") != want {
+	if want := "adopt-branch-unverified,create-branch-unverified,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,switch-gate,sync-conflict,to-main-unverified"; strings.Join(hold, ",") != want {
 		t.Errorf("never_auto_approve gates %v, want exactly %s", hold, want)
 	}
 
@@ -139,21 +139,21 @@ func TestEpicStoryLoopNewStoryBranchesOffMain(t *testing.T) {
 	}
 }
 
-// Every started story crosses selected -> branch-lookup exactly once, so its
+// Every started story crosses selected -> story-writes exactly once, so its
 // cap is the run's one story budget (PR #315 review: three return edges each
 // capped at 30, and the first story uncounted, allowed far more). No edge may
 // reset it.
 func TestEpicStoryLoopStoryBudgetIsOneSharedCap(t *testing.T) {
 	g, _ := storyLoop(t)
-	onlyReachedFrom(t, g, "branch-lookup", "selected", OutcomeSuccess)
+	onlyReachedFrom(t, g, "story-writes", "selected", OutcomeSuccess)
 	var budget *Edge
 	for i, e := range g.Edges {
-		if e.From == "selected" && e.To == "branch-lookup" {
+		if e.From == "selected" && e.To == "story-writes" {
 			budget = &g.Edges[i]
 		}
 	}
 	if budget == nil || budget.MaxIterations != 30 {
-		t.Fatalf("selected -> branch-lookup = %+v, want capped at 30", budget)
+		t.Fatalf("selected -> story-writes = %+v, want capped at 30", budget)
 	}
 	for _, e := range g.Edges {
 		for _, ref := range e.ResetsIterations {
@@ -212,7 +212,7 @@ func TestEpicStoryLoopNextStoryEdges(t *testing.T) {
 			}
 		}
 		for _, inner := range g.Edges {
-			storyBudget := inner.From == "selected" && inner.To == "branch-lookup"
+			storyBudget := inner.From == "selected" && inner.To == "story-writes"
 			if inner.Capped() && inner.From != "tracker-done" && !storyBudget && !reset[inner.From+"->"+inner.To] {
 				t.Errorf("tracker-done -%s-> select leaves %s->%s's budget spent for the next story", edgeOutcome(e), inner.From, inner.To)
 			}

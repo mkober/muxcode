@@ -201,7 +201,7 @@ because that session sets `MUXCODE_GATE_AUTHORITY_ROLES=user,edit` and
 ### Related
 
 - [MUX-259](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) — a git step with no proven outcome and the `<step>-unverified` holds; this spec covers spawn nodes
-- [MUX-264](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — the recording node's spec write must reach the story's commit
+- [MUX-264](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — the recording node's spec write must reach the story's commit
 - [MUX-243](../completed/MUX-243-a-halt-that-halts.md) — a halted graph dispatch parks its run at a gate
 - [MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md) — instance 2 happened while working it
 

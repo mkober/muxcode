@@ -14,16 +14,17 @@ import (
 // Built by ProcessBashHook() from ToolEvent fields, or by the CLI from flags.
 // When nil is passed to ResolveChain(), conditions are skipped (backward compatible).
 type ChainContext struct {
-	Session        string    // muxcode session name (for resolving serve state)
-	ChangedFiles   []string  // cached from git diff --name-only HEAD
-	Branch         string    // current branch (git rev-parse --abbrev-ref HEAD)
-	ExitCode       int       // numeric exit code from ToolEvent
-	Command        string    // command string from ToolEvent.ToolInput.Command
-	Output         string    // stdout/stderr from ToolEvent.ToolResult (for output_contains)
-	GraphRun       *GraphRun // set by the executor for condition nodes; nil on every other road
-	Graph          *Graph    // set with GraphRun; spec_phase_committable fails closed without both
-	freshness      *Freshness
-	closeoutOutput string // spec_closed_out's answer, the gate text on its failure edge
+	Session         string    // muxcode session name (for resolving serve state)
+	ChangedFiles    []string  // cached from git diff --name-only HEAD
+	Branch          string    // current branch (git rev-parse --abbrev-ref HEAD)
+	ExitCode        int       // numeric exit code from ToolEvent
+	Command         string    // command string from ToolEvent.ToolInput.Command
+	Output          string    // stdout/stderr from ToolEvent.ToolResult (for output_contains)
+	GraphRun        *GraphRun // set by the executor for condition nodes; nil on every other road
+	Graph           *Graph    // set with GraphRun; spec_phase_committable fails closed without both
+	freshness       *Freshness
+	closeoutOutput  string // spec_closed_out's answer, the gate text on its failure edge
+	ownWritesOutput string // own_writes's answer, naming the files it judged
 }
 
 // ConditionResult records per-condition evaluation details for --verbose output.
@@ -57,6 +58,7 @@ var knownConditionTypes = map[string]bool{
 	CondUpstreamTouchesSpecFiles: true,
 	CondOutputToken:              true,
 	CondSpecClosedOut:            true,
+	CondOwnWrites:                true,
 }
 
 // IsKnownCondition returns true if the condition type is recognized.
@@ -140,6 +142,8 @@ func evaluateCondition(condType string, value any, ctx *ChainContext) ConditionR
 		return evalOutputToken(value, ctx)
 	case CondSpecClosedOut:
 		return evalSpecClosedOut(value, ctx)
+	case CondOwnWrites:
+		return evalOwnWrites(value, ctx)
 	default:
 		return ConditionResult{
 			Type:   condType,
@@ -829,6 +833,11 @@ func ValidateConditions(conditions map[string]any) []string {
 	for key := range conditions {
 		if !knownConditionTypes[key] {
 			warnings = append(warnings, fmt.Sprintf("unknown condition type: %q", key))
+		}
+	}
+	if v, has := conditions[CondOwnWrites]; has {
+		if _, _, err := ownWritesMode(v); err != nil {
+			warnings = append(warnings, err.Error())
 		}
 	}
 	return append(warnings, freshnessValueWarnings(conditions)...)

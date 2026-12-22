@@ -831,6 +831,11 @@ func summarizeOpenItems(names []string, limit int) string {
 // and the Jira key its filename starts with, or "none" — never a worker's
 // report, which may name items the stage is not about. ${active_subtasks} is
 // the comma-joined keys its ## Tracker section maps, or "none".
+//
+// ${run_id} is the run's id, stable for its life — so a git step can name
+// `muxcode graph own-writes ${run_id}` (MUX-264) and its payload still
+// re-derives equal, where a list of the run's own writes, which a commit
+// changes, would not.
 func interpolateGraphMessage(session string, run *GraphRun, msg, item string) string {
 	intent := ""
 	if run != nil {
@@ -841,6 +846,9 @@ func interpolateGraphMessage(session string, run *GraphRun, msg, item string) st
 	msg = strings.ReplaceAll(msg, "${intent}", intent)
 	if item != "" {
 		msg = strings.ReplaceAll(msg, "${item}", item)
+	}
+	if run != nil {
+		msg = strings.ReplaceAll(msg, "${run_id}", run.ID)
 	}
 	if strings.Contains(msg, "${tracking_issue}") {
 		issue := activeDefectIssue(session)

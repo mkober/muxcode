@@ -62,6 +62,9 @@ type Node struct {
 	Graph    string `json:"graph,omitempty"`    // graph: template the node starts
 	Subgraph *Graph `json:"subgraph,omitempty"` // graph: that template, frozen at run creation — see freezeSubgraphs
 
+	WritesDocs    bool   `json:"writes_docs,omitempty"`    // a plan send whose action is not a doc-writing one still writes the checkout — see validateDocWritesCommitted
+	UncommittedOK string `json:"uncommitted_ok,omitempty"` // why doc writes may leave the run uncommitted through this node — see validateDocWritesCommitted
+
 	// MessageNoOpenPhase replaces a Message naming ${current_phase} when the
 	// active spec has no open phase (nodeMessage, MUX-130).
 	MessageNoOpenPhase string `json:"message_no_open_phase,omitempty"`
@@ -366,6 +369,8 @@ func (g *Graph) Validate() *GraphValidation {
 	g.validateGateText(byID, v)
 	g.validateFreshness(v)
 	g.validateReviewRoutes(v)
+	g.validateDocWritesCommitted(byID, v)
+	g.validateOwnWritesRefs(byID, v)
 	return v
 }
 

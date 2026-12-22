@@ -21,6 +21,7 @@ import (
 //	muxcode graph validate <file.json|template-name>
 //	muxcode graph list
 //	muxcode graph status [--json] [run-id]
+//	muxcode graph own-writes <run-id> [--json]
 //	muxcode graph cancel <run-id>
 //	muxcode graph retry <run-id> --from <node>
 //	muxcode graph approve <run-id> <node>
@@ -46,6 +47,9 @@ func Graph(args []string) {
 
 	case "status":
 		graphStatus(args[1:])
+
+	case "own-writes":
+		graphOwnWrites(args[1:])
 
 	case "cancel":
 		if len(args) < 2 {
@@ -126,6 +130,7 @@ Commands:
   list                                      List resolvable graph templates
   export <template>                         Print a resolved template's JSON (modify + create = shadow a builtin)
   status [--json] [run-id]                  Show a run's per-node state (no id: list all runs)
+  own-writes <run-id> [--json]              List the files the run's plan wrote that are still uncommitted, one per line
   cancel <run-id>                           Cancel a run (unstarted nodes are skipped)
   retry <run-id> --from <node>              Re-execute from a node, keeping upstream results
   approve <run-id> <node>                   Release a wait_human gate
@@ -601,13 +606,77 @@ func graphStatus(args []string) {
 				st.Branched = true
 			}
 		}
-		out, _ := json.MarshalIndent(map[string]any{
-			"run":   run,
-			"graph": g,
-			"nodes": statuses,
-		}, "", "  ")
+		own, ownErr := bus.RunOwnUncommittedWrites(session, runID, nil)
+		doc := map[string]any{
+			"run":        run,
+			"graph":      g,
+			"nodes":      statuses,
+			"own_writes": own,
+		}
+		if ownErr != nil {
+			doc["own_writes_error"] = ownErr.Error()
+		}
+		out, _ := json.MarshalIndent(doc, "", "  ")
 		fmt.Println(string(out))
 		return
 	}
 	fmt.Print(bus.FormatGraphRunColored(run, g, statuses))
+	fmt.Println(ownWritesLine(session, runID))
+}
+
+// ownWritesLine is graph status's line for the run's own uncommitted writes
+// (MUX-264): what its next commit will carry, and what its clean-tree checks
+// let through.
+func ownWritesLine(session, runID string) string {
+	own, err := bus.RunOwnUncommittedWrites(session, runID, nil)
+	switch {
+	case err != nil:
+		return "Own uncommitted writes: unknown — " + err.Error()
+	case len(own) == 0:
+		return "Own uncommitted writes: none"
+	}
+	var parts []string
+	for _, w := range own {
+		parts = append(parts, fmt.Sprintf("%s (%s)", w.Path, w.Node))
+	}
+	return "Own uncommitted writes: " + strings.Join(parts, ", ")
+}
+
+// graphOwnWrites prints the files the run's plan wrote that are still
+// uncommitted in the session checkout, one per line, nothing when there are
+// none — what a clean-tree check of the run lets through (MUX-264). Exit 1
+// when the record or the tree cannot be read, so a check reading it fails
+// closed rather than passing an unknown tree.
+func graphOwnWrites(args []string) {
+	var jsonOut bool
+	var runID string
+	for _, a := range args {
+		if a == "--json" {
+			jsonOut = true
+		} else if runID == "" {
+			runID = a
+		}
+	}
+	if runID == "" {
+		fmt.Fprintln(os.Stderr, "Usage: muxcode graph own-writes <run-id> [--json]")
+		os.Exit(1)
+	}
+	session := bus.BusSession()
+	if _, err := bus.ReadGraphRun(session, runID); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: unknown run %q: %v\n", runID, err)
+		os.Exit(1)
+	}
+	own, err := bus.RunOwnUncommittedWrites(session, runID, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if jsonOut {
+		out, _ := json.MarshalIndent(own, "", "  ")
+		fmt.Println(string(out))
+		return
+	}
+	for _, w := range own {
+		fmt.Println(w.Path)
+	}
 }

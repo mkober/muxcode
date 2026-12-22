@@ -1393,6 +1393,112 @@ Core code: `bus/graph.go` (model + validation), `bus/graph_templates.go` (14 bui
 `daemon/daemon.go` (`checkGraphRuns()`). CLI reference:
 [Agent Bus CLI](agent-bus.md#muxcode-graph).
 
+#### A run's own doc writes
+
+A plan node writes files; only a commit node commits them. Until MUX-264 a run's own doc writes —
+a drafted story doc, ticks, a time row, a close-out move, `backlog.md` rows — could sit in the tree
+when a clean-tree check ran, and the check could not tell them from a stranger's file: a `57`
+retry failed `preflight` on the doc its own `draft` node had written, and a person committed it by
+hand. The run now records what it wrote, and its checks, commits and templates use the record
+(`bus/graph_own_writes.go`, `bus/plan_write_evidence.go`, `bus/graph_doc_writes_rule.go`; spec
+[MUX-264](requirements/completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md)).
+
+**The record.** `<run>/own-writes.jsonl`, one JSON object per line: `path`, `hash` (the content the
+write left, or `deleted`), `node`, `spec` (the active spec's filename stem at the time) and `at`.
+Only paths in plan's write scope — `docs/`, root `CLAUDE.md`, root `README.md` — are ever recorded,
+so a source file is never taken for the run's.
+
+**Recording: the evidence of each plan tool call** (`bus/plan_write_evidence.go`). Writer identity
+is "plan's own call named the path and changed it" — never a directory or a time window, so a
+document another hand writes while plan works is not attributed. One road covers a plan node's
+writes and plan's writes between nodes alike (D3: an `update-docs` relayed by edit, the daemon's
+`verify-spec`). The first build snapshotted the tree before and after each plan node; review
+replaced it, since a snapshot attributes whatever changed in the window.
+
+| Step | Hook | What happens |
+|------|------|--------------|
+| The call starts | PreToolUse `muxcode hook guard`, role plan, an allowed `Bash`, `Write`, `Edit`, `MultiEdit` or `NotebookEdit`, while any graph run is running | `PlanToolStart` saves `<busdir>/plan-write-evidence/<tool_use_id>.json`: the plan-scope paths the call **names**, each one's content hash, whether it was dirty, and which running runs already own it. A file tool names its `file_path`; a `Bash` command names only its **proven write operands** (below) — so a plain `mv` of a spec to `completed/` is recorded, and a command that only reads a doc owns nothing |
+| The call ends | PostToolUse `hook analyze` (file tools) or `hook bash` (`Bash`, on PostToolUseFailure too) | `PlanToolFinish` records each named path whose content changed into **every run that was running at the start**, with `node` set to `plan <Tool>`. It is two steps: the call's completed records — per run, each changed path's hash after the write, the active spec at that moment and the time — are fixed and saved into the evidence file first, and only then appended to each run's ledger |
+
+**What a shell command names** (`planShellWriteTargets`):
+
+| Command | Paths it names |
+|---------|----------------|
+| `mv` | Its sources and its destination; a destination directory names each source inside it |
+| `cp` | Its destination only; a destination directory names each source inside it |
+| `rm`, `touch`, `tee` | Their file arguments |
+| `sed -i`, `perl -i` | The files edited in place (`inPlaceEditFiles`): only with `-i` — an attached suffix allowed, BSD `-i ''` too — or `sed --in-place`. The script (the first operand, or `-e`/`--expression`) and a `sed -f`/`--file` script file are read, not written |
+| An output redirection — `>`, `>>`, `&>`, `>\|` (not `2>&1`) | Its target |
+| `cd DIR` | Nothing; it moves the base for the statements after it |
+| Anything else — `cat`, `grep`, `git`, a script | Nothing. A doc the user edits while plan only reads it stays foreign |
+
+A path that is not literal — `$VAR`, a glob, `~`, a substitution — is dropped, and so is every
+relative path after a `cd` to a non-literal directory.
+
+Options are not stripped blindly. `rm`, `touch`, `tee`, `mv` and `cp` are attributed only when
+every option is one that takes no value (`plainFileOptions`); `--` ends the options. Any other
+option — one taking a value, such as `touch -r REF`, `cp -t DIR` or `mv -S SUFFIX`, or one not
+listed — refuses attribution for the **whole statement**: its operands may be files it only reads.
+`sed` and `perl` refuse the same way on an option their parser does not know (`perl -I`,
+`sed --debug`).
+
+| Command | Options that keep attribution |
+|---------|-------------------------------|
+| `rm` | `-d -f -i -I -r -R -v`, `--force --recursive --verbose --dir` |
+| `touch` | `-a -c -f -h -m`, `--no-create --no-dereference` |
+| `tee` | `-a -i -p`, `--append --ignore-interrupts` |
+| `mv` | `-f -h -i -n -v`, `--force --no-clobber --verbose --interactive` |
+| `cp` | `-a -R -r -f -H -i -L -n -P -p -v -X`, `--force --recursive --archive --verbose --no-clobber --interactive` |
+
+| Rule | Effect |
+|------|--------|
+| A path dirty before the call and not already the run's own stays foreign | Plan ticking a file a stranger had edited does not absorb the stranger's edit (`graph-own-writes-foreign-kept`). A run's own file, edited again, stays its own |
+| A failed append retries the saved records, never the tree | A failed save or append is logged as `graph-own-writes-unrecorded` at error level and returned to plan on stderr. `reconcilePlanToolWrites` retries at the next plan call and at every read of the record — `graph own-writes`, `graph status`, the `own_writes` condition — appending those exact records. A run's records leave the evidence once its append succeeds, so a partial success is not repeated. A file someone else edited between the write and the retry stays foreign: its content no longer matches the recorded hash |
+| A path's latest record is the one with the greatest `at` | `at` is Unix nanoseconds, so a late retry never outranks a newer record |
+| Evidence that cannot be saved records nothing | Fail closed: the file reads as foreign and the run's next clean-tree check stops, naming it |
+| An unfinished call — no post hook — is dropped after 30 minutes | With a `graph-own-writes-unrecorded` error. Its writes are never inferred from a later tree |
+
+Two limits, both failing closed the same way: a plan provider that fires no tool hooks records
+nothing, and a shell write outside the table above, or whose path is not literal, is not recorded.
+
+Cost: per plan call the repo, the pending-evidence reconcile, `git status` and the file hashes are
+read once, whatever the number of running runs; per run only its ledger is read.
+
+A write is the run's own only while it is uncommitted **and** its content still matches the
+recorded hash (`RunOwnUncommittedWrites`). A later edit by any other hand makes the file foreign
+again.
+
+**What the four decisions do with it.**
+
+| # | Rule | Mechanism |
+|---|------|-----------|
+| D1 | A clean-tree check passes the run's own writes, uncommitted. A file the run did not write still stops it, named. Nothing is stashed | The git step's message names `muxcode graph own-writes ${run_id}` (`ownWritesCommand`, inside `cleanTreeCheck`): the files it lists pass. The message carries the run id, not the list, so a gated step's payload re-derives equal at the send |
+| D1 | A switch that would carry own writes onto another story's branch parks | `57`'s `story-writes` condition (`{"own_writes": {"story_from": "select"}}`) → on failure `switch-gate`, a `never_auto_approve` gate whose text is the condition's answer |
+| D2 | No doc write is left behind the last commit | Before the PR the write sits ahead of the commit (close-out before `ship`, MUX-252). `pr-push` stages the own writes with the PR fixes. Every plan stage after a template's last commit is told to write nothing to the checkout and to report open items instead (`postCommitNoWrites`): `50` and `57` `tracker-pr-opened`, `55` `issue-pr-opened`, `57` `tracker-done`, `80` `tracker-review-fixed`, `90` `tracker-ci-fixed`, `110` `tracker-merged` |
+| D3 | A write made between nodes rides the run's commit, and the report says so | `50`'s `push-pr` and the `ship` and `pr-push` steps of `55` and `57` run `muxcode graph own-writes ${run_id}` before committing and name every file it lists (`ownWritesReport`) |
+| D4 | `55` and `57` still make one commit per defect or story, at `ship` | Pinned by `TestLoopsCommitOnlyAtShip` |
+
+**`57`'s routing.** After `preflight`, a checkout that is not on `main` goes to `stay-check`
+(`{"own_writes": {"pending": true}}`): with an own write uncommitted the run stays on the story's
+branch and goes straight to `select`; with none it goes to `to-main` as before. After a selection,
+`selected → story-writes` — the edge that now carries the 30-story budget — leads to
+`branch-lookup` when every own write belongs to the selected story, and to `switch-gate` otherwise.
+
+**The template rule.** `Validate()` refuses a node that writes the checkout and can reach the end of
+the run with no commit node after it (`validateDocWritesCommitted`). A writing node is a plan send
+with action `update-docs`, `verify-spec`, `close-spec` or `defect-select`, or any plan send marked
+`"writes_docs": true` (`50`'s `tracker-subtasks`, `20`'s `issue`). It is an error in a graph that
+has a commit node and a warning in one that has none — such a graph commits nothing by
+construction. `"uncommitted_ok": "<reason>"` exempts the writing node, or ends the walk at a node
+the path passes: `10`'s `draft` (left for the user by design), `15`'s `start-pr` (the child run's
+first commit carries the doc), `55`'s `finish` (reached only when no defect was activated). A failed
+node with no failure edge is not an end — the run fails and a retry resumes it. A clean-tree check
+between the write and the commit is allowed, since D1 lets the write through.
+
+`agents/planner.md` states plan's side: its writes during a run are recorded as the run's own, and
+a step after the run's last commit writes nothing to the checkout. Verified end to end by
+[`test-graph-doc-writes-committed`](integration-tests.md#test-graph-doc-writes-committed).
+
 #### Node time limits
 
 A `send` node is dispatched as a tracked task, and a tracked task has a clock: the node's
@@ -2118,7 +2224,7 @@ Hooks are Claude Code shell hooks configured in `.claude/settings.json`. They ru
 
 ### Hook Chain Guarantee
 
-The build-test-review and deploy-run-watch chains are **deterministic** — driven by bash hooks detecting command exit codes, not by LLM decisions. Chain actions support conditional expressions (20 condition types evaluated as AND logic, including `command_match`/`command_not_match` on the triggering command, `first_command_match` on that command's first shell statement alone (`firstStatement`) and `grep_files_match` on a grep's input-file operands — the watch chain's log-reader gate, which a `cd … &&` wildcard, a later `;` statement or a search pattern that merely says `.log` cannot reach (MUX-177; PR #177 review) — `swiftpm_query` — a boolean predicate, not a glob, true for a SwiftPM query such as `swift test --list-tests`, `spec_phases_remaining` for spec-driven loops, `spec_phase_committable` for the per-phase commit check `spec_branch` for the start-of-run branch check, `branch_behind` and `upstream_touches_spec_files` for the branch-freshness gate, `spec_closed_out` for `110-pr-merge`'s `spec-gate` check ([PR spec close-out guard](#pr-spec-close-out-guard)), and `output_token` — the graph sentinel test, the token as a whole word in an occurrence the preceding word does not negate, which every builtin template's sentinel condition uses since 2026-11-27 in place of the substring `output_contains`) with first-match-wins semantics on action arrays. This ensures the chains fire reliably regardless of how the agent phrases its output.
+The build-test-review and deploy-run-watch chains are **deterministic** — driven by bash hooks detecting command exit codes, not by LLM decisions. Chain actions support conditional expressions (21 condition types evaluated as AND logic, including `command_match`/`command_not_match` on the triggering command, `first_command_match` on that command's first shell statement alone (`firstStatement`) and `grep_files_match` on a grep's input-file operands — the watch chain's log-reader gate, which a `cd … &&` wildcard, a later `;` statement or a search pattern that merely says `.log` cannot reach (MUX-177; PR #177 review) — `swiftpm_query` — a boolean predicate, not a glob, true for a SwiftPM query such as `swift test --list-tests`, `spec_phases_remaining` for spec-driven loops, `spec_phase_committable` for the per-phase commit check `spec_branch` for the start-of-run branch check, `branch_behind` and `upstream_touches_spec_files` for the branch-freshness gate, `spec_closed_out` for `110-pr-merge`'s `spec-gate` check ([PR spec close-out guard](#pr-spec-close-out-guard)), and `output_token` — the graph sentinel test, the token as a whole word in an occurrence the preceding word does not negate, which every builtin template's sentinel condition uses since 2026-11-27 in place of the substring `output_contains`) with first-match-wins semantics on action arrays. This ensures the chains fire reliably regardless of how the agent phrases its output.
 
 ### Atlassian write authority
 

@@ -505,7 +505,7 @@ Grouped by how much they change. Each row names the key, what it does and what g
 
 - [MUX-014](../completed/MUX-014-graph-agent-orchestrator.md) — graph orchestration within one session
 - [MUX-108](../completed/MUX-108-control-pane.md) — the control pane, the in-session home of these surfaces
-- [MUX-264](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — the failure shown in M2; the layer would make it visible, not fix it
+- [MUX-264](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — the failure shown in M2; the layer would make it visible, not fix it
 
 ## Implementation
 
