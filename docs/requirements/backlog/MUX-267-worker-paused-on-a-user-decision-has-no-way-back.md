@@ -61,8 +61,50 @@ As edit relayed it, the worker finished Phase 1, stopped at Phase 2 on a user de
 `EXIT=0` with no code changed; review returned a must-fix, "implementation absent". The spec's
 checklist was 0/25 when plan verified it at 18:31.
 
+### Instance 3: the answers never reach the spec, and review fails on that
+
+The same `57` run as instance 1, after a third retry. Read by plan from the run's node reports
+(`nodes/review.json`, `nodes/fix.json`) and its lifecycle rows.
+
+| Time | Lifecycle row |
+|------|---------------|
+| 21:55:40 | `run-gate` approved by edit |
+| 22:17:11 | `implement` answered without a verdict token; unverified hold |
+| 22:17:58 | The hold approved by edit; `build` and `test` pass |
+| 22:21:52 | `review -> failure`; `fix` |
+| 22:30:59 | `review -> failure`; `fix` |
+| 22:36:26 | `review -> failure`; `fix` |
+| 22:37:11 | `graph-authority-refused` for the fix worker |
+| 22:37:22 | `fix -> failure`; run failed, "node fix failed with no live edge" |
+
+- The user had answered the worker's questions Q10 to Q12 during `implement`. The code followed
+  the answers. The spec still showed them as awaiting the user and said no publisher code was
+  written.
+- The last review's report: "0 must-fix, 1 should-fix, 0 nits. Code blockers fixed; spec Q10-Q12
+  authorization and implementation status still contradict code. Update decision record. EXIT=0".
+- A review node is recorded from its count line alone (`reviewCountsInstruction`): any should-fix
+  is a failure, whatever the `EXIT` token says. So the run went to `fix`.
+- The fix worker's report: the finding is in plan-owned `docs/`, which it cannot edit, and its
+  `update-docs` delegation to plan "was REFUSED by the bus: graph node 'draft' owns
+  plan:update-docs. So the fix cannot be carried out from this node, and repeated fix->review
+  passes will keep failing on it." It replied `EXIT=1`. `fix` has no failure edge.
+- The node that would bring the spec up to date, `update-spec`, runs only after review passes.
+  Review was failing because the spec was out of date. The template has no road out of that.
+- Edit reconciled the spec through plan after the run had failed, then proposed a hand commit, a
+  retry from `preflight` and another `run-gate` approval
+  ([MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)).
+
+Two things in this log that are configuration, not defects: edit approved `run-gate` and the hold
+because that session sets `MUXCODE_GATE_AUTHORITY_ROLES=user,edit` and
+`MUXCODE_GATE_SELF_APPROVAL_ROLES=edit`; and a should-fix failing a review is the stated rule.
+
 ### Why it happens
 
+- A review finding that only plan can clear has nowhere to go. The fix loop sends every finding to
+  an edit worker; a worker may not write `docs/`, and may not ask plan to while a graph node owns
+  `plan:update-docs`. Three review passes were spent on one such finding.
+- `fix` has no failure edge in 55 or 57, so a worker that correctly reports "I cannot fix this"
+  fails the run.
 - A spawn worker's verdict is its `EXIT=<n>` token and nothing else (`spawnWorkerVerdict`,
   `parseExitSentinel`). There is no token for "I stopped on a question".
 - The same gap was seen on 2026-09-14 and is described in `spawnGroupOutcome`'s own comment: a
@@ -94,6 +136,10 @@ checklist was 0/25 when plan verified it at 18:31.
 - [ ] A second reply to a node request that already has a verdict does not change the recorded outcome; if the two verdicts disagree, the run parks at a gate that says so
 - [ ] An unknown outcome on a spawn node tells edit and posts the run's parked notice, naming the node, why it is held and what each choice does
 - [ ] A person releasing an unverified hold on a spawn node can choose to run the node again as well as to accept it
+- [ ] An answer the user gives a worker during a run is in the active spec before that run's next review
+- [ ] A review finding that only a change under `docs/` can clear is sent to plan by the run itself, not to the fix worker, and spends no fix-loop attempt
+- [ ] A fix worker that reports it cannot act on a finding parks the run at a gate naming the finding; the run does not fail
+- [ ] A worker inside a run has one sanctioned way to get a spec change made, and the refusal it meets today names it
 - [ ] A worker's reply of `EXIT=0` with work done still advances to build (control)
 
 ### Technical approach
@@ -117,7 +163,16 @@ checklist was 0/25 when plan verified it at 18:31.
 6. **The unverified hold on a spawn node.** Its prompt quotes the head of the worker's reply and
    names the reply's file. `muxcode graph approve` gains a way to re-dispatch instead of accept
    (D3). The hold posts the run's parked notice like a gate.
-7. **Worker instructions.** `agents/code-editor.md` and the templates' implement and fix prompts
+7. **Spec changes from inside a run.** A worker asks for one through the run: a request the
+   executor accepts from the run's own worker and dispatches to plan as a node of that run, so the
+   "graph node owns plan:update-docs" refusal has a road beside it. The decision gate's recording
+   node (item 4) uses the same road.
+8. **Docs-only review findings.** Review marks a finding that only `docs/` can clear (D5). The run
+   routes those to a plan node and re-reviews, outside the fix loop's count. A review whose only
+   findings are of that kind never reaches the fix worker.
+9. **A failure edge on `fix`.** In 50, 55 and 57, `fix` failing goes to a gate naming the worker's
+   reason, with the choices to re-dispatch or stop.
+10. **Worker instructions.** `agents/code-editor.md` and the templates' implement and fix prompts
    say when to use the new token and that `EXIT=0` means the work was done.
 
 ### Decisions for the user
@@ -128,6 +183,8 @@ checklist was 0/25 when plan verified it at 18:31.
 | D2 | How the answer is given | `graph approve … --answer "<text>"` and `--answer-file <path>` · typed to edit, which relays it to the gate |
 | D3 | Re-dispatch from an unverified hold | A flag on `graph approve` · a separate `muxcode graph redo <run> <node>` |
 | D4 | A worker that stops on a decision a second time for the same node | Park again each time · park again, and fail the run after a cap |
+| D5 | How a docs-only review finding is told apart | Review labels it in its report (a fourth count, or a tag on the finding) · the run infers it from the paths the finding names |
+| D6 | Whether an answer given to a worker outside a gate (typed into its pane, or through its own question prompt) counts as the user's recorded decision | Yes, the worker passes it to plan through the run with its provenance · no, only an answer given at the decision gate is recorded |
 
 ### Key files
 
@@ -187,15 +244,26 @@ checklist was 0/25 when plan verified it at 18:31.
 - [ ] A person can re-dispatch the node from the hold instead of accepting it
 - [ ] The hold posts the run's parked notice and tells edit what each choice does
 
-### Phase 6: Docs and worker instructions
+### Phase 6: Spec changes and docs-only findings inside a run
+
+- [ ] A run's worker can request a spec change through the run; plan receives it as that run's dispatch and the worker is told the result
+- [ ] The bus refusal "graph node owns plan:update-docs" names that road
+- [ ] A review finding marked docs-only, as D5 chooses, goes to a plan node and back to review, with the fix loop's count unchanged
+- [ ] `fix` has a failure edge to a gate in 50, 55 and 57; the gate names the worker's reason
+- [ ] Negative control: a review with a code must-fix still goes to the fix worker
+
+### Phase 7: Docs and worker instructions
 
 - [ ] `agents/code-editor.md` and the implement and fix prompts state the new verdict and what `EXIT=0` means
 - [ ] `docs/agent-bus.md` and `docs/architecture.md` describe the outcome, the gate and the hold's choices (via plan)
 - [ ] `CLAUDE.md` gets one or two lines under "Graphs and specs"
 
-### Phase 7: Integration test
+### Phase 8: Integration test
 
 - [ ] Create `scripts/test-graph-needs-decision.sh`: hermetic, private tmux server, coverage floor, entry in `docs/integration-tests.md` (via plan)
+- [ ] A stub review reports one docs-only should-fix and no code finding → plan is dispatched, review runs again, the fix worker is never dispatched and the fix count is unchanged
+- [ ] A stub fix worker replies `EXIT=1` saying it cannot act → the run parks at the gate naming its reason; the run is not failed
+- [ ] A stub worker requests a spec change through the run → plan receives it as the run's dispatch, and no `graph-authority-refused` row is written
 - [ ] A stub implement worker replies twice → the run is parked at a gate, or its first verdict stands; it is never "running" with no pending gate and nothing in flight
 - [ ] A stub worker replies with the needs-decision verdict → the run parks at `decision-gate`, build has not started, the fix count is unchanged
 - [ ] Answer the gate → the answer is in the spec, and `implement` is dispatched again with the answer in its prompt
