@@ -141,8 +141,10 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 |---|---|----|--------|-----|------------|
 | 1 | 2 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A typed notification runs as a shell command when its pane is a shell — stray `context]` and `startup]` files, and unescaped payload text | High | ⇄ [`MUX-261`](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) |
 | 2 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
-| 3 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
-| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 3 | 2 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A graph worker that stops on a user decision has no outcome of its own — `EXIT=0` runs build and review on nothing, no verdict parks a hold that hides the question | High | — |
+| 4 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
+| 5 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
+| 6 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
 ### Reliability & observability
 
@@ -150,6 +152,8 @@ asked for. Its "Decisions (user, 2026-11-24)" section says what overtook it and 
 |----|-------|----------|------------|
 | [`MUX-262`](./MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323)) | High | ⇄ MUX-261 |
 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A Graph Run's Spec Writes Miss Their Commit and Leave a Dirty Tree That Stops the Loop (defect; issue [#325](https://github.com/mkober/muxcode/issues/325); four user decisions open) | High | — |
+| [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A Graph Worker That Stops on a User Decision Has No Outcome of Its Own, and No Way Back Into the Run (defect; issue [#329](https://github.com/mkober/muxcode/issues/329); four user decisions open) | High | — |
+| [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A Retried Story or Defect Loop Fails Preflight on Its Own Uncommitted Work (defect; issue [#330](https://github.com/mkober/muxcode/issues/330); six user decisions open) | High | ⇄ MUX-264 |
 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode Generates in a Project Are Not Gitignored (defect; issue [#324](https://github.com/mkober/muxcode/issues/324); four user decisions open) | Medium | — |
 | [`MUX-242`](./MUX-242-session-memory-footprint-has-no-reclamation-path.md) | A Session's Memory Footprint Only Grows — the Largest Consumers Have No Reclamation Path | Medium | — |
 | [`MUX-125`](./MUX-125-usage-and-billing-modal.md) | Usage and Billing Modal | Medium | — |

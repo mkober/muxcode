@@ -109,6 +109,7 @@ Settled only after D1 to D4. The parts that do not depend on them:
 
 ### Related
 
+- [MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) — the retry side: preflight over everything the run changed, worker files included, and `run-gate` re-approval. Shares D1 and the per-node record of changed paths
 - [MUX-258](../completed/MUX-258-epic-story-loop.md) — the 57 loop; "a dirty tree stops it, nothing is stashed"
 - [MUX-252](../completed/MUX-252-pr-created-with-spec-still-in-drafts.md) — close-out before the PR, post-merge items ticked in `completed/`
 - [MUX-259](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) — git steps with no proven outcome
