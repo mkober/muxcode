@@ -170,6 +170,60 @@ func TestClaudeUntrustedExit_WrappedText(t *testing.T) {
 	}
 }
 
+// claudeQuotedExitPane is the 2026-12-21 incident: a live run agent reported a
+// repro script's output, quoting the exit text, and went idle at its composer.
+func claudeQuotedExitPane(footer string) string {
+	return "⏺ wake at 1s: dialog then 'Claude Code didn't start because this folder isn't trusted', bash-3.2 prompt\n" +
+		"────\n❯ \n────\n  " + footer + "\n"
+}
+
+// The incident: the quoted exit text read as an untrusted exit, so the daemon
+// held a live, idle agent as never-started and sent it C-c three times.
+func TestClaudeUntrustedExit_QuotedTextAboveLiveComposerIsNotTheExit(t *testing.T) {
+	p := &ClaudeCodeProvider{}
+	for _, footer := range []string{"⏵⏵ bypass permissions on (shift+tab to cycle)", "? for shortcuts"} {
+		pane := claudeQuotedExitPane(footer)
+		if claudeUntrustedExit(pane) {
+			t.Errorf("footer %q: quoted exit text above a live composer must not read as the exit", footer)
+		}
+		if got := p.ClassifyPane(pane); got == PaneBlockedPrompt {
+			t.Errorf("footer %q: ClassifyPane = PaneBlockedPrompt, want a live pane", footer)
+		}
+		if !claudeIdleContent(pane) {
+			t.Errorf("footer %q: an idle composer below quoted exit text must read idle", footer)
+		}
+	}
+}
+
+func holdUntrustedEnv(t *testing.T, content, fg string) string {
+	t.Helper()
+	session := googlePaneEnv(t, "claude")
+	t.Setenv("MUXCODE_RUN_CLI", "claude")
+	stubGooglePane(t, content, fg)
+	return session
+}
+
+// A Claude still in the foreground is alive whatever the screen shows, even
+// exit text with nothing drawn after it yet.
+func TestHoldUntrustedClaudeExit_ClaudeForegroundIsNotHeld(t *testing.T) {
+	session := holdUntrustedEnv(t, claudeUntrusted2353Pane(), "claude.exe")
+	if HoldUntrustedClaudeExit(session, "run") {
+		t.Error("a pane whose foreground is claude must not be held as an untrusted exit")
+	}
+}
+
+// muxcode:control
+// Negative control: the shell back in the foreground below the exit text is
+// the real untrusted exit, and an unreadable foreground falls back to it.
+func TestHoldUntrustedClaudeExit_ShellForegroundIsHeld(t *testing.T) {
+	for _, fg := range []string{"bash", ""} {
+		session := holdUntrustedEnv(t, claudeUntrusted2353Pane(), fg)
+		if !HoldUntrustedClaudeExit(session, "run") {
+			t.Errorf("foreground %q: an untrusted exit must be held", fg)
+		}
+	}
+}
+
 func untrustedEvents(t *testing.T, session string) []Message {
 	t.Helper()
 	msgs, err := Peek(session, "edit")

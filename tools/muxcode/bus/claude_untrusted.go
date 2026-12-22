@@ -18,12 +18,26 @@ const claudeUntrustedExitText = "didn't start because this folder isn't trusted"
 // reads: the dialog, the exit text and a multi-line shell prompt below it.
 const claudeUntrustedExitLines = 50
 
+// claudeUntrustedExitSuperseded lists what a live Claude draws after the exit
+// text when that text is scrollback: a typed `agent launch`, a fresh trust
+// dialog, a Claude banner, or the status footer every running Claude keeps
+// below its composer ("(shift+tab to cycle)", or "? for shortcuts"). The
+// footer case is the 2026-12-21 incident: the run agent quoted the exit text
+// from a repro script, and the daemon read the live agent as exited and sent
+// it C-c three times. Entries are whitespace-stripped.
+var claudeUntrustedExitSuperseded = []string{
+	"agentlaunch",
+	stripWhitespace(claudeTrustOption),
+	"ClaudeCodev",
+	"shift+tabtocycle",
+	"?forshortcuts",
+}
+
 // claudeUntrustedExit reports whether content's latest Claude launch ended at
 // the folder-trust prompt with "No, exit" — an agent that never started, as
 // opposed to one that crashed (MUX-261). Whitespace is stripped so a narrow
-// pane's wrap cannot split the text. Anything a later launch drew after it — a
-// typed `agent launch`, a fresh trust dialog, a Claude banner — means the
-// text is scrollback and the pane belongs to that launch.
+// pane's wrap cannot split the text. Anything in claudeUntrustedExitSuperseded
+// drawn after it means the text is scrollback of a live or later launch.
 func claudeUntrustedExit(content string) bool {
 	stripped := stripWhitespace(content)
 	at := strings.LastIndex(stripped, stripWhitespace(claudeUntrustedExitText))
@@ -31,7 +45,7 @@ func claudeUntrustedExit(content string) bool {
 		return false
 	}
 	after := stripped[at:]
-	for _, later := range []string{"agentlaunch", stripWhitespace(claudeTrustOption), "ClaudeCodev"} {
+	for _, later := range claudeUntrustedExitSuperseded {
 		if strings.Contains(after, later) {
 			return false
 		}
@@ -43,12 +57,18 @@ func claudeUntrustedExit(content string) bool {
 // that exited untrusted (claudeUntrustedExit), reporting it when it does.
 // Agent health must neither count such a role as started nor relaunch it:
 // a relaunch meets the same prompt, and the next stray Enter answers "No"
-// again. A non-Claude role or an unreadable pane answers false.
+// again. A non-Claude role or an unreadable pane answers false, and so does a
+// pane whose readable foreground process is not a shell: Claude is still
+// running there, whatever its scrollback quotes (paneForegroundIsShell). An
+// unreadable foreground falls back to the screen alone.
 func HoldUntrustedClaudeExit(session, role string) bool {
 	if !IsClaudeTUI(ResolveProvider(role)) {
 		return false
 	}
 	target := PaneTarget(session, role)
+	if shell, cmd, err := paneForegroundIsShell(target); err == nil && cmd != "" && !shell {
+		return false
+	}
 	content, err := TmuxCapturePaneLines(target, claudeUntrustedExitLines)
 	if err != nil || !claudeUntrustedExit(content) {
 		return false

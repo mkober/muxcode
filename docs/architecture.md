@@ -2583,6 +2583,15 @@ An agent that exited untrusted is handled once, not restarted in a loop:
 - Once the folder is trusted the daemon makes one relaunch in the same pane (`claude-untrusted-relaunch`), with no session restart. It is a fresh, verified start — `bus.RestartNeverStartedAgent`, logged `resume-skipped` "never started — no conversation to resume, launching fresh" — not a resume.
 - That relaunch applies to every role, edit included. An agent that never started has no conversation to resume, so edit's resume-only rule, which would leave it down with `agent-resume-unavailable`, does not apply here. The rule is unchanged for every other restart of edit.
 
+**Exit text on screen is not always an exit.** The exit sentence counts only when nothing a live or later Claude draws follows it, and a pane is held only when a shell is back in its foreground:
+
+| Check | Rule |
+|-------|------|
+| What follows the text (`claudeUntrustedExitSuperseded`) | A typed `agent launch`, a fresh trust dialog, a Claude banner, or Claude's status footer — `(shift+tab to cycle)` or `? for shortcuts` — drawn after the exit text means the text is scrollback of a live agent, not the exit |
+| Pane foreground (`HoldUntrustedClaudeExit`) | A pane whose readable foreground process is not a shell is never held: Claude is still running there, whatever its scrollback quotes. An unreadable foreground falls back to the screen alone |
+
+Incident, 2026-12-21: the run agent reported a repro script's output, quoting the exit sentence, and went idle at its composer. The daemon read the live agent as exited untrusted, held it as never-started and sent it `C-c` three times. Both checks above came from that; `TestHoldUntrustedClaudeExit_ShellForegroundIsHeld` is the control that a real exit is still held.
+
 Code: `bus/claude_untrusted.go`, and `checkAgentHealth` in `daemon/daemon.go`.
 
 ### Attach-time daemon freshness check
