@@ -20,7 +20,7 @@ User report, 2026-12-18, typed to edit and relayed to plan: "file a defect for s
 hidden folders that muxcode adds to a new session, these should be added to gitignore
 automatically." Edit left it to plan whether this is one spec or two. It is two: the stray files
 are a notification bug, filed here; the unignored folders are
-[MUX-263](./MUX-263-generated-project-files-are-not-gitignored.md).
+[MUX-263](../backlog/MUX-263-generated-project-files-are-not-gitignored.md).
 
 ### What was seen
 
@@ -56,7 +56,7 @@ exist. The two filenames are exactly the two actions, each with the format's clo
 
 ### How the text reached a shell
 
-Not reproduced. The session log (`muxcode lifecycle show is-data-services`) shows:
+Reproduced 2026-12-21 (below). The session log (`muxcode lifecycle show is-data-services`) shows:
 
 | Time | Event |
 |------|-------|
@@ -68,15 +68,41 @@ Not reproduced. The session log (`muxcode lifecycle show is-data-services`) show
 So the notification was typed into plan's pane while Claude was starting or sitting at its trust
 dialog, and by 11:23:59 that pane was a shell. The injection guard (`bus/provider.go`) refuses a
 pane that **ends at a shell prompt**; it did its job from 11:23:59 on. It cannot refuse a pane
-that is not a shell yet. Two ways the text could still have run, neither verified:
+that is not a shell yet.
 
-- Typed while `claude` was starting, before it read its terminal: the keystrokes waited in the
-  terminal's input buffer, Claude exited at the trust dialog (MUX-261), and the shell read them.
-- Typed into the trust dialog, which ignored the letters, with the same result once Claude exited.
+**Reproduction.** Real `claude` 2.1.354 in an untrusted folder, on a private tmux server, reported
+by the run's implement worker (run responses `1797883076-run-c40e3c4f` and
+`1797907257-run-80ab81ce`):
 
-Either way the guard's check and the typing are not atomic, and a pane can become a shell after
-the check. MUX-261 is what made the panes die here; this spec is about what muxcode typed into
-them.
+| Case | Files left | Pane after |
+|------|-----------|------------|
+| Plain shell, the two-message text then Enter | `context]`, `startup]` | bash errors |
+| Cooked-tty program (`sleep 1`), keys typed while it runs | `context]`, `startup]` | The shell read the buffered keys |
+| Raw-mode reader that exits after 1 s | None | — |
+| `claude`, plain text then Enter at 0.3, 1 and 3 s | None | Enter chose "No, exit"; the pane is a shell |
+| `claude`, Escape alone at 3 s | None | "esc to cancel" exits Claude; the pane is a shell |
+| `claude`, the notify sequence (Escape, `C-e`, text, Enter) at 0.3, 1 and 3 s | `context]`, `startup]`, 3 of 3 | `^Ebash-3.2$ You have 2 new messages: [launcher>context] … \| [plan>startup] …`, then `bash: You: command not found` |
+
+**Cause.** `SendWakeUpWithText`'s Escape preamble (`TmuxDismissOverlay`) cancels the trust dialog.
+Claude exits, and the text and Enter typed after it are read by bash. Keystrokes sent while
+`claude` is starting do reach the shell after it exits, by two roads: cooked-tty buffering, and
+Escape at the dialog.
+
+The guard's check and the typing are not atomic, and a pane can become a shell after the check.
+MUX-261 is what made the panes die here; this spec is about what muxcode typed into them.
+
+### Every road that types message-derived text
+
+Survey for Phase 1, as the implement worker reported it:
+
+| Road | File and function | Text typed |
+|------|-------------------|------------|
+| Inbox notify, reload wake, daemon idle wake and idle rescue, `deliver` | `notify.go` `notifySendKeys`, `reload.go` `wakeAfterReload`, `daemon.go` (about lines 3014 and 3216), `deliver.go` `ForceDeliverFor` → `BuildCombinedNotification` → `SendWakeUpWithText` | A summary |
+| Claude re-drive | `deliver.go` `redriveInFlightTasks`, `redriveTask` → `redriveText` → `SendWakeUpWithText` | The full payload and the reply command |
+| Codex scrape road | `provider_codex.go` `SendWakeUp`, when hooks are off | The full payload and the reply command |
+| OpenCode | `provider_opencode.go` `SendWakeUp` | The full payload and the reply command |
+| TUI prompt | `prompt_inject.go` `InjectPromptText`, from `tui/graph_ui.go` `submitPrompt` | The user's own text |
+| Fixed sentences | Claude `SendWakeUp`, the `AutoAccept` startup wake, `WakeSentence` (Codex hook road; agy and gemini `hookTUIWake`), agy compact | A constant; inert |
 
 ### Why this is more than stray files
 
@@ -147,6 +173,29 @@ Item 1 is the defence; item 2 lowers how often it is needed.
 - [ ] A test runs the rendered text through `sh -n` and through a real `sh -c` in an empty directory, and asserts no file was created and no command but the first word was attempted
 - [ ] Negative control: the old `[%s>%s]` form fails both tests
 
+**Scope — user decision, 2026-12-21.** Decided by the user and relayed by edit, through the run's
+implement worker:
+
+- The full-payload roads — the Claude re-drive, the Codex scrape-road wake and the OpenCode wake —
+  switch to a **pointer form**. They type only a fixed, shell-inert sentence telling the agent to
+  run `muxcode inbox`, never message-derived text.
+- Codex and OpenCode agents are told in their launch instructions to run `muxcode inbox` when they
+  see that sentence.
+- `shellInert` stays on the summary roads (`BuildCombinedNotification`).
+
+Not built yet when this was recorded; the as-built detail follows the fix pass. Before the
+decision, the first pass had left those three roads and the TUI prompt unsanitised, because an
+allow-list would corrupt code, quotes and the reply command in a full payload.
+
+As built so far, reported by the implement worker:
+
+- The renderer is `shellInert` in `bus/shell_inert.go`. Its allow-list is letters, digits, space
+  and `. , : / - _ + @`.
+- It is applied to `BuildCombinedNotification`, which is every **summary** road in the survey
+  above.
+- New formats: `New message from <from>, <type>:<action>: <payload>` and
+  `You have N new messages: <from>/<action>: <payload> - <from>/<action>: …`.
+
 ### Phase 3: Do not type into a pane that is not yet an agent
 
 - [ ] No notification is typed into a role's pane before that agent's start is verified; a message sent earlier waits and is delivered after
@@ -168,4 +217,10 @@ Item 1 is the defence; item 2 lowers how often it is needed.
 
 ## Status
 
-Backlog
+In Progress
+
+## Time Tracking
+
+| Branch | Active time | Last updated |
+|--------|-------------|--------------|
+| MUX-262-notification-text-runs-as-a-shell-command | 22m | 2026-12-21 18:31 |
