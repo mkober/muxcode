@@ -28,7 +28,7 @@ story branch, launched by the user by hand.
 | 21:31:54 | `retry --from preflight`; `graph-retry-regated`: `run-gate` re-armed, approval purged |
 | 21:32:06 | `run-gate` approved by user, the second time |
 | 21:32:15 | `preflight -> success` |
-| 21:37:04 – 21:49:39 | `implement` closes unknown, the hold is approved, `build` fails, `fix` runs ([MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md)) |
+| 21:37:04 – 21:49:39 | `implement` closes unknown, the hold is approved, `build` fails, `fix` runs ([MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md)) |
 | 21:52:24 | Run cancelled, by edit on the user's request |
 | 21:52:28 | `retry --from implement`; `run-gate` re-armed again |
 | 21:53:11 | `run-gate` approved by user, the third time |
@@ -135,7 +135,7 @@ Settled after D1 to D6. The parts that do not depend on them:
 ### Related
 
 - [MUX-264](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — plan's doc writes that miss their commit; shares the per-node record
-- [MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker paused on a user decision; one of the ways a run stops mid-story
+- [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker paused on a user decision; one of the ways a run stops mid-story
 - [MUX-258](../completed/MUX-258-epic-story-loop.md) — the 57 loop: "a dirty tree stops it, nothing is stashed"
 - [MUX-265](./MUX-265-env-scoped-cdk-destroy.md) — not related; named in the report as a candidate and checked
 

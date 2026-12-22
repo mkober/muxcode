@@ -59,17 +59,15 @@ parking rounds, and what was decided for each spec since unparked or closed, are
 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
-| 1 | 2 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A graph worker that stops on a user decision has no outcome of its own — `EXIT=0` runs build and review on nothing, no verdict parks a hold that hides the question | High | — |
-| 2 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
-| 3 | 2 | [`MUX-272`](./MUX-272-loop-has-no-road-for-a-live-check-before-the-pr.md) | A graph loop has no road for a live check the user asks for before the PR — edit holds the loop and hand-drives deploys and approvals outside the graph | High | ⇄ [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md), [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) |
-| 4 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
-| 5 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 1 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
+| 2 | 2 | [`MUX-272`](./MUX-272-loop-has-no-road-for-a-live-check-before-the-pr.md) | A graph loop has no road for a live check the user asks for before the PR — edit holds the loop and hand-drives deploys and approvals outside the graph | High | ⇄ [`MUX-267`](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md), [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) |
+| 3 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
+| 4 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
 ### Reliability & observability
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A Graph Worker That Stops on a User Decision Has No Outcome of Its Own, and No Way Back Into the Run (defect; issue [#329](https://github.com/mkober/muxcode/issues/329); six user decisions open) | High | — |
 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A Retried Story or Defect Loop Fails Preflight on Its Own Uncommitted Work (defect; issue [#330](https://github.com/mkober/muxcode/issues/330); six user decisions open) | High | ⇄ MUX-264 |
 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode Generates in a Project Are Not Gitignored (defect; issue [#324](https://github.com/mkober/muxcode/issues/324); four user decisions open) | Medium | — |
 | [`MUX-269`](./MUX-269-typed-outcome-constants-with-exhaustiveness-check.md) | Typed Outcome and State Constants, With a Check That Every Switch Handles Every Value (feature; four user decisions open) | Medium | ⇄ MUX-267 |
@@ -366,6 +364,7 @@ names any post-merge checks still open (`muxcode spec stale` lists them).
 | [`MUX-262`](../completed/MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323); 1 post-merge check open) |
 | [`MUX-270`](../completed/MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The Frozen-Agent Watchdog Kills an Agent That Is Waiting on Its Own Live Background Work (defect; issue [#331](https://github.com/mkober/muxcode/issues/331); 1 post-merge check open) |
 | [`MUX-264`](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A Graph Run's Spec Writes Miss Their Commit and Leave a Dirty Tree That Stops the Loop (defect; issue [#325](https://github.com/mkober/muxcode/issues/325); 1 post-merge check open) |
+| [`MUX-267`](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A Graph Worker That Stops on a User Decision Has No Outcome of Its Own, and No Way Back Into the Run (defect; issue [#329](https://github.com/mkober/muxcode/issues/329); 1 post-merge check open) |
 
 ## Ideas without specs
 

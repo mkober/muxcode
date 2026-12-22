@@ -219,9 +219,11 @@ func ListHaltHolds(session, runID string) []UnverifiedHold {
 	return listPendingHolds(session, runID, haltHoldReason)
 }
 
-// listPendingHolds lists a run's pending markers carrying reason that no
-// approval has released yet.
-func listPendingHolds(session, runID, reason string) []UnverifiedHold {
+// listPendingHolds lists a run's pending markers carrying one of reasons that
+// no approval has released yet, for people to read: a marker that outlived its
+// hold (pendingStale) or cannot be read is left out. Read only. The executor
+// never decides on this listing — see conflictHolds.
+func listPendingHolds(session, runID string, reasons ...string) []UnverifiedHold {
 	entries, err := os.ReadDir(graphApprovalsDir(session, runID))
 	if err != nil {
 		return nil
@@ -236,11 +238,8 @@ func listPendingHolds(session, runID, reason string) []UnverifiedHold {
 		if err != nil {
 			continue
 		}
-		var m struct {
-			Message string `json:"message"`
-			Reason  string `json:"reason"`
-		}
-		if json.Unmarshal(data, &m) != nil || m.Reason != reason {
+		m, err := parsePendingMarker(data)
+		if err != nil || !slices.Contains(reasons, m.Reason) || pendingStale(session, runID, nodeID, m) {
 			continue
 		}
 		// An approved marker the daemon has not consumed yet is already released.
@@ -290,34 +289,17 @@ func runProvenance(run *GraphRun) string {
 // bus send and a log rotation pass sit between the writes — with a reading
 // each, a genuine approval that straddled a second boundary was refused as
 // forged and purged, returning the user to the same race (MUX-144 Phase 2).
+//
+// A decision gate or hold refuses a plain approval: its release is an answer
+// (ApproveGraphGateWith).
 func ApproveGraphGate(session, runID, nodeID string) error {
-	if _, err := ReadNodeStatus(session, runID, nodeID); err != nil {
-		return fmt.Errorf("unknown run/node: %w", err)
-	}
-	run, err := ReadGraphRun(session, runID)
-	if err != nil {
-		return fmt.Errorf("unknown run: %w", err)
-	}
-	actor := BusActorVerified()
-	if deny := CheckGateApprovalAuthority(actor, run); deny != "" {
-		LogLifecycle(session, "warn", actor, "graph-gate-approval-refused",
-			fmt.Sprintf("Graph run %s gate %q: %s", runID, nodeID, deny))
-		return errors.New(deny)
-	}
-	return writeGateApproval(session, runID, nodeID, actor)
+	return ApproveGraphGateWith(session, runID, nodeID, GateApproval{})
 }
 
 // writeGateApproval records actor's release of a gate: the audit row first,
 // then the marker, on one clock reading — see ApproveGraphGate for why both.
 func writeGateApproval(session, runID, nodeID, actor string) error {
-	if err := os.MkdirAll(graphApprovalsDir(session, runID), 0755); err != nil {
-		return err
-	}
-	approvedAt := time.Now().Unix()
-	announceGraphActionAt(session, actor, "graph-gate-approved",
-		fmt.Sprintf("Graph run %s gate %q approved by %s", runID, nodeID, actor), approvedAt)
-	return atomicWriteJSON(graphApprovalPath(session, runID, nodeID, "approved"),
-		map[string]any{"approved_at": approvedAt, "approved_by": actor})
+	return writeGateApprovalWith(session, runID, nodeID, actor, GateApproval{})
 }
 
 // StepGraphRuns advances every in-flight run one tick, then retries tracker
@@ -336,7 +318,10 @@ func StepGraphRuns(session string) {
 // running/waiting nodes, route unrouted finished nodes, dispatch ready
 // nodes, then settle the run state if nothing is active. The tick holds
 // the run lock throughout (lockGraphRun) and skips while a cancel holds
-// it — the next tick reads the run canceling and does nothing.
+// it — the next tick reads the run canceling and does nothing. Replies that
+// reached a worker's seed after its verdict was recorded are judged first;
+// while one that contradicts its verdict is held, nothing is dispatched and the
+// run is not settled (MUX-267).
 func StepGraphRun(session, runID string) error {
 	unlock, err := lockGraphRun(session, runID, 0)
 	if errors.Is(err, errGraphRunBusy) {
@@ -368,6 +353,8 @@ func StepGraphRun(session, runID string) error {
 		return err
 	}
 
+	retryHoldNotices(session, run.ID)
+	unsettled := settleLateReplies(session, run, g)
 	for id, st := range statuses {
 		n := byID[id]
 		if n == nil {
@@ -397,6 +384,9 @@ func StepGraphRun(session, runID string) error {
 	statuses, err = ReadAllNodeStatuses(session, runID)
 	if err != nil {
 		return err
+	}
+	if parked := verdictConflictParked(session, run); parked || unsettled {
+		return nil
 	}
 	for id, st := range statuses {
 		if st.State == GraphNodeReady {
@@ -1064,6 +1054,9 @@ func reachableNodes(g *Graph, start string) map[string]bool {
 // contradiction is stated there. CheckGraphNodeAuthority enforces it.
 func graphWorkerTask(g *Graph, runID, nodeID, msg string) string {
 	body := msg + "\n\n" + verdictTokenInstruction
+	if n := g.node(nodeID); n != nil && n.Type == NodeSpawn {
+		body += " " + decisionVerdictInstruction
+	}
 	owned := graphOwnedDelegations(g, nodeID)
 	if len(owned) == 0 {
 		return body
@@ -1092,6 +1085,14 @@ const verdictTokenInstruction = "Finish your reply with the verdict token on its
 	"zero if the requested state holds or the lookup completed, non-zero only if you could not carry the " +
 	"task out at all. It is the only signal that records this node; " +
 	"a reply without it cannot be attributed and holds the run for a human."
+
+// decisionVerdictInstruction offers a spawn worker the needs-decision verdict
+// (MUX-267). Its token sits mid-sentence, never on a line of its own, so a
+// reply that echoes the request carries no verdict.
+const decisionVerdictInstruction = "EXIT=<n> zero means the requested work was done — never use it for a pass that stopped on a question. " +
+	"If the work waits on a decision only the user can make, state the question in full, then end with the word " + NeedsDecisionToken +
+	" alone on the last line and no EXIT token: the run parks at a gate that shows your question and dispatches you again with the user's answer. " +
+	"To have the spec changed from inside the run, send it to plan as this run's: muxcode send plan spec-change \"<the change and why>\" --wait."
 
 // seedVerdictToken appends verdictTokenInstruction to a send dispatch whose
 // action no command can evidence.
@@ -1123,17 +1124,21 @@ func seedVerdictToken(action, msg string) string {
 // reviewCountsInstruction asks a review node for the line
 // reviewFindingsOutcome reads. The counts are written <n>, never digits, so a
 // reply that echoes its request (MUX-154) carries no verdict.
-const reviewCountsInstruction = "Start your reply with the findings count line: <n> must-fix, <n> should-fix, <n> nits. " +
+const reviewCountsInstruction = "Start your reply with the findings count line: <n> must-fix, <n> should-fix, <n> nits, <n> docs-only. " +
 	"It is the only signal that records this node: any must-fix or should-fix routes the run to its fix step with your report, " +
-	"all zero lets it proceed, and a reply without the line holds the run for a human."
+	"all zero lets it proceed, and a reply without the line holds the run for a human. " +
+	"docs-only counts the must-fix and should-fix findings that only a change under docs/ can clear — tag each such finding docs-only; " +
+	"when every finding is docs-only the run sends them to plan instead of the fix worker."
 
 // reviewCountsRe matches the findings summary line: an optional "Review…:"
 // lead-in, then all three counts, adjacent and in order, each at most four
-// digits.
-var reviewCountsRe = regexp.MustCompile(`^(?:Review\b[^:]{0,60}:\s*)?(\d{1,4}) must-fix, (\d{1,4}) should-fix, (\d{1,4}) nits?\b`)
+// digits, then an optional fourth, docs-only (decision D5) — a line without it
+// reads as zero docs-only.
+var reviewCountsRe = regexp.MustCompile(`^(?:Review\b[^:]{0,60}:\s*)?(\d{1,4}) must-fix, (\d{1,4}) should-fix, (\d{1,4}) nits?\b(?:,\s*(\d{1,4}) docs-only\b)?`)
 
 // reviewFindingsOutcome derives a review node's outcome from its findings
-// line: any must-fix or should-fix is a failure, all zero a success. Only the
+// line: any must-fix or should-fix is a failure, all zero a success, and
+// findings every one of which only a docs/ change can clear are docs-only. Only the
 // reply's first nonblank line is read, and it must be the summary itself. A
 // count found anywhere else — a quoted earlier review, a fenced example, a
 // partial "0 must-fix so far", the instruction echoed back with its <n>
@@ -1143,6 +1148,10 @@ var reviewCountsRe = regexp.MustCompile(`^(?:Review\b[^:]{0,60}:\s*)?(\d{1,4}) m
 // review succeeded whatever it found and review -[failure]-> fix never
 // fired: must-fixes went to the spec update and the commit gate instead
 // (2026-09-23/24, MUX-182 Phases 2 and 3, six reviews in a row).
+//
+// docs-only exists because the fix worker may not write docs/: on 2026-12-21 a
+// 57 run spent three review passes, and then failed, on one should-fix that only
+// a spec update could clear (MUX-267 instance 3).
 func reviewFindingsOutcome(payload string) (string, bool) {
 	m := reviewCountsRe.FindStringSubmatch(firstNonblankLine(payload))
 	if m == nil {
@@ -1150,10 +1159,14 @@ func reviewFindingsOutcome(payload string) (string, bool) {
 	}
 	must, _ := strconv.Atoi(m[1])
 	should, _ := strconv.Atoi(m[2])
-	if must+should > 0 {
-		return OutcomeFailure, true
+	docsOnly, _ := strconv.Atoi(m[4])
+	switch {
+	case must+should == 0:
+		return OutcomeSuccess, true
+	case docsOnly >= must+should:
+		return OutcomeDocsOnly, true
 	}
-	return OutcomeSuccess, true
+	return OutcomeFailure, true
 }
 
 // firstNonblankLine returns the payload's first line with content, trimmed.
@@ -1460,11 +1473,35 @@ func gateApprovalHolds(session string, run *GraphRun, nodeID string, marker []by
 // unattended). The audit row is still required, and ActorUnknown never passes.
 // A run the user launched with gate auto-approval has its holds released by the
 // daemon like its gates (CreateAutoApprovedGraphRun).
-func unverifiedHoldReleased(session string, run *GraphRun, nodeID string) bool {
-	if data, err := os.ReadFile(graphApprovalPath(session, run.ID, nodeID, "approved")); err == nil {
+//
+// A release may instead send the node back (`graph approve --redo`, MUX-267
+// decision D3): the node is dispatched again rather than accepted. A spawn
+// node's hold quotes its worker's reply and names the file holding it, since a
+// worker's question was otherwise invisible to the person deciding, and every
+// hold posts the run's parked notice like a gate. A redo re-arms the node
+// before the approval is consumed, and an approval of an earlier hold of the
+// node releases nothing (approvalMatchesHold).
+func unverifiedHoldReleased(session string, run *GraphRun, g *Graph, nodeID string) bool {
+	pending, held := livePending(session, run.ID, nodeID)
+	data, aerr := os.ReadFile(graphApprovalPath(session, run.ID, nodeID, "approved"))
+	if aerr == nil {
+		if _, redo := approvalAnswer(data); !approvalMatchesHold(pending, data) || (redo && !held) {
+			if !discardStaleApproval(session, run.ID, nodeID) {
+				return false
+			}
+			aerr = os.ErrNotExist
+		}
+	}
+	if aerr == nil {
 		if by := approvalGrantedBy(data); !holdReleaseAllowed(session, run, nodeID, by) || !approvalHasAudit(session, run.ID, nodeID, by, data) {
 			LogLifecycle(session, "warn", "daemon", "graph-unverified-self-approval",
 				fmt.Sprintf("%s: %s approval by %q refused — an unverified hold needs a person or a role the user opted in (%s), with an audit row", run.ID, nodeID, by, GateSelfApprovalKey))
+			return false
+		}
+		if _, redo := approvalAnswer(data); redo {
+			if redoHeldNode(session, run, nodeID, data) {
+				releaseHold(session, run.ID, nodeID, pending.Hold)
+			}
 			return false
 		}
 		// Consumed, not discarded: the grant is spent here so a re-entry asks again.
@@ -1473,24 +1510,21 @@ func unverifiedHoldReleased(session string, run *GraphRun, nodeID string) bool {
 				fmt.Sprintf("%s: %s: %v", run.ID, nodeID, perr))
 			return false
 		}
-		_ = os.Remove(graphApprovalPath(session, run.ID, nodeID, "pending"))
+		releaseHold(session, run.ID, nodeID, pending.Hold)
 		LogLifecycle(session, "info", "daemon", "graph-unverified-released",
 			fmt.Sprintf("%s: %s approved despite no authoritative result", run.ID, nodeID))
 		return true
 	}
-	if _, err := os.Stat(graphApprovalPath(session, run.ID, nodeID, "pending")); err == nil {
+	if held {
 		return false
 	}
-	if err := os.MkdirAll(graphApprovalsDir(session, run.ID), 0755); err != nil {
-		LogLifecycle(session, "warn", "daemon", "graph-gate-marker-error",
-			fmt.Sprintf("%s: %s: %v", run.ID, nodeID, err))
-		return false
+	prompt := fmt.Sprintf("Node %q finished with no authoritative result — nothing proves it succeeded. Approve to accept it and continue (muxcode graph approve %s %s), or to dispatch it again (muxcode graph approve %s %s --redo)",
+		nodeID, run.ID, nodeID, run.ID, nodeID)
+	if n := g.node(nodeID); n != nil && (n.Type == NodeSpawn || n.Type == NodeMap) {
+		prompt = spawnHoldPrompt(session, run, nodeID)
 	}
-	prompt := fmt.Sprintf("Node %q finished with no authoritative result — nothing proves it succeeded", nodeID)
-	if err := atomicWriteJSON(graphApprovalPath(session, run.ID, nodeID, "pending"),
-		map[string]string{"message": prompt, "reason": unverifiedHoldReason}); err != nil {
-		LogLifecycle(session, "warn", "daemon", "graph-gate-marker-error",
-			fmt.Sprintf("%s: %s: %v", run.ID, nodeID, err))
+	notice := fmt.Sprintf("Graph run %s (%s): %s", run.ID, runProvenance(run), prompt)
+	if !raiseHold(session, run, nodeID, prompt, unverifiedHoldReason, false, notice) {
 		return false
 	}
 	LogLifecycle(session, "warn", "daemon", "graph-unverified-hold",
@@ -1498,10 +1532,8 @@ func unverifiedHoldReleased(session string, run *GraphRun, nodeID string) bool {
 	if autoReleaseGate(session, run, nodeID) {
 		return false
 	}
-	_ = SendNoCC(session, NewMessage(graphSender, "edit", "request", "graph-approval",
-		fmt.Sprintf("Graph run %s (%s): %s — approve to continue: muxcode graph approve %s %s",
-			run.ID, runProvenance(run), prompt, run.ID, nodeID), ""))
-	_ = Notify(session, "edit")
+	deliverHoldNotice(session, run.ID, nodeID)
+	sendTrackerNotice(session, run, g, trackerNoticeEvents[1], nodeID)
 	return false
 }
 
@@ -1584,9 +1616,12 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		})
 
 	case NodeSpawn:
-		msg := graphWorkerTask(g, run.ID, n.ID,
-			interpolateGraphMessage(session, run, expandFailureReport(session, run, g, n), ""))
-		spawnID, err := acquireSpawnWorker(session, run.ID, n.ID, n.Role, msg)
+		body := interpolateGraphMessage(session, run, expandFailureReport(session, run, g, n), "")
+		answer, answered := pendingDecisionAnswer(session, run.ID, n.ID)
+		if answered {
+			body += decisionAnswerBlock(answer)
+		}
+		spawnID, err := acquireSpawnWorker(session, run.ID, n.ID, n.Role, graphWorkerTask(g, run.ID, n.ID, body))
 		if errors.Is(err, errRunWorkerBusy) || errors.Is(err, errSpawnCap) {
 			deferDispatch(session, run, n, st, err)
 			return
@@ -1594,6 +1629,9 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		if err != nil {
 			finishNode(session, run, n, OutcomeFailure, "spawn failed: "+err.Error())
 			return
+		}
+		if answered {
+			consumeDecisionAnswer(session, run, n.ID)
 		}
 		_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeRunning, func(s *GraphNodeStatus) {
 			s.TaskID = spawnID
@@ -1656,6 +1694,11 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 
 	case NodeWaitHuman:
 		prompt := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
+		approveCmd := fmt.Sprintf("approve with: muxcode graph approve %s %s", run.ID, n.ID)
+		if n.AnswersFor != "" {
+			prompt = decisionGatePrompt(session, run, n, prompt)
+			approveCmd = fmt.Sprintf("answer with: muxcode graph approve %s %s --answer \"<your answer>\"", run.ID, n.ID)
+		}
 		if n.TrackerConsent {
 			if cut := consentReportCut(session, run, n); cut != "" {
 				finishNode(session, run, n, OutcomeFailure, cut)
@@ -1672,14 +1715,23 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 				fmt.Sprintf("cannot purge stale approval for gate %q: %v", n.ID, err))
 			return
 		}
-		// The pending marker is informational — a write failure logs, never blocks the gate.
-		if err := os.MkdirAll(graphApprovalsDir(session, run.ID), 0755); err != nil {
+		// Only a decision gate waits on its marker — see gatePendingMarker.
+		notice := fmt.Sprintf("Graph run %s (%s) is waiting at human gate %q: %s — %s",
+			run.ID, runProvenance(run), n.ID, prompt, approveCmd)
+		markerErr := os.MkdirAll(graphApprovalsDir(session, run.ID), 0755)
+		var marker any
+		if markerErr == nil {
+			marker, markerErr = gatePendingMarker(session, run, n, prompt, notice)
+		}
+		if markerErr == nil {
+			markerErr = atomicWriteJSON(graphApprovalPath(session, run.ID, n.ID, "pending"), marker)
+		}
+		if markerErr != nil {
 			LogLifecycle(session, "warn", "daemon", "graph-gate-marker-error",
-				fmt.Sprintf("%s: %s: %v", run.ID, n.ID, err))
-		} else if err := atomicWriteJSON(graphApprovalPath(session, run.ID, n.ID, "pending"),
-			map[string]string{"message": prompt}); err != nil {
-			LogLifecycle(session, "warn", "daemon", "graph-gate-marker-error",
-				fmt.Sprintf("%s: %s: %v", run.ID, n.ID, err))
+				fmt.Sprintf("%s: %s: %v", run.ID, n.ID, markerErr))
+			if n.AnswersFor != "" {
+				return
+			}
 		}
 		_ = TransitionGraphNode(session, run.ID, n.ID, GraphNodeWaiting, nil)
 		LogLifecycle(session, "info", "daemon", "graph-gate-pending",
@@ -1687,11 +1739,12 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		if autoReleaseGate(session, run, n.ID) {
 			return
 		}
-		gate := NewMessage(graphSender, "edit", "request", "graph-approval",
-			fmt.Sprintf("Graph run %s (%s) is waiting at human gate %q: %s — approve with: muxcode graph approve %s %s",
-				run.ID, runProvenance(run), n.ID, prompt, run.ID, n.ID), "")
-		_ = SendNoCC(session, gate)
-		_ = Notify(session, "edit")
+		if n.AnswersFor != "" {
+			deliverHoldNotice(session, run.ID, n.ID)
+		} else {
+			_ = SendNoCC(session, NewMessage(graphSender, "edit", "request", "graph-approval", notice, ""))
+			_ = Notify(session, "edit")
+		}
 		sendTrackerNotice(session, run, g, trackerNoticeEvents[1], n.ID)
 		// Gate surfacing is the control pane's job (MUX-108) — no modal fallback remains.
 
@@ -2071,7 +2124,7 @@ func harvestRunningNode(session string, run *GraphRun, g *Graph, n *Node, st *Gr
 				return
 			}
 			outcome, output := deriveSendOutcome(session, n, st, task)
-			finishNode(session, run, n, outcome, denied(output))
+			finishNode(session, run, n, routableReviewOutcome(g, n.ID, outcome), denied(output))
 		case TaskTimedOut, TaskFailed:
 			if adoptLateAnswerToCleared(session, run, n, st, task) {
 				return
@@ -2117,6 +2170,11 @@ func harvestRunningNode(session string, run *GraphRun, g *Graph, n *Node, st *Gr
 			var done bool
 			if outcome, done = spawnGroupOutcome(session, st.TaskID); !done {
 				redriveStalledSpawns(session, run, n, st, now)
+				return
+			}
+			if err := recordSeedVerdicts(session, run, n, st.TaskID); err != nil {
+				LogLifecycle(session, "warn", "daemon", "graph-verdict-record-failed",
+					fmt.Sprintf("%s: %s: %v — harvest retried next tick", run.ID, n.ID, err))
 				return
 			}
 			output = spawnGroupReports(session, st.TaskID)
@@ -2167,6 +2225,37 @@ func spawnAnnotations(session string, run *GraphRun, n *Node, taskIDs string) st
 				run.ID, n.ID, strings.Join(ended, ", ")))
 		note += fmt.Sprintf("\n[worker ended without answering its seed: %s — outcome not established]",
 			strings.Join(ended, ", "))
+	}
+	return note + replyCountAnnotations(session, run, n, taskIDs)
+}
+
+// replyCountAnnotations logs and notes the workers of a group that replied
+// more than once to their seed: an agreeing later reply is ignored
+// (graph-reply-after-verdict), and a contradiction — between replies, or
+// within one — is why the node holds (graph-reply-conflict).
+func replyCountAnnotations(session string, run *GraphRun, n *Node, taskIDs string) string {
+	entries, err := ReadSpawnEntries(session)
+	if err != nil {
+		return ""
+	}
+	var note string
+	for _, id := range strings.Split(taskIDs, ",") {
+		for _, e := range entries {
+			if e.SpawnRole != id || e.SeedMsgID == "" {
+				continue
+			}
+			v := readSeedVerdict(session, e.SeedMsgID)
+			switch {
+			case v.Note != "":
+				LogLifecycle(session, "warn", "daemon", "graph-reply-conflict",
+					fmt.Sprintf("%s: %s worker %s: %s", run.ID, n.ID, e.SpawnRole, v.Note))
+				note += fmt.Sprintf("\n[worker %s: %s — outcome held]", e.SpawnRole, v.Note)
+			case len(v.Later) > 0:
+				LogLifecycle(session, "info", "daemon", "graph-reply-after-verdict",
+					fmt.Sprintf("%s: %s worker %s replied %d more time(s), agreeing with its first verdict (%s) — ignored",
+						run.ID, n.ID, e.SpawnRole, len(v.Later), v.Outcome))
+			}
+		}
 	}
 	return note
 }
@@ -2564,9 +2653,11 @@ func GraphOwnsTask(session, taskID string) (runID, nodeID string, ok bool) {
 // (MUX-178). replaceLostWorkers usually catches a seeded worker first; what
 // reaches here is a worker with no seed recorded, the same absence.
 //
-// Group precedence is failure > unknown > success: one worker's hold must
-// not mask another's failure, and a mixed group fails rather than asking a
-// human to approve work already known to have failed.
+// Group precedence is failure > needs-decision > unknown > success: one
+// worker's hold must not mask another's failure, and a mixed group fails
+// rather than asking a human to approve work already known to have failed. A
+// question outranks a hold because both wait on a person, and only the question
+// can be answered — the answer re-dispatches the whole node either way.
 func spawnGroupOutcome(session, taskIDs string) (string, bool) {
 	entries, err := ReadSpawnEntries(session)
 	if err != nil {
@@ -2604,25 +2695,33 @@ func spawnGroupOutcome(session, taskIDs string) (string, bool) {
 // spawn road's only positive evidence that the seeded work was done.
 //
 // Absence is unknown, never success: the whole point is that a reply which
-// says nothing about the outcome has not established one.
+// says nothing about the outcome has not established one. The first reply's
+// verdict stands (readSeedVerdict).
 func spawnWorkerVerdict(session string, e SpawnEntry) string {
-	outcome, ok := parseExitSentinel(spawnReplyPayload(session, e.SeedMsgID))
-	if !ok {
-		return OutcomeUnknown
-	}
-	return outcome
+	return readSeedVerdict(session, e.SeedMsgID).Outcome
 }
 
-// worseOutcome folds one worker's verdict into a group's, failure ranking
-// above unknown and unknown above success.
+// outcomeRank orders the outcomes a group folds, worst first.
+var outcomeRank = map[string]int{OutcomeFailure: 0, OutcomeNeedsDecision: 1, OutcomeUnknown: 2, OutcomeSuccess: 3}
+
+// worseOutcome folds one worker's verdict into a group's: failure, then
+// needs-decision, then unknown, then success. An outcome outside that list
+// ranks as unknown, so nothing unrecognised can pass as success.
 func worseOutcome(a, b string) string {
-	if a == OutcomeFailure || b == OutcomeFailure {
-		return OutcomeFailure
+	rank := func(o string) int {
+		if r, ok := outcomeRank[o]; ok {
+			return r
+		}
+		return outcomeRank[OutcomeUnknown]
 	}
-	if a == OutcomeUnknown || b == OutcomeUnknown {
+	worst := a
+	if rank(b) < rank(a) {
+		worst = b
+	}
+	if _, known := outcomeRank[worst]; !known {
 		return OutcomeUnknown
 	}
-	return OutcomeSuccess
+	return worst
 }
 
 // unattributedWorkers names the answered workers of a group whose replies
@@ -2646,7 +2745,7 @@ func unattributedWorkers(session, taskIDs string) []string {
 		if !ok || e.SeedMsgID == "" || !spawnHasResponded(session, e) {
 			continue
 		}
-		if _, found := parseExitSentinel(spawnReplyPayload(session, e.SeedMsgID)); !found {
+		if !readSeedVerdict(session, e.SeedMsgID).Found {
 			silent = append(silent, e.SpawnRole)
 		}
 	}
@@ -2716,29 +2815,23 @@ func spawnGroupReports(session, taskIDs string) string {
 	return strings.Join(parts, "\n")
 }
 
-// spawnReplyPayload returns the worker's reply to a seed message.
+// spawnReplyPayload returns the worker's reply to a seed message: the first,
+// whose verdict stands, followed by any later replies, each labelled, so the
+// person reading a held node sees everything the worker said.
 //
-// The delivery status is consulted first and the bus log second rather
-// than the status alone: MarkResponded records a ResponseID only onto an
-// existing status file, so a seed whose record was never written or has
-// since been collected would report a reply that plainly exists on the
-// log as absent.
+// The bus log is read rather than the delivery status alone: MarkResponded
+// overwrites the seed's ResponseID on every reply, so the status names only the
+// last, and records it only onto an existing status file (seedReplies).
 func spawnReplyPayload(session, seedID string) string {
-	if ds, err := ReadDeliveryStatus(session, seedID); err == nil && ds.ResponseID != "" {
-		if m, found := FindMessageByID(session, ds.ResponseID); found && m.Payload != "" {
-			return m.Payload
-		}
-	}
-	msgs, err := readMessages(LogPath(session))
-	if err != nil {
+	replies := seedReplies(session, seedID)
+	if len(replies) == 0 {
 		return ""
 	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Type == "response" && msgs[i].ReplyTo == seedID && msgs[i].Payload != "" {
-			return msgs[i].Payload
-		}
+	payload := replies[0].Payload
+	for _, r := range replies[1:] {
+		payload += fmt.Sprintf("\n[later reply %s]: %s", r.ID, r.Payload)
 	}
-	return ""
+	return payload
 }
 
 // lostSpawnWorkers lists a node's workers whose entry is terminal —
@@ -3084,6 +3177,7 @@ var actionEvidenceCommands = map[string][]string{
 // own token instead, which is why option 3 and option 4 were both needed.
 var actionsWithoutCommandEvidence = map[string]bool{
 	"review": true, "update-docs": true, "verify-spec": true, "close-spec": true,
+	"record-decision": true, "docs-fix": true, SpecChangeAction: true,
 	"pr-read": true, "pr-diff": true, "pr-review": true,
 	"comment": true, "story-read": true, "story-select": true, "story-loop-done": true,
 	"jira-write": true, "jira-read": true, "issue-update": true,
@@ -3243,8 +3337,16 @@ func harvestWaitingNode(session string, run *GraphRun, n *Node, st *GraphNodeSta
 				return
 			}
 		}
+		output := "approved"
+		if n.AnswersFor != "" {
+			record, ok := releaseDecisionGate(session, run, n, marker)
+			if !ok {
+				return
+			}
+			output = record
+		}
 		_ = os.Remove(graphApprovalPath(session, run.ID, n.ID, "pending"))
-		finishNode(session, run, n, OutcomeSuccess, "approved")
+		finishNode(session, run, n, OutcomeSuccess, output)
 
 	case NodeWaitEvent:
 		// Released by any bus message whose action equals the node's event
@@ -3332,7 +3434,9 @@ func successorsAllHumanGates(g *Graph, byID map[string]*Node, nodeID string) boo
 // advisory node, which ends where it stands on any outcome its edges do not
 // name, neither failing the run nor holding it for approval: a tracker update
 // that could not be made is reported in its output, and the run goes on
-// (MUX-256).
+// (MUX-256). A needs-decision outcome with no edge that may still fire parks
+// the node for the user's answer (parkOnDecision): it neither advances nor
+// fails the run, even at a spent cap (MUX-267 decision D4).
 func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string]*Node, statuses map[string]*GraphNodeStatus) {
 	for id, st := range statuses {
 		if st.Routed || (st.State != GraphNodeDone && st.State != GraphNodeFailed) {
@@ -3352,7 +3456,7 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 		// Unknown outcome with no explicit unknown edge: held for approval
 		// rather than assumed successful, unless a human gate is next anyway.
 		if len(matching) == 0 && st.Outcome == OutcomeUnknown {
-			if !successorsAllHumanGates(g, byID, id) && !unverifiedHoldReleased(session, run, id) {
+			if !successorsAllHumanGates(g, byID, id) && !unverifiedHoldReleased(session, run, g, id) {
 				continue
 			}
 			for _, e := range g.Edges {
@@ -3364,6 +3468,10 @@ func routeFinishedNodes(session string, run *GraphRun, g *Graph, byID map[string
 
 		limits, ok := edgeIterationLimits(session, matching)
 		if !ok {
+			continue
+		}
+		if st.Outcome == OutcomeNeedsDecision && !edgeLive(run, matching, limits) {
+			parkOnDecision(session, run, g, id)
 			continue
 		}
 		fired, exhausted := 0, 0

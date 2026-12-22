@@ -2080,6 +2080,26 @@ MUX-243's rows — [`muxcode halt`](#muxcode-halt):
 | bus | halt-ledger-failed | warn | A work delivery's ledger entry could not be written, and the delivery was refused — or the entry could not be taken back after a failed inbox append (`undo:`): `<role>: <action> (<id>): <error>` |
 | bus | halt-clear-failed | warn | The halted marker could not be removed when the role was given work |
 
+MUX-267's rows — [worker questions, holds and verdicts](#worker-questions-holds-and-verdicts-mux-267):
+
+| Source | Event | Level | When |
+|--------|-------|-------|------|
+| (actor) | graph-gate-answered | info | An approval carried an answer: `Graph run <run> gate "<node>" answered by <actor>: <answer>`, the answer scrubbed (`ScrubPII`). An audit row, kept by rotation |
+| daemon | graph-decision-hold | warn | A node's worker stopped on a decision and no edge for it is live; the node is held and edit asked to answer |
+| daemon | graph-decision-answered | info | A decision hold was answered and its node dispatched again with the answer |
+| daemon | graph-decision-unanswered | warn | A decision gate or hold was approved with no answer, by auto-approval, or by an approver with no authority or audit row; the approval is spent and the gate or hold stays |
+| daemon | graph-decision-delivered | info | The asking node was dispatched again carrying the user's answer |
+| daemon | graph-unverified-redo | info | A person sent an unverified hold's node back with `--redo`; it was dispatched again instead of accepted |
+| daemon | graph-reply-after-verdict | info | A later reply to a seed agreed with the verdict already recorded, and was ignored |
+| daemon | graph-reply-conflict | warn | A later reply contradicted the recorded verdict, naming both; the run is parked |
+| daemon | graph-verdict-record-failed | warn | A harvested worker's verdict could not be recorded; the harvest is retried next tick |
+| daemon | graph-verdict-record-corrupt | warn | An unreadable verdict record was set aside |
+| daemon | graph-stale-approval-discarded | warn | An approval of an earlier hold of the node released nothing and was discarded |
+| daemon | graph-hold-notice-failed | warn | A hold's notice to edit could not be sent; it is retried every tick and logged once |
+| daemon | graph-stale-hold-cleared | info | A hold's marker outlived its release and was cleared |
+| daemon | graph-hold-unreadable | warn | A run's hold marker could not be read; the run dispatches nothing until it reads (logged once per node) |
+| daemon | graph-verdict-conflict-released | info | A person confirmed the first verdict stands, and the run dispatches again |
+
 **Rotation:** 1000 entries per file (configurable via `MUXCODE_LIFECYCLE_LOG_MAX` env var).
 
 **Examples:**
@@ -2314,11 +2334,11 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 | `run <template>\|--file <path> [--auto-approve] [intent]` | Start a run; returns immediately with the run id. `--auto-approve` (the user only, on a graph declaring `auto_approvable`) has the daemon approve the run's gates itself — see [Gate auto-approval](#gate-auto-approval---auto-approve) |
 | `validate <file\|template>` | Structural validation — exits non-zero on errors |
 | `list` | List resolvable templates across all three tiers |
-| `status [--json] [run-id]` | Per-node state, timestamps, outcome; no id lists all runs. For one run it ends with `Own uncommitted writes: <path> (<node>), …`, `none`, or `unknown — <reason>` (MUX-264); `--json` carries them as `own_writes`, and `own_writes_error` when they could not be read |
+| `status [--json] [run-id]` | Per-node state, timestamps, outcome; no id lists all runs. For one run it ends with `Own uncommitted writes: <path> (<node>), …`, `none`, or `unknown — <reason>` (MUX-264); `--json` carries them as `own_writes`, and `own_writes_error` when they could not be read. A run with a node on a hold also prints `Held for a person: <nodes>` — unverified, halt, decision and verdict-conflict holds (MUX-267); without it a held node reads as running |
 | `own-writes <run-id> [--json]` | The doc files the run's plan wrote that are still uncommitted in the session checkout, one path per line, nothing when there are none — what the run's clean-tree checks let through and its next commit carries (MUX-264, [Architecture](architecture.md#a-runs-own-doc-writes)). `--json` prints the records (`path`, `hash`, `node` — `plan <Tool>`, the plan tool call that made the write — `spec`, `at`). Reading the list first retries any plan write whose recording failed. Exit 1 on an unknown run, or when the record or the tree cannot be read, so a check reading it fails closed |
 | `cancel <run-id>` | Stop scheduling; in-flight node work completes or times out. An agent's cancel of a user-launched run is refused (exit 1) — unless the gate authority names that agent, in which case it prints `Cancel requested: …` and exits 0: the request is filed for the daemon, which cancels only if its sealed list agrees, so check `graph status` ([Architecture](architecture.md#graph-orchestration-control-plane)) |
 | `retry <run-id> --from <node>` | Re-execute from a node, keeping upstream results |
-| `approve <run-id> <node>` | Release a `wait_human` gate |
+| `approve <run-id> <node> [--answer <text>\|--answer-file <path>] [--redo]` | Release a `wait_human` gate or a held node. `--answer`/`--answer-file` give the user's answer to a worker's question; `--redo` sends an unverified hold's node back to work instead of accepting it — see [Worker questions, holds and verdicts](#worker-questions-holds-and-verdicts-mux-267) |
 | `ui [run-id] [--render-once] [--width N] [--height N]` | Interactive run browser → layered DAG → node detail ([MUX-031](requirements/completed/MUX-031-graph-run-tui.md)). `--height` is for `--render-once` of the run list or a run's DAG only — see the examples below |
 | `ui --templates` | Template launcher — pick, validate, and start a run |
 | `ui --gates [--render-once]` | Pending `wait_human` approval queue across all in-flight runs |
@@ -2439,6 +2459,9 @@ run or a retry never re-credits a phase already committed; `phase-check`'s detai
 `N phases complete in the tree, M at HEAD`. The `review` node's outcome comes from the first line of
 the reviewer's reply (`<n> must-fix, <n> should-fix, <n> nits`): any must-fix or should-fix routes to
 `fix`, which receives the report through `${failure_report}`; a reply without the counts line holds.
+Since MUX-267 the line takes a fourth count, `<n> docs-only`, and a review whose findings are all
+docs-only goes to plan instead of `fix` — see
+[Worker questions, holds and verdicts](#worker-questions-holds-and-verdicts-mux-267).
 **Tail**: `loop-check` → `close-spec` (plan `close-spec`, `spec-complete` guard: status `Complete`,
 move to `completed/`, `backlog.md`, cross-refs, pointer cleared) → `final-gate` → `push-pr` (commits
 the close-out together with any uncommitted work the acceptance worker left, pushes, opens the PR
@@ -2527,6 +2550,13 @@ muxcode graph validate my-dag.json
 muxcode graph approve <run-id> await-review
 muxcode graph cancel <run-id>
 
+# Answer a worker's question at a decision gate or decision hold (MUX-267)
+muxcode graph approve <run-id> decision-gate --answer "Keep the default at 300 s"
+muxcode graph approve <run-id> decision-gate --answer-file /tmp/answer.md
+
+# Send a node held on an unverified result back to work instead of accepting it
+muxcode graph approve <run-id> implement --redo
+
 # Re-run from a failed node without redoing completed upstream work
 muxcode graph retry <run-id> --from test
 
@@ -2605,6 +2635,47 @@ request's reply (MUX-170).
 See [Architecture](architecture.md#graph-orchestration-control-plane) for the mechanism.
 
 **Adoption is by ownership** (MUX-170): every dispatch is sent as `daemon`, so a dispatch the bus suppresses as a duplicate adopts the in-flight task only when the task's `GraphRun`/`GraphNode` (copied from the dispatch by `CreateTask`) are this run's and node's; another run's or node's task, or one carrying neither, holds the node `ready` with one `graph-dispatch-deferred` row per blocking task (`deferBehindForeignDispatch`), bounded by the node's timeout from the hold's start (`DeferredSince`, checked before any send, so a blocker clearing late still fails the node) with a failure naming the blocker, where adopting it completed the node on a reply to a request it never sent.
+
+#### Worker questions, holds and verdicts (MUX-267)
+
+A spawn worker can ask the user a question, and a person releasing a hold can answer it or send the
+node back. Mechanism and template roads: [Architecture](architecture.md#a-worker-can-ask-mux-267).
+
+**`graph approve` flags.**
+
+| Call | Result |
+|------|--------|
+| `approve <run> <node>` on a decision gate or decision hold | Refused: `this is a decision: give the answer` (`ErrAnswerRequired`), naming the command with `--answer` |
+| `approve <run> <node> --answer "<text>"` or `--answer-file <path>` on one | The answer is audited (`graph-gate-answered`), recorded in the active spec by plan where the template has a recording node, and the asking node is dispatched again with it. A file is read whole, so a multi-line answer survives the shell; an empty answer is an error |
+| `--answer` on a gate or hold that asks no question | Refused: `--answer applies to a decision gate or hold, or with --redo` |
+| `approve <run> <node> --redo` on an unverified hold | The held node is dispatched again instead of accepted (`graph-unverified-redo`). With `--answer`, the text reaches the worker with its task |
+| `--redo` on anything not held on an unverified result | Refused, naming the node |
+| `approve <run> <node>` on an unverified hold | Accepts the node's result, as before: the run takes the success edge |
+| `approve <run> <node>` on a verdict-conflict hold | Confirms the first verdict stands; the run dispatches again |
+
+The gate-authority check and the `graph-gate-approved` audit row apply to every one of these.
+Auto-approval never answers a decision.
+
+**Outcomes a worker's reply can record.**
+
+| Last line of a spawn worker's reply | Outcome |
+|-------------------------------------|---------|
+| `EXIT=0` | `success` |
+| `EXIT=<non-zero>` | `failure` |
+| `NEEDS-DECISION`, alone on the line, with no `EXIT` token in the reply | `needs-decision` — routed to the template's decision gate, or held where no edge for it is live; never success, never a failed run |
+| Both `NEEDS-DECISION` and an `EXIT` token | A contradiction: `unknown`, held |
+| Neither | `unknown`, held |
+
+**Review count line.** `<n> must-fix, <n> should-fix, <n> nits, <n> docs-only`. The fourth count is
+the number of must-fix and should-fix findings only a change under `docs/` can clear; a line without
+it reads as zero.
+
+| Counts | Review node records |
+|--------|---------------------|
+| No must-fix and no should-fix | `success` |
+| docs-only > 0 and docs-only ≥ must-fix + should-fix, on a node with a `docs-only` edge | `docs-only` — the findings go to plan (`docs-fix`), then review runs again |
+| The same counts on a review node with no `docs-only` edge | `failure`, as before |
+| Any other must-fix or should-fix | `failure` |
 
 #### Graph runtime notes
 

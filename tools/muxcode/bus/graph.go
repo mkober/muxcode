@@ -54,6 +54,8 @@ type Node struct {
 
 	NeverAutoApprove bool `json:"never_auto_approve,omitempty"` // wait_human: always waits on a person — see autoApproveDenial
 
+	AnswersFor string `json:"answers_for,omitempty"` // wait_human: the spawn node whose question it shows; its approval carries the user's answer — see graph_decision.go
+
 	TrackerConsent bool   `json:"tracker_consent,omitempty"` // wait_human: its approval is the run's tracker grant — see tracker_grant.go
 	TrackerScope   string `json:"tracker_scope,omitempty"`   // tracker_consent: "" for the items the gate names, TrackerScopeDefectIssues for a class
 
@@ -532,6 +534,7 @@ func (g *Graph) validateNode(n *Node, v *GraphValidation) {
 	if n.NeverAutoApprove && n.Type != NodeWaitHuman {
 		v.errf("node %q sets never_auto_approve but type %q — it only applies to wait_human gates", n.ID, n.Type)
 	}
+	g.validateDecisionGate(n, v)
 	if n.TrackerConsent && n.Type != NodeWaitHuman {
 		v.errf("node %q sets tracker_consent but type %q — only a wait_human gate gives the tracker consent", n.ID, n.Type)
 	}
@@ -547,6 +550,34 @@ func (g *Graph) validateNode(n *Node, v *GraphValidation) {
 	if n.TimeoutSec < 0 {
 		v.errf("node %q has negative timeout_secs", n.ID)
 	}
+}
+
+// validateDecisionGate keeps a decision gate (answers_for) what the executor
+// relies on: a wait_human gate, never auto-approved, naming a spawn node that
+// routes its needs-decision outcome to it. Auto-approval cannot answer for the
+// user, and a gate its asker never reaches would ask nobody's question.
+func (g *Graph) validateDecisionGate(n *Node, v *GraphValidation) {
+	if n.AnswersFor == "" {
+		return
+	}
+	if n.Type != NodeWaitHuman {
+		v.errf("node %q sets answers_for but type %q — only a wait_human gate takes an answer", n.ID, n.Type)
+		return
+	}
+	if !n.NeverAutoApprove {
+		v.errf("decision gate %q must set never_auto_approve — auto-approval never answers for the user", n.ID)
+	}
+	asker := g.node(n.AnswersFor)
+	if asker == nil || asker.Type != NodeSpawn {
+		v.errf("decision gate %q answers for %q, which is not a spawn node", n.ID, n.AnswersFor)
+		return
+	}
+	for _, e := range g.Edges {
+		if e.From == asker.ID && e.To == n.ID && edgeOutcome(e) == OutcomeNeedsDecision {
+			return
+		}
+	}
+	v.errf("decision gate %q answers for %q, but no edge routes %q's %q outcome to it", n.ID, asker.ID, asker.ID, OutcomeNeedsDecision)
 }
 
 // validateEdges checks reference integrity and duplicate edges.
@@ -787,7 +818,15 @@ func (g *Graph) reachableStoppingAt(byID map[string]*Node, stop func(*Node) bool
 // the consents that released it. An ordinary gate's commit reach is
 // commitTerritory.
 func (g *Graph) gateTerritory(byID map[string]*Node, gateID string) map[string]bool {
-	return g.territoryStoppingAt(byID, gateID, func(n *Node) bool { return n.Type == NodeWaitHuman })
+	return g.territoryStoppingAt(byID, gateID, releasesWork)
+}
+
+// releasesWork reports whether a node is a gate whose approval releases the
+// work after it. A decision gate (answers_for) is not: its approval is the
+// user's answer to a worker's question, so it neither gates a mutation nor ends
+// another gate's territory (MUX-267).
+func releasesWork(n *Node) bool {
+	return n.Type == NodeWaitHuman && n.AnswersFor == ""
 }
 
 // commitTerritory is the territory whose git mutations an ordinary gate's
@@ -797,7 +836,7 @@ func (g *Graph) gateTerritory(byID map[string]*Node, gateID string) map[string]b
 // the commit backstop and the retry re-arm cut must agree — otherwise gate →
 // consent → commit validates, then its commit is refused after approval.
 func (g *Graph) commitTerritory(byID map[string]*Node, gateID string) map[string]bool {
-	return g.territoryStoppingAt(byID, gateID, func(n *Node) bool { return n.Type == NodeWaitHuman && !n.TrackerConsent })
+	return g.territoryStoppingAt(byID, gateID, func(n *Node) bool { return releasesWork(n) && !n.TrackerConsent })
 }
 
 // territoryStoppingAt walks from gateID without crossing a node stop reports.
@@ -844,8 +883,8 @@ func (g *Graph) territoryStoppingAt(byID map[string]*Node, gateID string, stop f
 // every path to it — an ordinary gate alone would validate, then the write
 // would be refused at the send. A graph without one keeps the plain gate rule.
 func (g *Graph) validateGates(byID map[string]*Node, v *GraphValidation) {
-	ungated := g.reachableStoppingAt(byID, func(n *Node) bool { return n.Type == NodeWaitHuman })
-	ungatedForGit := g.reachableStoppingAt(byID, func(n *Node) bool { return n.Type == NodeWaitHuman && !n.TrackerConsent })
+	ungated := g.reachableStoppingAt(byID, releasesWork)
+	ungatedForGit := g.reachableStoppingAt(byID, func(n *Node) bool { return releasesWork(n) && !n.TrackerConsent })
 	hasConsent := graphHasTrackerConsent(g)
 	unconsented := g.reachableStoppingAt(byID, func(n *Node) bool { return n.TrackerConsent })
 
@@ -938,7 +977,7 @@ func (g *Graph) validateGateText(byID map[string]*Node, v *GraphValidation) {
 	consent := graphHasTrackerConsent(g)
 	for i := range g.Nodes {
 		gate := &g.Nodes[i]
-		if gate.Type != NodeWaitHuman {
+		if !releasesWork(gate) {
 			continue
 		}
 		seen := g.gateTerritory(byID, gate.ID)

@@ -234,7 +234,7 @@ func loadGraphDispatch(session string, m Message) (*graphDispatch, string) {
 func gatedByOrdinaryGate(session string, d *graphDispatch) bool {
 	for i := range d.graph.Nodes {
 		gate := &d.graph.Nodes[i]
-		if gate.Type != NodeWaitHuman || gate.TrackerConsent || !d.graph.commitTerritory(d.byID, gate.ID)[d.node.ID] {
+		if !releasesWork(gate) || gate.TrackerConsent || !d.graph.commitTerritory(d.byID, gate.ID)[d.node.ID] {
 			continue
 		}
 		if graphGateApprovalAuthorizes(session, d.run, gate.ID, d.graphJSON) {

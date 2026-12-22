@@ -50,7 +50,7 @@ func LoadGraphSnapshot(session, runID string) (GraphSnapshot, error) {
 		return GraphSnapshot{}, err
 	}
 	snap := GraphSnapshot{Run: run, Graph: g, Statuses: statuses}
-	for _, h := range append(bus.ListUnverifiedHolds(session, runID), bus.ListHaltHolds(session, runID)...) {
+	for _, h := range bus.ListPersonHolds(session, runID) {
 		if snap.Held == nil {
 			snap.Held = make(map[string]bool)
 		}
@@ -200,7 +200,10 @@ func LoadPendingGates(session string, now time.Time) []PendingGate {
 				Waiting: waiting, Downstream: downstream, Mutating: mutating,
 			})
 		}
-		for _, h := range bus.ListUnverifiedHolds(session, run.ID) {
+		held := bus.ListUnverifiedHolds(session, run.ID)
+		held = append(held, bus.ListDecisionHolds(session, run.ID)...)
+		held = append(held, bus.ListVerdictConflictHolds(session, run.ID)...)
+		for _, h := range held {
 			downstream, mutating := GateDownstream(g, h.NodeID)
 			var waiting time.Duration
 			if h.Since > 0 && now.Unix() > h.Since {
@@ -1042,7 +1045,7 @@ func approvableNow(session, runID, nodeID string, st *bus.GraphNodeStatus) bool 
 	if st.State == bus.GraphNodeWaiting {
 		return true
 	}
-	for _, h := range append(bus.ListUnverifiedHolds(session, runID), bus.ListHaltHolds(session, runID)...) {
+	for _, h := range bus.ListPersonHolds(session, runID) {
 		if h.NodeID == nodeID {
 			return true
 		}

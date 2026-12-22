@@ -196,7 +196,7 @@ What holds throughout:
 
 ### Related
 
-- [MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker paused on a user decision has no way back
+- [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker paused on a user decision has no way back
 - [MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) — a retried loop fails preflight on its own uncommitted work; the manual resume here runs into it
 - [MUX-258](../completed/MUX-258-epic-story-loop.md) — `57-epic-story-loop`
 - [MUX-252](../completed/MUX-252-pr-created-with-spec-still-in-drafts.md) — `### Post-merge`

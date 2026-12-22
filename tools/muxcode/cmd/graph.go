@@ -99,15 +99,7 @@ func Graph(args []string) {
 		graphUI(args[1:])
 
 	case "approve":
-		if len(args) < 3 {
-			fmt.Fprintln(os.Stderr, "Usage: muxcode graph approve <run-id> <node>")
-			os.Exit(1)
-		}
-		if err := bus.ApproveGraphGate(bus.BusSession(), args[1], args[2]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Printf("Gate %s approved on run %s — the daemon resumes it on its next tick\n", args[2], args[1])
+		graphApprove(args[1:])
 
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown graph subcommand: %s\n", args[0])
@@ -133,7 +125,10 @@ Commands:
   own-writes <run-id> [--json]              List the files the run's plan wrote that are still uncommitted, one per line
   cancel <run-id>                           Cancel a run (unstarted nodes are skipped)
   retry <run-id> --from <node>              Re-execute from a node, keeping upstream results
-  approve <run-id> <node>                   Release a wait_human gate
+  approve <run-id> <node> [--answer <text>|--answer-file <path>] [--redo]
+                                            Release a wait_human gate or a held node. --answer: the user's
+                                            answer to a worker's question (a decision gate or hold requires one);
+                                            --redo: send a held worker node back to work instead of accepting it
   ui [run-id] [--render-once] [--width N] [--height N]
                                             Interactive run browser / DAG view (MUX-031)
   ui --templates                            Open the template launcher
@@ -621,7 +616,76 @@ func graphStatus(args []string) {
 		return
 	}
 	fmt.Print(bus.FormatGraphRunColored(run, g, statuses))
+	fmt.Println(holdsLine(session, runID))
 	fmt.Println(ownWritesLine(session, runID))
+}
+
+// holdsLine is graph status's line for the run's nodes parked on a person —
+// unverified, halted, waiting on an answer, or holding contradicting replies
+// (MUX-267) — which no node state shows: a held node reads as running.
+func holdsLine(session, runID string) string {
+	holds := bus.ListPersonHolds(session, runID)
+	if len(holds) == 0 {
+		return "Held for a person: none"
+	}
+	var parts []string
+	for _, h := range holds {
+		parts = append(parts, h.NodeID)
+	}
+	return fmt.Sprintf("Held for a person: %s — muxcode graph approve %s <node> (see the TUI's gate queue for each prompt)",
+		strings.Join(parts, ", "), runID)
+}
+
+// graphApprove releases a gate or held node, carrying the user's answer or a
+// redo when given (MUX-267). An answer file is read whole, so a multi-line
+// answer survives the shell.
+func graphApprove(args []string) {
+	var pos []string
+	var ga bus.GateApproval
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--answer", "--answer-file":
+			if i+1 >= len(args) {
+				fmt.Fprintf(os.Stderr, "Error: %s needs a value\n", args[i])
+				os.Exit(1)
+			}
+			val := args[i+1]
+			if args[i] == "--answer-file" {
+				data, err := os.ReadFile(val)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Error: reading answer file: %v\n", err)
+					os.Exit(1)
+				}
+				val = string(data)
+			}
+			if strings.TrimSpace(val) == "" {
+				fmt.Fprintln(os.Stderr, "Error: the answer is empty")
+				os.Exit(1)
+			}
+			ga.Answer = strings.TrimSpace(val)
+			i++
+		case "--redo":
+			ga.Redo = true
+		default:
+			pos = append(pos, args[i])
+		}
+	}
+	if len(pos) != 2 {
+		fmt.Fprintln(os.Stderr, "Usage: muxcode graph approve <run-id> <node> [--answer <text>|--answer-file <path>] [--redo]")
+		os.Exit(1)
+	}
+	if err := bus.ApproveGraphGateWith(bus.BusSession(), pos[0], pos[1], ga); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	verb := "approved"
+	switch {
+	case ga.Redo:
+		verb = "sent back to work"
+	case ga.Answer != "":
+		verb = "answered"
+	}
+	fmt.Printf("Gate %s %s on run %s — the daemon resumes it on its next tick\n", pos[1], verb, pos[0])
 }
 
 // ownWritesLine is graph status's line for the run's own uncommitted writes

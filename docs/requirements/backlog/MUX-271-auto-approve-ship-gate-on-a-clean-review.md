@@ -106,7 +106,7 @@ Read from `tools/muxcode/bus/graph_templates.go` and `bus/gate_auto_approve.go` 
 - [MUX-259](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) — the `never_auto_approve` holds
 - [MUX-245](../completed/MUX-245-a-worker-certifies-its-own-change.md) — the reviewer's verdict outranks the author's
 - [MUX-246](./MUX-246-daemon-auto-approves-gates-on-self-approval-runs.md) — the daemon approving gates on self-approval runs
-- [MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a docs-only review finding; it changes what a "clean" review is
+- [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a docs-only review finding; it changes what a "clean" review is
 - [MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md), [MUX-264](../completed/MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — the per-node record of changed paths that D6's allowance needs
 
 ## Implementation
