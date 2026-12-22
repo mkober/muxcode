@@ -1153,7 +1153,7 @@ func TestBuildCombinedNotification_SingleMessage(t *testing.T) {
 	if !strings.Contains(text, "New message from build") {
 		t.Errorf("single notification should contain sender: %q", text)
 	}
-	if !strings.Contains(text, "[response:build]") {
+	if !strings.Contains(text, "response:build") {
 		t.Errorf("single notification should contain type:action: %q", text)
 	}
 	if !strings.Contains(text, "Build succeeded") {
@@ -1171,13 +1171,13 @@ func TestBuildCombinedNotification_MultipleMessages(t *testing.T) {
 	if !strings.Contains(text, "You have 3 new messages") {
 		t.Errorf("multi notification should show count: %q", text)
 	}
-	if !strings.Contains(text, "[build>build]") {
+	if !strings.Contains(text, "build/build:") {
 		t.Errorf("multi notification should contain build sender: %q", text)
 	}
-	if !strings.Contains(text, "[test>test]") {
+	if !strings.Contains(text, "test/test:") {
 		t.Errorf("multi notification should contain test sender: %q", text)
 	}
-	if !strings.Contains(text, "[review>review]") {
+	if !strings.Contains(text, "review/review:") {
 		t.Errorf("multi notification should contain review sender: %q", text)
 	}
 }
@@ -1215,7 +1215,7 @@ func TestBuildCombinedNotification_ManyMessagesShortForm(t *testing.T) {
 	if text != "You have 20 new messages. Run: muxcode inbox" {
 		t.Errorf("many messages should use short fixed form, got: %q", text)
 	}
-	if strings.Contains(text, "[daemon>long-active]") {
+	if strings.Contains(text, "daemon/long-active") {
 		t.Errorf("short form must not enumerate subjects: %q", text)
 	}
 	if len(text) > 60 {
@@ -1403,7 +1403,7 @@ func TestVerifyEnterDelivery_ResendsEnterWhenParked(t *testing.T) {
 		return nil
 	}
 
-	verifyEnterDelivery("sess:role.1")
+	_ = verifyEnterDelivery("sess:role.1", nil)
 
 	if enterCount == 0 {
 		t.Error("expected verifyEnterDelivery to re-send Enter when text stays parked")
@@ -1432,7 +1432,7 @@ func TestVerifyEnterDelivery_NoResendWhenSubmitted(t *testing.T) {
 		return nil
 	}
 
-	verifyEnterDelivery("sess:role.1")
+	_ = verifyEnterDelivery("sess:role.1", nil)
 
 	if enterCount != 0 {
 		t.Errorf("expected no Enter re-send when prompt is clean, got %d", enterCount)
@@ -1460,10 +1460,69 @@ func TestVerifyEnterDelivery_CaptureErrorReturns(t *testing.T) {
 		return nil
 	}
 
-	verifyEnterDelivery("sess:role.1")
+	_ = verifyEnterDelivery("sess:role.1", nil)
 
 	if enterCount != 0 {
 		t.Errorf("expected no Enter re-send on capture error, got %d", enterCount)
+	}
+}
+
+// MUX-262: the retry runs its guard before the Escape and again before the
+// Enter, and a refusal is returned with nothing re-sent — an agent that exited
+// after the first Enter must not have its parked text submitted to the shell it
+// left behind. Control: a guard that passes lets the retry through.
+//
+// muxcode:control
+func TestVerifyEnterDelivery_GuardRefusalStopsTheRetry(t *testing.T) {
+	origOutput := tmuxOutputRunner
+	origRun := tmuxRunner
+	t.Cleanup(func() {
+		tmuxOutputRunner = origOutput
+		tmuxRunner = origRun
+	})
+	tmuxOutputRunner = func(args ...string) (string, error) {
+		return "  Ran 1 shell command\n\n❯ fix the bash script bug\n", nil
+	}
+	var keys []string
+	tmuxRunner = func(args ...string) error {
+		keys = append(keys, strings.Join(args, " "))
+		return nil
+	}
+
+	refusal := fmt.Errorf("agent exited")
+	if err := verifyEnterDelivery("sess:role.1", func() error { return refusal }); err != refusal {
+		t.Fatalf("a refusing guard's error must be returned, got %v", err)
+	}
+	if len(keys) != 0 {
+		t.Errorf("a refused retry must send no key, sent %v", keys)
+	}
+
+	guards := 0
+	if err := verifyEnterDelivery("sess:role.1", func() error { guards++; return nil }); err != nil {
+		t.Fatalf("a passing guard must not fail the retry, got %v", err)
+	}
+	enters := 0
+	for _, k := range keys {
+		if strings.HasSuffix(k, " Enter") {
+			enters++
+		}
+	}
+	if enters == 0 || guards < 2 {
+		t.Errorf("a passing guard must let the retry Enter through, guarded before Escape and Enter: enters %d, guard calls %d", enters, guards)
+	}
+}
+
+// MUX-262: the fixed sentences the listenerless roads type are recognised as
+// our own wake-up, so a copy parked at a composer is cleared like any other
+// dropped-Enter residue instead of deadlocking a focused pane.
+func TestIsOwnWakeUpText_RecognisesTheFixedWakeSentences(t *testing.T) {
+	for _, s := range []string{
+		InboxPointerSentence,
+		"You have new messages - you are the build agent, read your role instructions in .codex/build/AGENTS.md if you have not, then run muxcode inbox",
+	} {
+		if !IsOwnWakeUpText(s) {
+			t.Errorf("IsOwnWakeUpText(%q) = false, want true", s)
+		}
 	}
 }
 

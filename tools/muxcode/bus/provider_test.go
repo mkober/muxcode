@@ -1072,8 +1072,9 @@ func TestIsClaudeThinking_StatusFooterAcrossPermissionModes(t *testing.T) {
 	}
 }
 
-// The reply instruction injected into a listenerless provider's pane must name
-// the request it answers.
+// The ready-to-copy reply command (ReplyCommandFor) must name the request it
+// answers. Before MUX-262 the listenerless wakes also typed it into the pane;
+// they now point at `muxcode inbox`, whose rows carry their own To reply line.
 //
 // cmd/send.go correlates an unlinked reply only when its action matches the
 // request's, and this instruction names the action "response" — an action no

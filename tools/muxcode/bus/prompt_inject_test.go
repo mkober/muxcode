@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -29,6 +30,9 @@ func captureTmuxWithPane(t *testing.T, pane string) *[][]string {
 	tmuxOutputRunner = func(args ...string) (string, error) {
 		if len(args) > 0 && args[0] == "capture-pane" {
 			return pane, nil
+		}
+		if strings.Contains(strings.Join(args, " "), "pane_current_command") {
+			return "", nil // the foreground probe (MUX-262) reads no shell, never a real tmux
 		}
 		return origOut(args...)
 	}
@@ -78,6 +82,54 @@ func TestInjectPromptText_RefusesUncapturablePane(t *testing.T) {
 	}
 }
 
+// MUX-262: a pane whose foreground process is a shell is refused whatever its
+// screen shows — here a composer the agent drew before it exited — before any
+// key, and when the shell takes the pane mid-sequence the next key is withheld
+// and the typed line erased. Control: the same pane with the agent in the
+// foreground is typed into and submitted.
+//
+// muxcode:control
+func TestInjectPromptText_RefusesShellForeground(t *testing.T) {
+	SetBusDirBase(t.TempDir())
+	defer ResetBusDirBase()
+	t.Setenv("MUXCODE_LIFECYCLE_LOG_DIR", t.TempDir())
+	t.Setenv("SHELL", "/bin/bash")
+	const composer = "❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+
+	calls := stubPaneAndForeground(t, composer, "bash")
+	if _, err := InjectPromptText("s", "edit", "deploy to prod"); !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a shell foreground must refuse with ErrInjectionSkipped, got %v", err)
+	}
+	for _, k := range sentKeys(*calls) {
+		if strings.HasSuffix(k, " Escape") || strings.Contains(k, " -l ") || strings.HasSuffix(k, " Enter") {
+			t.Errorf("no key may reach a shell, sent %q", k)
+		}
+	}
+
+	calls = stubPaneAndForeground(t, composer, "claude", "claude", "bash") // before the first key, after the preamble, before the Enter
+	if _, err := InjectPromptText("s", "edit", "deploy to prod"); !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a shell taking the pane before the Enter must refuse, got %v", err)
+	}
+	typed := false
+	for _, k := range sentKeys(*calls) {
+		typed = typed || strings.Contains(k, " -l -- deploy to prod") // sentKeys expands the pointer
+		if strings.HasSuffix(k, " Enter") {
+			t.Errorf("Enter reached a shell: %q", k)
+		}
+	}
+	if !typed {
+		t.Error("fixture: the text was never typed, so the Enter refusal proves nothing")
+	}
+
+	calls = stubPaneAndForeground(t, composer, "claude")
+	if _, err := InjectPromptText("s", "edit", "deploy to prod"); err != nil {
+		t.Fatalf("an agent in the foreground must be typed into, got %v", err)
+	}
+	if keys := sentKeys(*calls); len(keys) == 0 || !strings.HasSuffix(keys[len(keys)-1], " Enter") {
+		t.Errorf("expected the prompt submitted, sent %v", keys)
+	}
+}
+
 // TestInjectPromptText_DashLeadingIntact pins the MUX-104 regression
 // shape on the inject path: a dash-leading prompt must go through the
 // `-l --` literal form (a bare or -l-only send-keys rejects it as an
@@ -114,8 +166,8 @@ func TestInjectPromptText_DashLeadingIntact(t *testing.T) {
 	if !argvContains(literal, "--") {
 		t.Errorf("literal call must use -- (MUX-104): %v", literal)
 	}
-	if literal[len(literal)-1] != text {
-		t.Errorf("payload must arrive intact, got %q", literal[len(literal)-1])
+	if got := expandPointer(literal[len(literal)-1]); got != text {
+		t.Errorf("the prompt must arrive intact by reference, got %q", got)
 	}
 	if !argvContains(literal, "s:edit.1") {
 		t.Errorf("literal call must target the window's agent pane: %v", literal)

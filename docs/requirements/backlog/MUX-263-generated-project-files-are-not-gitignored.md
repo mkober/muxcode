@@ -14,7 +14,7 @@ them. The user has to add each folder to `.gitignore` by hand, in every repo.
 User report, 2026-12-18, typed to edit and relayed to plan: "file a defect for stray files and
 hidden folders that muxcode adds to a new session, these should be added to gitignore
 automatically." The stray files in that report are a different defect,
-[MUX-262](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md).
+[MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md).
 
 ### What was seen
 

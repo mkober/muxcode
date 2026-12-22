@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // ErrInjectionSkipped reports that a wake-up injection was intentionally
@@ -97,6 +98,98 @@ func captureInjectionTarget(session, target, role string) (string, error) {
 		return content, fmt.Errorf("%s: pane shows the folder-trust dialog, whose pre-selected option is \"No, exit\": %w", role, ErrInjectionSkipped)
 	}
 	return content, nil
+}
+
+// injectionStartLines is how far back claudeComposerDrawn looks: an overlay such
+// as the feedback survey inflates the layout past the guard's 8 lines.
+const injectionStartLines = 200
+
+// claudeComposerDrawn is the start evidence a typed Claude injection waits for
+// (MUX-262): a ❯ composer line below the last exit banner and the last typed
+// launch line (claudeComposerIn). The guard above only refuses what it
+// recognises as not an agent; a pane still starting — banner drawn, composer
+// not, trust dialog not yet up — passed it, and on 2026-12-18 the wake typed
+// there reached bash once Claude exited. Force buys no exception, as with the
+// guard.
+func claudeComposerDrawn(session, target, role string) error {
+	content, err := TmuxCapturePaneLines(target, injectionStartLines)
+	if err != nil {
+		LogLifecycle(session, "warn", "notify", "injection-refused", role+": pane capture failed: "+err.Error())
+		return fmt.Errorf("%s: pane capture failed (%v), refusing to type blind", role, err)
+	}
+	if claudeUntrustedExit(content) || !claudeComposerIn(content) {
+		LogLifecycle(session, "warn", "notify", "injection-refused", role+": agent has not drawn its composer")
+		return fmt.Errorf("%s: agent has not drawn its composer, start not verified: %w", role, ErrInjectionSkipped)
+	}
+	return nil
+}
+
+// claudeComposerIn reports whether content holds a ❯ composer line drawn by the
+// running session. Unlike resumedSessionReady it reads the whole capture below
+// the last exit banner and launch line, not a ten-line tail: an overlay under
+// the composer can push it out of the tail, and this check runs before the
+// preamble that dismisses the overlay. The trust dialog's own ❯ rows are not a
+// composer.
+func claudeComposerIn(content string) bool {
+	for _, line := range strings.Split(belowLastLaunchLine(SinceLastAgentExit(content)), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != idlePromptChar && !strings.HasPrefix(trimmed, idlePromptChar+" ") {
+			continue
+		}
+		if strings.Contains(trimmed, "AGENT_ROLE=") || strings.Contains(trimmed, claudeTrustOption) || strings.Contains(trimmed, claudeTrustExitOption) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// paneStillAgent is the check every typed injection repeats at each step:
+// before the first key, after the Escape preamble, and immediately before each
+// Enter, including a dropped-Enter retry (MUX-262). One capture before typing
+// was not enough — Escape cancels Claude's folder-trust dialog and Claude
+// exits, so the text and Enter that followed were read by bash (3 of 3 trials
+// in the MUX-262 reproduction). A pane whose foreground process is a shell, or
+// that shows an agent exit or the trust dialog, gets no further key: the row is
+// injection-refused, and any text already typed into a shell or a dying tty is
+// erased with TmuxClearInput so nothing is left to submit. A shell is refused
+// whatever it was a moment ago and whatever its prompt looks like — a
+// ❯-prompt shell is not an agent. An unreadable foreground falls back to the
+// screen checks alone.
+func paneStillAgent(session, target, role, stage string) error {
+	if err := refuseShellForeground(session, target, role, stage); err != nil {
+		return err
+	}
+	content, err := TmuxCapturePaneLines(target, injectionGuardLines)
+	if err != nil {
+		LogLifecycle(session, "warn", "notify", "injection-refused", role+": "+stage+": pane capture failed: "+err.Error())
+		return fmt.Errorf("%s: %s: pane capture failed (%v), refusing to submit blind", role, stage, err)
+	}
+	switch {
+	case paneShowsAgentExit(content) || claudeUntrustedExit(content):
+		return refuseInjection(session, target, role, stage, "pane shows the agent exiting")
+	case claudeTrustPromptLive(content) || claudeTrustMenuDrawing(content):
+		LogLifecycle(session, "warn", "notify", "injection-refused", role+": "+stage+": pane shows the folder-trust dialog")
+		return fmt.Errorf("%s: %s: pane shows the folder-trust dialog: %w", role, stage, ErrInjectionSkipped)
+	}
+	return nil
+}
+
+// refuseShellForeground is paneStillAgent's process check alone, with no pane
+// capture: the step for a road whose own guard has just read the screen.
+func refuseShellForeground(session, target, role, stage string) error {
+	if shell, cmd, err := paneForegroundIsShell(target); err == nil && shell {
+		return refuseInjection(session, target, role, stage, "foreground process is the shell "+cmd)
+	}
+	return nil
+}
+
+// refuseInjection erases whatever a refused injection already typed and writes
+// its injection-refused row.
+func refuseInjection(session, target, role, stage, reason string) error {
+	_ = TmuxClearInput(target)
+	LogLifecycle(session, "warn", "notify", "injection-refused", role+": "+stage+": "+reason)
+	return fmt.Errorf("%s: %s: %s, not an agent: %w", role, stage, reason, ErrInjectionSkipped)
 }
 
 // agentOwnsPromptLine reports whether a last line that reads as a shell prompt
@@ -324,10 +417,61 @@ func roleDefaultCLI(role string) string {
 	return "claude"
 }
 
-// chainInstructionForRole returns an additional SendWakeUp prompt suffix
-// for roles that participate in event chains (e.g. build→test→review).
-// Non-hook providers (OpenCode, Codex) don't have PostToolUse bash hooks,
-// so the chain must be triggered explicitly via the injected prompt.
+// listenerlessWakeHasWork settles a listenerless provider's inbox ahead of its
+// wake and reports whether anything is left for the agent to read with
+// `muxcode inbox`: answered requests and other roles' responses are dropped
+// (settleAnsweredRequests, settleWakeResponses — a response kept for an
+// orchestrator or for the agent's own delegation stays queued and counts), and
+// self-addressed rows, loop artifacts, are discarded.
+func listenerlessWakeHasWork(session, role string, msgs []Message) bool {
+	keep, responses := splitWakeBatch(settleAnsweredRequests(session, role, msgs))
+	notice := settleWakeResponses(session, role, responses)
+	self := map[string]bool{}
+	work := notice != ""
+	for _, m := range keep {
+		if NormalizeBusRole(m.From) == role {
+			self[m.ID] = true
+		} else {
+			work = true
+		}
+	}
+	if len(self) > 0 {
+		_, _ = ReceiveDeliveredIDs(session, role, self)
+	}
+	return work
+}
+
+// typeInboxPointer types sentence and then Enter into a listenerless agent's
+// pane, with guard before each key, and recovers a dropped Enter through
+// verifyInjectionLanded, which runs guard before every retry (MUX-262).
+// Nothing is consumed: the agent reads and receipts its messages with its own
+// `muxcode inbox`, so a wake that never lands leaves them queued for the next.
+func typeInboxPointer(session, target, role, sentence string, guard func() error) error {
+	if err := guard(); err != nil {
+		return err
+	}
+	if err := TmuxSendLiteral(target, sentence); err != nil {
+		fmt.Fprintf(os.Stderr, "  [notify] send-keys text for %s failed: %v\n", role, err)
+		return err
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := guard(); err != nil {
+		return err
+	}
+	if err := TmuxSendKeys(target, "Enter"); err != nil {
+		fmt.Fprintf(os.Stderr, "  [notify] send-keys Enter for %s failed: %v\n", role, err)
+		return err
+	}
+	if verifyInjectionLanded(target, injectionNeedle(sentence), guard) == injectParked {
+		LogLifecycle(session, "warn", "notify", "wake-unconfirmed", role+": the wake sentence was not confirmed submitted; the inbox waits for the next wake")
+	}
+	return nil
+}
+
+// chainInstructionForRole returns the chain instruction for roles that
+// participate in event chains (e.g. build→test→review). Non-hook providers
+// (OpenCode, scrape-road Codex) have no PostToolUse bash hooks, so their
+// standing instructions (BuildSharedPrompt) tell them to trigger the chain.
 // Delegates to buildChainInstruction() using the global config.
 func chainInstructionForRole(role string) string {
 	return buildChainInstruction(role, Config())
@@ -453,8 +597,8 @@ func inboxOwner(role string) string {
 	return WindowForRole(NormalizeBusRole(role))
 }
 
-// buildReplyCommand renders the reply instruction injected into a listenerless
-// provider's pane, correlating it to the request it answers.
+// buildReplyCommand renders a ready-to-copy reply command (ReplyCommandFor),
+// correlating it to the request it answers.
 //
 // The --reply-to is load-bearing, not decoration. cmd/send.go's
 // responseAnswers correlates an unlinked reply only when the reply's action
@@ -462,8 +606,7 @@ func inboxOwner(role string) string {
 // which no caller ever sends. So a --wait on an OpenCode or scrape-road Codex
 // target could never match its own answer and always degraded to a tracked
 // task after 90 seconds, making every such delegation look slow (PR #86
-// review, 2026-09-18). An empty requestID yields the old uncorrelated form,
-// which is right for a batch carrying no request to answer.
+// review, 2026-09-18). An empty requestID yields the uncorrelated form.
 func buildReplyCommand(target, requestID string) string {
 	cmd := fmt.Sprintf("muxcode send %s response \"<your one-line summary>\" --type response", target)
 	if requestID != "" {
@@ -471,38 +614,6 @@ func buildReplyCommand(target, requestID string) string {
 	}
 	return cmd
 }
-
-// withReplyInstructions wraps a listenerless wake-up prompt in the reply
-// instruction for every request in its batch, each to its own ReplyTarget
-// (edit when that is no known role) with its own --reply-to, in delivery
-// order — stated before the payload and again after it, since small models
-// lose a trailing one. A batch of one renders as it always has. Before MUX-189
-// only the last request was named, so an earlier request's task never saw its
-// --reply-to and expired at task-timeout though the agent had answered it.
-func withReplyInstructions(prompt string, requests []Message) string {
-	cmds := make([]string, len(requests))
-	for i, m := range requests {
-		target := ReplyTarget(m)
-		if target == "" || !IsKnownRole(target) {
-			target = "edit"
-		}
-		cmds[i] = buildReplyCommand(target, m.ID)
-	}
-	if len(cmds) == 1 {
-		return fmt.Sprintf("IMPORTANT: After completing this task, you MUST run this bash command: %s — ", cmds[0]) +
-			prompt + fmt.Sprintf(" — REMINDER: Your FINAL step MUST be to EXECUTE (not print): %s%s", cmds[0], unknownReplyIDNote)
-	}
-	var list strings.Builder
-	for i, c := range cmds {
-		fmt.Fprintf(&list, " [%d] %s", i+1, c)
-	}
-	return fmt.Sprintf("IMPORTANT: This message holds %d requests. After completing them, you MUST run one bash command per request, each naming its own request id:%s — ", len(cmds), list.String()) +
-		prompt + fmt.Sprintf(" — REMINDER: Your FINAL steps MUST be to EXECUTE (not print) every one of these %d replies:%s%s", len(cmds), list.String(), unknownReplyIDNote)
-}
-
-// unknownReplyIDNote tells an agent what happens to a reply id that names no
-// message (MUX-225). It never spells the flag, which a scripted agent greps for.
-const unknownReplyIDNote = " (copy each request id exactly as written: an id naming no message is attached to your one open request from that requester, or the reply is refused and the right commands printed)"
 
 // buildChainInstruction generates a natural-language chain instruction for
 // a role by reading EventChains config. Returns "" if the role has no chain

@@ -1,7 +1,11 @@
 package bus
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -141,8 +145,8 @@ func ForceDeliverFor(session, role string, force bool, firstTaskID string) (Deli
 // redriveInFlightTasks re-injects the requests behind a role's live
 // in-flight tasks — the recovery for consumed-but-never-started work,
 // which no inbox-based path can reach (the rows are already drained).
-// Returns how many requests the typed text held — not how many were in flight:
-// the bound can leave a tail out. firstTaskID, when set, leads the batch.
+// Returns how many requests went back to the inbox. firstTaskID, when set,
+// leads the batch.
 // ForceDeliverFor, its only caller, has already refused a working pane. Tasks
 // holding a guard denial are left out: the guard road owns their re-drive.
 func redriveInFlightTasks(session, role string, provider Provider, firstTaskID string) int {
@@ -160,8 +164,8 @@ func redriveInFlightTasks(session, role string, provider Provider, firstTaskID s
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	text, shown := redriveNotification(session, msgs)
-	if err := redriveText(session, role, provider, text); err != nil {
+	shown, err := redriveRequests(session, role, provider, msgs)
+	if err != nil {
 		return 0
 	}
 	LogLifecycle(session, "info", "deliver", "force-redrive",
@@ -169,24 +173,28 @@ func redriveInFlightTasks(session, role string, provider Provider, firstTaskID s
 	return shown
 }
 
-// redriveText delivers a redrive's explicit text and reports whether it
-// actually went out.
+// redriveRequests re-drives msgs: it puts them back in role's inbox
+// (redriveRequeue) and types InboxPointerSentence, so the agent reads them
+// with its own `muxcode inbox` and the pane never receives message text
+// (MUX-262, the user's decision of 2026-12-21). Returns how many requests the
+// inbox holds for it, and an error when none could be queued or the wake was
+// refused — the rows then wait for the daemon's next wake.
 //
-// SendWakeUpWithText discards explicit text for a provider that does not poll
-// its own inbox: that road rebuilds the payload by reading the inbox. A redrive
-// is the one case where the row is ALREADY CONSUMED, so the provider Peeks an
-// empty inbox, returns nil, and the caller reads nil as delivered — logging
-// force-redrive and a positive count for an injection that never happened.
-// Recovery for those providers needs a road that carries the text itself, so
-// until one exists this refuses loudly rather than reporting a false success;
-// the task timeout remains the backstop.
-func redriveText(session, role string, provider Provider, text string) error {
+// Only a provider that polls its own inbox (Claude) is re-driven: the
+// listenerless roads run their own wake on the inbox, and a re-drive cannot
+// tell them which rows are re-drives, so it refuses rather than report a
+// delivery it did not make; the task timeout remains the backstop.
+func redriveRequests(session, role string, provider Provider, msgs []Message) (int, error) {
 	if !provider.SelfPollsInbox() {
 		LogLifecycle(session, "warn", "deliver", "redrive-undeliverable",
-			fmt.Sprintf("%s: %s rebuilds payloads from the inbox, and the redriven row is already consumed", role, provider.Name()))
-		return fmt.Errorf("%s: redrive text cannot reach a %s pane", role, provider.Name())
+			fmt.Sprintf("%s: %s runs its own wake on the inbox; the re-drive is left to it", role, provider.Name()))
+		return 0, fmt.Errorf("%s: a re-drive cannot reach a %s pane", role, provider.Name())
 	}
-	return SendWakeUpWithText(session, role, provider, text, true)
+	n, err := redriveRequeue(session, role, msgs)
+	if n == 0 {
+		return 0, fmt.Errorf("%s: no re-driven request could be queued: %v", role, err)
+	}
+	return n, SendWakeUpWithText(session, role, provider, InboxPointerSentence, true)
 }
 
 // RedriveTask re-injects ONE consumed-but-never-started task's request
@@ -223,8 +231,7 @@ func redriveTask(session string, t Task) bool {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	text, _ := redriveNotification(session, msgs)
-	if err := redriveText(session, role, provider, text); err != nil {
+	if _, err := redriveRequests(session, role, provider, msgs); err != nil {
 		return false
 	}
 	LogLifecycle(session, "info", "deliver", "force-redrive",
@@ -268,33 +275,105 @@ func TaskStalled(t Task, now int64, stallSecs int) bool {
 	return now-t.SentAt >= int64(stallSecs)
 }
 
-// redriveNotification is the text both re-drive roads type into the pane: one
-// line holding, per request, its id, sender, full payload and the reply
-// command to its reply target (redriveBlock), bounded like a wake-up batch —
-// at most wakeUpMaxMessages requests and wakeUpMaxBytes, cut between whole
-// requests with a count of those left out, the first always included. The
-// row it re-drives is already consumed, so `muxcode inbox` returns nothing:
-// before MUX-232 this was the wake notification — the payload cut at 80
-// runes, no id, no reply route — and on 2026-11-17 the commit agent could do
-// the work and not answer it, failing two graph runs at 600 s each.
+// redriveNote leads a re-queued request's payload, so the agent reading it
+// with `muxcode inbox` knows it was read once before and never finished.
+const redriveNote = "Re-drive (consumed but never completed): you read this request before and did not finish it — do it now and reply as its To reply line says. "
+
+// redriveRequeue puts each re-driven request back in role's inbox, so the
+// agent reads it — id, full payload and reply line to its reply target — with
+// its own `muxcode inbox` (MUX-262: no message-derived text is typed into a
+// pane). The row is the logged original, so ReplyTarget (reply_role, `daemon`
+// answering edit) renders as it did the first time; a request the log no
+// longer holds is rebuilt from its task. Its payload is led by redriveNote
+// and, for a request the guard refused a command on, ends with the guard's
+// reason (MUX-190). Returns how many requests the inbox holds for the
+// re-drive, and the first error that stopped it.
 //
-// It returns how many of msgs the text holds — the leading ones — so a caller
-// counts only what it typed: a request cut off by the bound was not re-driven.
-func redriveNotification(session string, msgs []Message) (text string, shown int) {
-	var b strings.Builder
-	b.WriteString("Re-drive (consumed but never completed) — this request was already read from your inbox, so `muxcode inbox` will not show it; do it and reply with its command:")
-	for i, m := range msgs {
-		block := redriveBlock(session, m)
-		if i > 0 && (i >= wakeUpMaxMessages || b.Len()+len(block) > wakeUpMaxBytes) {
-			break
+// The originals come from one read of the session log; a log that cannot be
+// read stops the re-drive rather than queue rows without their reply route. A
+// request already queued (or mid-consume) is not added twice: the check and
+// the append run under role's capacity lock, the lock every send and consume
+// takes, so two concurrent re-drives cannot both find it absent. An unreadable
+// queue is an error, never an empty one.
+//
+// Before MUX-232 the re-drive was the wake notification — the payload cut at
+// 80 runes, no id, no reply route — and on 2026-11-17 the commit agent could
+// do the work and not answer it, failing two graph runs at 600 s each.
+func redriveRequeue(session, role string, msgs []Message) (int, error) {
+	ids := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		ids[m.ID] = true
+	}
+	originals, err := lookupMessagesByID(session, ids)
+	if err != nil {
+		return 0, fmt.Errorf("%s: re-drive originals unreadable: %w", role, err)
+	}
+	n, full := 0, 0
+	err = withInboxCapLock(session, role, func() error {
+		queued, err := queuedIDs(session, role)
+		if err != nil {
+			return fmt.Errorf("%s's queue unreadable: %w", role, err)
 		}
-		b.WriteString(block)
-		shown++
+		count := InboxCount(session, role)
+		for _, m := range msgs {
+			if queued[m.ID] {
+				n++
+				continue
+			}
+			if logged, ok := originals[m.ID]; ok {
+				m = logged
+			}
+			m.Payload = redriveNote + m.Payload + guardDenialRedriveText(session, m.ID)
+			line, err := json.Marshal(m)
+			if err != nil {
+				return fmt.Errorf("%s: encode %s: %w", role, m.ID, err)
+			}
+			var opened bool
+			count, opened, err = appendAtCount(session, role, append(line, '\n'), count)
+			if opened {
+				full = count
+			}
+			if err != nil {
+				return fmt.Errorf("%s: requeue %s: %w", role, m.ID, err)
+			}
+			queued[m.ID] = true
+			n++
+		}
+		return nil
+	})
+	if full > 0 {
+		alertEditInboxFull(session, role, full)
 	}
-	if left := len(msgs) - shown; left > 0 {
-		fmt.Fprintf(&b, " | [%d more re-driven request(s) not shown]", left)
+	if err != nil {
+		LogLifecycle(session, "warn", "deliver", "redrive-requeue-failed", err.Error())
 	}
-	return b.String(), shown
+	return n, err
+}
+
+// lookupMessagesByID returns the session-log rows for ids from one read of
+// the log, the most recent row per id. An absent log holds none; any other
+// read failure is an error, so a caller never mistakes it for absent originals.
+func lookupMessagesByID(session string, ids map[string]bool) (map[string]Message, error) {
+	found := make(map[string]Message, len(ids))
+	data, err := os.ReadFile(LogPath(session))
+	if errors.Is(err, fs.ErrNotExist) {
+		return found, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		msg, err := DecodeMessage(line)
+		if err != nil || !ids[msg.ID] {
+			continue
+		}
+		found[msg.ID] = msg
+	}
+	return found, nil
 }
 
 // redriveFirst moves the request with id to the front of msgs, so a bounded
@@ -309,27 +388,9 @@ func redriveFirst(msgs []Message, id string) []Message {
 	return msgs
 }
 
-// redriveNewlines flattens a payload to one line: a newline typed into the
-// pane would submit the prompt before the reply command. Every road that types
-// a payload uses it — the re-drive, and the OpenCode and scrape-road Codex
-// wakes (MUX-010), which a `--payload-file` send can hand a multi-line one.
+// redriveNewlines flattens text to one line, for the guard-denial reason a
+// node record and a re-queued request carry.
 var redriveNewlines = strings.NewReplacer("\r\n", " ⏎ ", "\n", " ⏎ ", "\r", " ⏎ ")
-
-// redriveBlock renders one re-driven request. Its reply goes to the request's
-// ReplyTarget — read from its log line (replyTargetFor), so a `daemon`
-// dispatch answers edit and a chain request its reply_role — never the raw
-// sender, which may be no bus role at all. A request the guard refused a
-// command on carries the guard's reason, so the agent is told what to change
-// (MUX-190) — on every re-drive road, the stall watchdog's included.
-func redriveBlock(session string, m Message) string {
-	target := replyTargetFor(session, Task{ID: m.ID, From: m.From})
-	if target == "" || !IsKnownRole(target) {
-		target = "edit"
-	}
-	return fmt.Sprintf(" | [%s] from %s [%s:%s]: %s%s — To reply: %s",
-		m.ID, m.From, m.Type, m.Action, redriveNewlines.Replace(m.Payload),
-		guardDenialRedriveText(session, m.ID), buildReplyCommand(target, m.ID))
-}
 
 // redriveMessages maps a role's live in-flight tasks back to injectable
 // request messages — the pure seam under redriveInFlightTasks.

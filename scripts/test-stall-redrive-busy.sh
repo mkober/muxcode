@@ -8,8 +8,8 @@
 # both times — the second re-drive killing the restart the first provoked.
 #
 # Hermetic: a scratch bus session and a scratch tmux session whose role panes
-# are shells with the Claude idle glyph as PS1 (the MUX-103 pattern that
-# satisfies provider idle detection). The `run` pane additionally renders a
+# draw a frame and then run scripts/lib/agent-standin.py, so the foreground is
+# not a shell (MUX-262), with the Claude idle glyph as prompt. The `run` pane additionally renders a
 # spinner line carrying "esc to interrupt", so it reads as a turn in progress
 # while its ❯ composer is on screen — the exact shape that fooled the
 # watchdog, since PaneHasIdlePrompt is true for both panes and only
@@ -25,7 +25,7 @@
 # Every busy-pane assertion is paired with a resting-pane control: a build that
 # simply never re-drives anything would pass the first half alone.
 #
-# Requires installed muxcode >= v0.1.0 (run ./build.sh first).
+# Requires go and tmux; muxcode is built from this tree.
 set -uo pipefail
 
 PASS=0
@@ -45,6 +45,11 @@ SESSION="stall-busy-test-$$"
 export BUS_SESSION="$SESSION"
 export AGENT_ROLE=edit BUS_ROLE=edit
 WORK=$(mktemp -d /tmp/stall-busy-XXXXXX)
+# The binary under test is this tree's, never the installed one (MUX-262).
+MUX="$WORK/build/muxcode"
+(cd "$REPO/tools/muxcode" && go build -buildvcs=false -o "$MUX" .) || { echo "SKIP: go build muxcode failed"; exit 2; }
+. "$REPO/scripts/lib/scratch-bin.sh"
+scratch_bin_first "$WORK/bin"
 export MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle"
 # Every fixture pane renders a CLAUDE-shaped frame, so each role's provider is
 # pinned per-role: a per-role variable inherited from the caller's environment
@@ -71,22 +76,46 @@ trap cleanup EXIT
 ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
-lifecycle_has() { cat "$WORK/lifecycle"/* 2>/dev/null | grep -q -- "$1"; }
+lifecycle_has() { cat "$WORK/lifecycle"/* 2>/dev/null | grep -- "$1" >/dev/null; }
 # A row for one role only — the event name and the role must be on the same line.
 lifecycle_row() { cat "$WORK/lifecycle"/* 2>/dev/null | grep -- "$1" | grep -c -- "$2"; }
 # -J joins wrapped lines: a delivered row longer than the pane is still one line.
 pane_text() { tmux capture-pane -t "$SESSION:$1.1" -p -J 2>/dev/null; }
 
+WAKE_SENTENCE="You have new messages - run muxcode inbox"
+# pane_has WINDOW PATTERN — the pane's screen or what its stand-in received contains PATTERN.
+# grep -q is not used on these pipes: under pipefail its early exit can SIGPIPE the writer and fail a match.
+pane_has() { { pane_text "$1"; cat "$WORK/$1-pane.log" 2>/dev/null; } | grep -F -- "$2" >/dev/null; }
+# pane_woken WINDOW — the pane received a wake: the fixed sentence (a re-drive,
+# which types no message text) or a pending row's summary notification.
+pane_woken() { pane_has "$1" "$WAKE_SENTENCE" || pane_has "$1" "New message from "; }
+# inbox_has ROLE PATTERN — the message is (back) in the role's inbox.
+inbox_has() { "$MUX" inbox --role "$1" --peek 2>/dev/null | grep -F -- "$2" >/dev/null; }
+# diag_role ROLE — what a failed delivery check saw: the stand-in's input, the inbox, the role's lifecycle rows.
+diag_role() {
+  { echo "pane.log:"; cat "$WORK/$1-pane.log" 2>/dev/null
+    echo "inbox:"; "$MUX" inbox --role "$1" --peek 2>&1 | head -8
+    echo "lifecycle:"; cat "$WORK/lifecycle"/* 2>/dev/null | grep -- "$1" | tail -8; } | cut -c1-240 | sed 's/^/        | /'
+}
+
+# draw_pane WINDOW FRAME PROMPT — respawn the pane, print FRAME, then run the
+# stand-in (scripts/lib/agent-standin.py, MUX-262) so the foreground is not a shell.
+draw_pane() {
+  tmux respawn-pane -k -t "$SESSION:$1.1" -c "$WORK"
+  : >"$WORK/$1-pane.log"
+  sleep 0.5
+  tmux send-keys -t "$SESSION:$1.1" -l -- "clear; printf \"$2\"; exec python3 '$REPO/scripts/lib/agent-standin.py' echo --log '$WORK/$1-pane.log' --prompt '$3'"
+  tmux send-keys -t "$SESSION:$1.1" Enter
+}
+
 # A working agent: spinner with the interrupt hint above a live ❯ composer.
 render_busy() {
-  tmux send-keys -t "$SESSION:run.1" -l -- 'PS1="❯ "; clear; printf "⏺ Running the verification script\n✻ Cogitating… (2m 14s · esc to interrupt)\n"'
-  tmux send-keys -t "$SESSION:run.1" Enter
+  draw_pane run '⏺ Running the verification script\n✻ Cogitating… (2m 14s · esc to interrupt)\n' '❯ '
 }
 
 # The same pane at rest: a completed recap carries no interrupt hint.
 render_rest() {
-  tmux send-keys -t "$SESSION:$1.1" -l -- 'PS1="❯ "; clear; printf "✻ Cooked for 2m 14s\n"'
-  tmux send-keys -t "$SESSION:$1.1" Enter
+  draw_pane "$1" '✻ Cooked for 2m 14s\n' '❯ '
 }
 
 # A pane that is idle NOW but whose scrollback still carries a spinner line.
@@ -98,10 +127,7 @@ render_rest() {
 # at its PS2 prompt, so the frame below became continuation input and the typed
 # command line — interrupt hint included — sat in the live tail, reading busy.
 render_stale_spinner() {
-  tmux respawn-pane -k -t "$SESSION:$1.1" -c "$WORK"
-  sleep 0.5
-  tmux send-keys -t "$SESSION:$1.1" -l -- 'PS1="❯ "; clear; printf "✻ Cogitating… (2m 14s · esc to interrupt)\n⏺ Read(a)\n  ⎿ 1\n⏺ Read(b)\n  ⎿ 2\n⏺ Read(c)\n  ⎿ 3\n⏺ Read(d)\n  ⎿ 4\n⏺ Read(e)\n  ⎿ 5\n✻ Cooked for 2m 14s\n"'
-  tmux send-keys -t "$SESSION:$1.1" Enter
+  draw_pane "$1" '✻ Cogitating… (2m 14s · esc to interrupt)\n⏺ Read(a)\n  ⎿ 1\n⏺ Read(b)\n  ⎿ 2\n⏺ Read(c)\n  ⎿ 3\n⏺ Read(d)\n  ⎿ 4\n⏺ Read(e)\n  ⎿ 5\n✻ Cooked for 2m 14s\n' '❯ '
 }
 
 # An in-flight task whose inbox row is already consumed — the
@@ -135,7 +161,7 @@ sleep 1
 # ── Phase A: the manual escape hatch refuses a working pane ──────
 echo "-- deliver --force"
 "$MUX" deliver run --force >/dev/null 2>&1
-if pane_text run | grep -q "Re-drive"; then
+if pane_woken run || pane_has run "Re-drive"; then
   fail "deliver --force typed into a running tool call"
 else
   ok "deliver --force refused the working pane"
@@ -148,12 +174,13 @@ fi
   && ok "deliver-skipped-busy row written for the working pane" \
   || fail "no deliver-skipped-busy row for the working pane"
 
-"$MUX" deliver test --force >/dev/null 2>&1
-sleep 1
-if pane_text test | grep -q "Re-drive"; then
+rest_out=$("$MUX" deliver test --force 2>&1)
+sleep 2
+if pane_woken test && inbox_has test "long-running verification for test"; then
   ok "control: deliver --force still re-drove the resting pane"
 else
-  fail "the resting pane was not re-driven — the refusal is too broad"
+  fail "the resting pane was not re-driven — the refusal is too broad: $rest_out"
+  diag_role test
 fi
 
 # A busy pane with an UNNOTIFIED row takes the ordinary delivery branch, not
@@ -161,7 +188,7 @@ fi
 echo "-- busy pane with a pending row"
 "$MUX" send run pending-row "a row that arrived mid-turn" --no-notify >/dev/null 2>&1
 "$MUX" deliver run --force >/dev/null 2>&1
-if pane_text run | grep -q "a row that arrived mid-turn"; then
+if pane_woken run || pane_has run "a row that arrived mid-turn"; then
   fail "a pending inbox row was injected into a running tool call"
 else
   ok "pending row withheld from the working pane"
@@ -183,8 +210,7 @@ fi
 # builds its injection from Peek, so a consumed task legitimately injects
 # nothing, and asserting delivery on one would fail against correct code.
 echo "-- provider awareness"
-tmux send-keys -t "$SESSION:review.1" -l -- 'PS1="› "; clear; printf "› Ask Codex to do anything\n  gpt-5.6-luna medium · ~/Repos\n"'
-tmux send-keys -t "$SESSION:review.1" Enter
+draw_pane review '› Ask Codex to do anything\n  gpt-5.6-luna medium · ~/Repos\n' '› '
 sleep 1
 "$MUX" send review codex-row "a row for the idle codex pane" --no-notify >/dev/null 2>&1
 codex_out=$(MUXCODE_REVIEW_CLI=codex "$MUX" deliver review --force 2>&1)
@@ -208,8 +234,8 @@ render_stale_spinner review
 sleep 1
 "$MUX" send review stale-row "a row after a stale spinner" --no-notify >/dev/null 2>&1
 stale_out=$("$MUX" deliver review --force 2>&1)
-sleep 1
-if pane_text review | grep -q "a row after a stale spinner"; then
+sleep 2
+if pane_woken review || pane_has review "a row after a stale spinner"; then
   ok "an idle pane with stale spinner history is still delivered to"
 else
   fail "stale spinner history pinned the pane busy — force recovery refused forever: $stale_out"
@@ -237,7 +263,7 @@ sleep 40
   ok "no task-stall-redrive for the working pane" ||
   fail "the watchdog re-drove a working agent"
 lifecycle_has "stall-skipped-busy" && ok "stall-skipped-busy row written" || fail "no stall-skipped-busy row"
-if pane_text run | grep -q "Re-drive"; then
+if pane_woken run || pane_has run "Re-drive"; then
   fail "the watchdog typed into a running tool call"
 else
   ok "working pane untouched across two check intervals"
@@ -246,10 +272,11 @@ fi
 [ "$(lifecycle_row task-stall-redrive 'test:test')" != "0" ] &&
   ok "control: the watchdog still re-drove the resting pane" ||
   fail "no task-stall-redrive for the resting pane — the watchdog stopped catching stalls"
-if pane_text test | grep -q "Re-drive"; then
+if pane_woken test && inbox_has test "long-running verification for test"; then
   ok "control: re-drive text landed in the resting pane"
 else
   fail "no re-drive text in the resting pane"
+  diag_role test
 fi
 
 # The fixture panes are real shells, so a delivered payload reaching a command

@@ -3324,10 +3324,11 @@ func (d *Daemon) checkParkedInput() {
 			continue
 		}
 
-		d.parkedResubmits[role]++
-		if d.parkedResubmits[role] <= parkedResubmitMax {
-			// Re-submit through the shared absorbed-Enter helper (MUX-163).
-			bus.TmuxResubmitEnter(target)
+		if d.parkedResubmits[role] < parkedResubmitMax {
+			if err := bus.ResubmitParkedWakeUp(d.session, role); err != nil {
+				continue // refused (MUX-262): the pane is no longer an agent; nothing was submitted
+			}
+			d.parkedResubmits[role]++
 			ts := time.Now().Format("15:04:05")
 			fmt.Printf("  %s  Parked-input watchdog: resubmitting dropped wake-up on %s (attempt %d/%d)\n",
 				ts, role, d.parkedResubmits[role], parkedResubmitMax)

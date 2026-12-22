@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // OpenCodeProvider implements the Provider interface for OpenCode CLI
@@ -120,16 +119,12 @@ func (p *OpenCodeProvider) AcceptStartup(session, pane string, state PaneState) 
 	return state == PaneIdle
 }
 
-// SendWakeUp reads the latest pending message from the inbox and injects
-// it as text into the OpenCode TUI input via tmux send-keys. Since OpenCode
-// has no hooks or inbox polling, the message content must be typed directly
-// into the prompt. Text and Enter are sent as separate send-keys calls with
-// a brief delay to avoid the TUI dropping the Enter key.
-//
-// The inbox is consumed only AFTER the injected text is verified to have left
-// the composer (writing a `delivered` receipt), not merely after send-keys
-// returned no error. If the injection can't be confirmed the inbox is left for
-// the daemon's next wake cycle — see confirmInjectionAndConsume.
+// SendWakeUp wakes an OpenCode agent that has messages waiting: it types
+// InboxPointerSentence and Enter (typeInboxPointer), and the agent reads the
+// messages — reply lines included — with its own `muxcode inbox`, which
+// consumes and receipts them. No message text is typed (MUX-262, the user's
+// decision of 2026-12-21): a payload typed into a pane that had just become a
+// shell ran as a command.
 func (p *OpenCodeProvider) SendWakeUp(session, role string, force bool) error {
 	target := PaneTarget(session, role)
 
@@ -145,90 +140,18 @@ func (p *OpenCodeProvider) SendWakeUp(session, role string, force bool) error {
 	}
 	defer unlock()
 
-	// Read pending messages to build the prompt text
 	msgs, err := Peek(session, role)
 	if err != nil || len(msgs) == 0 {
-		return nil // nothing to inject
+		return nil // nothing to wake for
 	}
 	if _, err := captureInjectionTarget(session, target, role); err != nil {
 		return err
 	}
-
-	// Deliver a bounded batch so a large inbox cannot build an argv that
-	// send-keys rejects outright; the remainder drains on later cycles.
-	keep, responses := splitWakeBatch(settleAnsweredRequests(session, role, msgs))
-	notice := settleWakeResponses(session, role, responses)
-	if len(keep) == 0 && notice == "" {
+	if !listenerlessWakeHasWork(session, role, msgs) {
 		return nil
 	}
-	batch := BoundWakeUpBatch(keep)
-	batchIDs := make(map[string]bool, len(batch))
-	for _, m := range batch {
-		batchIDs[m.ID] = true
-	}
-
-	// Build a combined prompt from the batch so none are dropped.
-	// Earlier implementations only used the last message and consumed the
-	// entire inbox, silently dropping earlier requests.
-	// Filter out self-addressed messages to prevent infinite loops where
-	// the agent sends a response to itself, which triggers a wake-up,
-	// which injects the self-message, which triggers another response.
-	var parts []string
-	var requests []Message
-	for _, m := range batch {
-		// Skip messages from self — these are loop artifacts
-		if NormalizeBusRole(m.From) == role {
-			continue
-		}
-		if m.Payload != "" {
-			parts = append(parts, redriveNewlines.Replace(m.Payload))
-		} else {
-			parts = append(parts, fmt.Sprintf("You have a new %s request from %s", m.Action, m.From))
-		}
-		if m.Type == "request" {
-			requests = append(requests, m)
-		}
-	}
-	// If the whole batch was self-addressed, consume and discard it (daemon path
-	// uses the delivered-kind consume; self-sends are ignored by receipt readers).
-	if len(parts) == 0 {
-		_, _ = ReceiveDeliveredIDs(session, role, batchIDs)
-		if notice == "" {
-			return nil
-		}
-		batchIDs = map[string]bool{}
-	}
-	if notice != "" {
-		parts = append(parts, notice)
-	}
-	prompt := strings.Join(parts, " | ALSO: ")
-	if len(requests) > 0 { // an event-only batch gets no reply instruction
-		prompt = withReplyInstructions(prompt, requests) + chainInstructionForRole(role)
-	}
-
-	// Send text first — do NOT consume inbox until both send-keys succeed.
-	// Route through TmuxRun (the mockable tmuxRunner) rather than exec.Command
-	// directly, so unit tests can stub tmux without a live session.
-	if err := TmuxSendLiteral(target, prompt); err != nil {
-		fmt.Fprintf(os.Stderr, "  [notify] send-keys text for %s/%s failed: %v\n", role, "opencode", err)
-		return err
-	}
-	// Brief delay so the TUI registers the text before Enter
-	time.Sleep(150 * time.Millisecond)
-	// Send Enter
-	if err := TmuxRun("send-keys", "-t", target, "Enter"); err != nil {
-		fmt.Fprintf(os.Stderr, "  [notify] send-keys Enter for %s/%s failed: %v\n", role, "opencode", err)
-		return err
-	}
-
-	// send-keys "succeeding" only means tmux accepted the keys — not that the TUI
-	// submitted them (a dropped Enter parks the prompt unsent). Confirm the prompt
-	// actually left the composer (re-sending Enter if it parked), then consume with
-	// a verified-inject `delivered` receipt. If it can't be confirmed, the inbox is
-	// left for the daemon's next wake cycle — no drop on a dropped Enter, replacing
-	// the old fire-and-hope drain.
-	confirmInjectionAndConsume(session, role, target, injectionNeedle(prompt), batchIDs, nil)
-	return nil
+	guard := func() error { return paneStillAgent(session, target, role, "opencode wake") }
+	return typeInboxPointer(session, target, role, InboxPointerSentence, guard)
 }
 
 // Compact is a no-op for TUI mode — the TUI manages its own context

@@ -336,6 +336,9 @@ func TestRedriveInFlightTasks_RefusesBusyPane(t *testing.T) {
 	if sawTextInjection(*calls) {
 		t.Error("text was injected into a running tool call — the MUX-171 interrupt")
 	}
+	if rows, _ := Peek(session, "run"); len(rows) != 0 {
+		t.Errorf("a working pane's task must not be requeued either, inbox %+v", rows)
+	}
 }
 
 func TestRedriveInFlightTasks_RestingPaneStillRedriven(t *testing.T) {
@@ -352,6 +355,14 @@ func TestRedriveInFlightTasks_RestingPaneStillRedriven(t *testing.T) {
 	}
 	if !sawTextInjection(*calls) {
 		t.Errorf("expected the re-drive injection, got %v", *calls)
+	}
+	// MUX-262: the request is requeued and only the fixed sentence is typed.
+	rows, _ := Peek(session, "run")
+	if len(rows) != 1 || rows[0].ID != "TASK-REST" || !strings.HasPrefix(rows[0].Payload, "Re-drive (consumed but never completed)") {
+		t.Errorf("the re-driven request must be requeued with its id and re-drive note, inbox %+v", rows)
+	}
+	if typed := typedLiterals(*calls); len(typed) != 1 || typed[0] != InboxPointerSentence {
+		t.Errorf("typed %q, want exactly %q and no message text", typed, InboxPointerSentence)
 	}
 }
 
@@ -476,6 +487,9 @@ func TestRedriveTask_RefusesBusyPane(t *testing.T) {
 	if sawTextInjection(*calls) {
 		t.Error("RedriveTask injected into a running tool call")
 	}
+	if rows, _ := Peek(session, "run"); len(rows) != 0 {
+		t.Errorf("RedriveTask requeued a task onto a working pane: %+v", rows)
+	}
 
 	restCalls := deliverTestSetup(t, "deliver-test-task-rest", claudeRestFrame)
 	if !RedriveTask("deliver-test-task-rest", task) {
@@ -483,6 +497,13 @@ func TestRedriveTask_RefusesBusyPane(t *testing.T) {
 	}
 	if !sawTextInjection(*restCalls) {
 		t.Error("expected the re-drive injection on the resting pane")
+	}
+	rows, _ := Peek("deliver-test-task-rest", "run")
+	if len(rows) != 1 || rows[0].ID != "TASK-1" || !strings.Contains(rows[0].Payload, "verify the phase") {
+		t.Errorf("the re-driven task must be requeued whole, inbox %+v", rows)
+	}
+	if typed := typedLiterals(*restCalls); len(typed) != 1 || typed[0] != InboxPointerSentence {
+		t.Errorf("typed %q, want exactly %q and no task text", typed, InboxPointerSentence)
 	}
 }
 
@@ -494,15 +515,22 @@ func TestForceDeliver_UnknownRole(t *testing.T) {
 	}
 }
 
-// redriveText must refuse a provider that rebuilds payloads from the inbox: the
-// redriven row is already consumed, so that road types nothing and used to
-// return nil, which the callers logged as a delivered re-drive. The Claude case
-// is the positive control — without it a function that always refused would
-// satisfy the first assertion.
-func TestRedriveText_RefusesInboxRebuildingProviders(t *testing.T) {
-	SetBusDirBase(t.TempDir())
-	defer ResetBusDirBase()
-	const session, payload = "redrive-text-test", "re-drive: do the thing"
+// redriveRequests must refuse a provider that runs its own wake on the inbox: a
+// re-drive cannot tell that wake which rows are re-drives, so the road used to
+// report a delivery it did not make, which the callers logged as a delivered
+// re-drive. The refusal comes before the requeue, so nothing is left in the
+// inbox for that wake to pick up twice. The Claude case is the positive
+// control — without it a function that always refused would satisfy the first
+// assertion — and under MUX-262 it types only InboxPointerSentence, the
+// payload reaching the agent through the requeued row.
+func TestRedriveRequests_RefusesInboxRebuildingProviders(t *testing.T) {
+	useTempBusDir(t)
+	isolateLifecycle(t)
+	session := testSession(t)
+	const payload = "re-drive: do the thing"
+	redriven := func(to string) []Message {
+		return []Message{{ID: "RD-1", From: "edit", To: to, Type: "request", Action: "build", Payload: payload}}
+	}
 
 	var sent [][]string
 	origRun, origOut := tmuxRunner, tmuxOutputRunner
@@ -517,40 +545,46 @@ func TestRedriveText_RefusesInboxRebuildingProviders(t *testing.T) {
 
 	for _, p := range []Provider{&CodexProvider{}, &OpenCodeProvider{}} {
 		sent = nil
-		if err := redriveText(session, "build", p, payload); err == nil {
-			t.Errorf("%s rebuilds its payload from the inbox, so a consumed row must refuse", p.Name())
+		if n, err := redriveRequests(session, "build", p, redriven("build")); err == nil || n != 0 {
+			t.Errorf("%s runs its own wake on the inbox, so a re-drive must refuse, got %d, %v", p.Name(), n, err)
 		}
 		for _, c := range sent {
 			if len(c) > 0 && c[0] == "send-keys" {
 				t.Errorf("%s refusal still sent keys: %v", p.Name(), c)
 			}
 		}
+		if rows, _ := Peek(session, "build"); len(rows) != 0 {
+			t.Errorf("%s refusal left %d row(s) queued for its own wake", p.Name(), len(rows))
+		}
 	}
 
-	// Positive control: the supported path must actually type the explicit text
-	// and submit it. Asserting only "not the refusal error" would pass for a
-	// Claude injection that silently delivered nothing.
+	// Positive control: Claude must requeue the request, type the sentence and submit it.
 	sent = nil
-	if err := redriveText(session, "edit", &ClaudeCodeProvider{}, payload); err != nil {
-		t.Fatalf("claude self-polls, so the redrive must deliver: %v", err)
+	n, err := redriveRequests(session, "edit", &ClaudeCodeProvider{}, redriven("edit"))
+	if err != nil || n != 1 {
+		t.Fatalf("claude self-polls, so the re-drive must deliver one request, got %d, %v", n, err)
 	}
 	var typed, submitted bool
-	for _, c := range sent {
-		if len(c) == 0 || c[0] != "send-keys" {
-			continue
+	for _, j := range sentKeys(sent) {
+		if strings.Contains(j, payload) {
+			t.Errorf("request text reached the pane: %q", j)
 		}
-		if strings.Contains(strings.Join(c, " "), payload) {
+		if strings.Contains(j, " -l -- "+InboxPointerSentence) {
 			typed = true
 		}
-		if argvContains(c, "Enter") {
+		if strings.HasSuffix(j, " Enter") {
 			submitted = true
 		}
 	}
 	if !typed {
-		t.Errorf("the explicit redrive payload was never typed; calls=%v", sent)
+		t.Errorf("the inbox pointer sentence was never typed; calls=%v", sent)
 	}
 	if !submitted {
-		t.Error("the redrive text was typed but never submitted")
+		t.Error("the pointer sentence was typed but never submitted")
+	}
+	rows, _ := Peek(session, "edit")
+	if len(rows) != 1 || rows[0].ID != "RD-1" || !strings.Contains(rows[0].Payload, payload) {
+		t.Errorf("the re-driven request must wait in the inbox for the agent to read, got %+v", rows)
 	}
 }
 

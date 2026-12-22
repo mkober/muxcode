@@ -11,7 +11,7 @@ the user as today.
 
 User request, 2026-12-21, typed to edit and relayed to plan: make it permanent that a loop's
 ship-gate is approved automatically when review is clean. Prompted by
-[MUX-262](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md), whose run had been
+[MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md), whose run had been
 going for more than nine hours, part of it waiting at gates.
 
 ### How the gate is reached today

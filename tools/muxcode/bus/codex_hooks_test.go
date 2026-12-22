@@ -539,6 +539,13 @@ func TestCodexForceDeliver_HookRoadSentenceOnly(t *testing.T) {
 	}
 
 	*typed = nil
+	codexOut := tmuxOutputRunner // the Claude control needs a Claude composer frame (MUX-262)
+	tmuxOutputRunner = func(args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "capture-pane" {
+			return "❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)", nil
+		}
+		return codexOut(args...)
+	}
 	ctrl := NewMessage("edit", "test", "request", "test", "run the suite", "")
 	if err := SendNoCC(session, ctrl); err != nil {
 		t.Fatal(err)

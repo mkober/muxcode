@@ -194,20 +194,31 @@ func TestCodexSendWakeUp_UpdatePromptSkippedAndDefers(t *testing.T) {
 }
 
 // The 2026-09-23 muxcode road: the pre-type capture shows the composer, and
-// Codex draws the update prompt only after the text is typed. lateAfter is the
-// number of composer captures before the prompt appears; a large value is the
-// negative control in which it never does.
-func stubLateUpdatePrompt(t *testing.T, lateAfter int) *[][]string {
+// Codex draws the update prompt only after a key was sent. trigger names it:
+// "text" draws the prompt once the wake text is typed, "Enter" once the Enter
+// after it is sent, and "" never — the negative control. Keyed on what was
+// sent, not on a count of captures, so the several guard captures a road makes
+// (MUX-262) cannot move the prompt to a different step.
+func stubLateUpdatePrompt(t *testing.T, trigger string) *[][]string {
 	t.Helper()
 	calls := stubUpdatePromptPane(t, codexBanner, 1, true)
-	prompt := tmuxOutputRunner
-	captures := 0
-	tmuxOutputRunner = func(args ...string) (string, error) {
-		if len(args) > 0 && args[0] == "capture-pane" {
-			captures++
-			if captures <= lateAfter {
-				return codexComposerPane, nil
+	prompt, run := tmuxOutputRunner, tmuxRunner
+	typed, drawn := false, false
+	tmuxRunner = func(args ...string) error {
+		if len(args) > 0 && args[0] == "send-keys" {
+			switch {
+			case argvContains(args, "-l"):
+				typed = true
+				drawn = drawn || trigger == "text"
+			case typed && args[len(args)-1] == "Enter":
+				drawn = drawn || trigger == "Enter"
 			}
+		}
+		return run(args...)
+	}
+	tmuxOutputRunner = func(args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "capture-pane" && !drawn {
+			return codexComposerPane, nil
 		}
 		return prompt(args...)
 	}
@@ -216,27 +227,28 @@ func stubLateUpdatePrompt(t *testing.T, lateAfter int) *[][]string {
 
 func TestCodexSendWakeUp_LateUpdatePromptWithholdsEnter(t *testing.T) {
 	for _, road := range []struct {
-		name    string
-		hooks   bool
-		payload string
+		name  string
+		hooks bool
 	}{
-		{"hook road", true, WakeSentence},
-		{"scrape road", false, "MSG-CODEX-LATE-UPDATE"},
+		{"hook road", true},
+		{"scrape road", false},
 	} {
 		session := "inject-codex-late-" + strings.ReplaceAll(road.name, " ", "-")
 		injectionTestSession(t, session)
+		want := WakeSentence
 		if !road.hooks {
-			sendTestRequest(t, session, "build", road.payload)
+			sendTestRequest(t, session, "build", "MSG-CODEX-LATE-UPDATE")
+			want = codexScrapeSentence(session, "build")
 		}
-		calls := stubLateUpdatePrompt(t, 1)
+		calls := stubLateUpdatePrompt(t, "text")
 
 		err := (&CodexProvider{hooks: road.hooks}).SendWakeUp(session, "build", true)
 		if !errors.Is(err, ErrInjectionSkipped) {
 			t.Fatalf("%s: late update prompt must defer with ErrInjectionSkipped, got %v", road.name, err)
 		}
 		keys := keyNames(*calls)
-		if len(keys) != 3 || !strings.Contains(keys[0], road.payload) || keys[1] != "Down" || keys[2] != "Enter" {
-			t.Errorf("%s: want payload, then Skip (Down, Enter) and no submitting Enter; sent %v", road.name, keys)
+		if len(keys) != 3 || keys[0] != want || keys[1] != "Down" || keys[2] != "Enter" {
+			t.Errorf("%s: want the wake sentence, then Skip (Down, Enter) and no submitting Enter; sent %v", road.name, keys)
 		}
 		if n := countLifecycleEvents(t, session, "enter-withheld"); n != 1 {
 			t.Errorf("%s: enter-withheld lifecycle rows = %d, want 1", road.name, n)
@@ -250,23 +262,28 @@ func TestCodexSendWakeUp_LateUpdatePromptWithholdsEnter(t *testing.T) {
 }
 
 // The review's residual window: the prompt arrives after the Enter, hiding the
-// composer. Verification must not read the hidden text as delivered — the
-// message stays queued and the prompt is skipped.
+// composer. Verification must not read the hidden text as submitted — the
+// retry is stopped by the guard, the prompt is skipped, and the wake is logged
+// unconfirmed (MUX-262: the road consumes nothing, so the message staying
+// queued no longer separates the two).
 func TestCodexSendWakeUp_PromptAfterEnterKeepsMessage(t *testing.T) {
 	session := "inject-codex-after-enter"
 	injectionTestSession(t, session)
 	sendTestRequest(t, session, "build", "MSG-CODEX-AFTER-ENTER")
-	calls := stubLateUpdatePrompt(t, 2)
+	calls := stubLateUpdatePrompt(t, "Enter")
 
 	if err := (&CodexProvider{}).SendWakeUp(session, "build", true); err != nil {
 		t.Fatalf("the Enter was sent, so SendWakeUp returns nil; got %v", err)
 	}
 	keys := keyNames(*calls)
-	if len(keys) != 4 || keys[1] != "Enter" || keys[2] != "Down" || keys[3] != "Enter" {
-		t.Errorf("want payload, Enter, then Skip (Down, Enter); sent %v", keys)
+	if len(keys) != 4 || keys[0] != codexScrapeSentence(session, "build") || keys[1] != "Enter" || keys[2] != "Down" || keys[3] != "Enter" {
+		t.Errorf("want the wake sentence, Enter, then Skip (Down, Enter); sent %v", keys)
 	}
 	if msgs, _ := Peek(session, "build"); len(msgs) != 1 {
 		t.Errorf("a message hidden by a late prompt must stay in the inbox, have %d", len(msgs))
+	}
+	if n := countLifecycleEvents(t, session, "wake-unconfirmed"); n != 1 {
+		t.Errorf("wake-unconfirmed lifecycle rows = %d, want 1: the hidden composer must not read as submitted", n)
 	}
 }
 
@@ -275,7 +292,7 @@ func TestCodexSendWakeUp_PromptAfterEnterKeepsMessage(t *testing.T) {
 func TestCodexSendWakeUp_NoLatePromptSubmits(t *testing.T) {
 	session := "inject-codex-no-late"
 	injectionTestSession(t, session)
-	calls := stubLateUpdatePrompt(t, 1<<30)
+	calls := stubLateUpdatePrompt(t, "")
 
 	if err := (&CodexProvider{hooks: true}).SendWakeUp(session, "build", true); err != nil {
 		t.Fatalf("composer throughout must inject cleanly, got %v", err)
@@ -391,8 +408,8 @@ func TestCodexSendWakeUp_UnverifiedSkipPressesNoEnter(t *testing.T) {
 			t.Fatalf("Enter sent with Update now still highlighted: %v", keyNames(*calls))
 		}
 	}
-	if strings.Contains(strings.Join(sentKeys(*calls), "\n"), "MSG-CODEX-UPDATE") {
-		t.Error("the payload must not be typed into the update prompt")
+	if typed := typedLiterals(*calls); len(typed) != 0 {
+		t.Errorf("nothing — neither the wake sentence nor the payload — may be typed into the update prompt, typed %q", typed)
 	}
 	if msgs, _ := Peek(session, "build"); len(msgs) != 1 {
 		t.Errorf("deferred message must stay in the inbox, have %d", len(msgs))

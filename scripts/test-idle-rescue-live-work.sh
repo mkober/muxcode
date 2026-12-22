@@ -4,7 +4,8 @@
 #
 # Hermetic: muxcode built from the tree, scratch HOME, state, lifecycle log and
 # config, a real `muxcode watch` daemon on a private tmux server
-# (scripts/lib/private-tmux.sh). Two stub agents stand in for Claude agents:
+# (scripts/lib/private-tmux.sh). Stand-ins run under scripts/lib/agent-standin.py
+# so the pane's foreground is not a shell (MUX-262). Two stub agents stand in for Claude agents:
 # each draws a `❯` prompt and, on every wake-up typed into it, consumes its
 # inbox into a log — and never answers. On its first wake the build stub starts
 # a `muxcode proc` (owner build) that runs PROC_SECS; the test stub starts
@@ -16,10 +17,9 @@
 # notice for it, its task is in flight, and one idle-task-rescue-declined row
 # names the proc; (C) negative control — test, with no proc, takes the rescue's
 # re-queue phase (one idle-task-retry row), then is noticed and timed out as
-# before MUX-240. The re-queue itself never reaches the agent: bus.Send refuses
-# a request whose sender already has an in-flight task for the same role and
-# action, which is every task the rescue acts on — a pre-existing defect this
-# script pins rather than fixes; (D) once the proc exits, build takes the
+# before MUX-240. The re-queue reaches the agent — the rescue re-sends under
+# the task's own id past the in-flight guard (MUX-255) — so test consumes its
+# request twice; (D) once the proc exits, build takes the
 # re-queue phase a full grace period later and is then noticed and timed out,
 # still with one declined row. A coverage floor keeps a skipped
 # section from reading as green. ~4 min. Requires go, tmux, jq.
@@ -44,6 +44,9 @@ export MUXCODE_CONFIG="$WORK/empty-config" BUS_MEMORY_DIR="$WORK/memory" BUS_GLO
 export MUXCODE_AGENT_CLI=claude MUXCODE_EDIT_CLI=claude MUXCODE_BUILD_CLI=claude MUXCODE_TEST_CLI=claude
 export MUXCODE_TMP_CLEANUP_THRESHOLD=0 MUXCODE_BRANCH_TIME_DISABLE=1 MUXCODE_EDIT_AUTO_RESTART_DISABLE=1 MUXCODE_CONTROL_PANE_DISABLE=1
 export MUXCODE_AGENT_HEALTH_CHECK_SECS=86400 MUXCODE_AUTO_RESUME_DISABLE=1 MUXCODE_AUTO_UPGRADE_DAEMONS_DISABLE=1
+# The stall watchdog's re-drive re-queues a consumed request (MUX-262), which
+# would count as a second consumption here; the idle rescue is under test.
+export MUXCODE_TASK_STALL_DISABLE=1
 export PATH="$WORK/bin:$PATH"
 : >"$WORK/empty-config"
 MUX="$WORK/bin/muxcode"
@@ -100,7 +103,7 @@ done
 STUB
   chmod +x "$WORK/$role-stub.sh"; : >"$WORK/$role-inbox.log"
   tmux new-window -t "$S" -n "$role"
-  tmux split-window -t "$S:$role" -c "$WORK" "exec '$WORK/$role-stub.sh'"
+  tmux split-window -t "$S:$role" -c "$WORK" "exec python3 '$REPO/scripts/lib/agent-standin.py' run '$WORK/$role-stub.sh'"
 done
 BUS_SESSION="$S" "$MUX" init --memory-dir "$WORK/memory" >/dev/null 2>&1
 ( cd "$WORK" && exec "$MUX" watch "$S" --poll 1 --debounce 1 >"$WORK/daemon.log" 2>&1 & )
@@ -130,10 +133,10 @@ check "B: no idle-task-retry row for build" [ "$(nrows idle-task-retry build)" =
 check "B: build's task is still in flight" eval '[ "$(task_status "$BT")" = in-flight ]'
 check "B: exactly one idle-task-rescue-declined row for build, naming its proc" eval '[ "$(nrows idle-task-rescue-declined build)" = 1 ] && rows idle-task-rescue-declined | grep "^build " | grep -q "live background work: proc "'
 
-check "C: pre-existing, recorded not fixed — that re-queue is refused by bus.Send's in-flight guard, so the request is consumed only once" \
-  eval 'grep -qF "suppressing duplicate request edit→test:test (in-flight task exists)" "$WORK/daemon.log" && [ "$(consumed test irl-test-request)" = 1 ]'
+check "C: the re-queue reaches the agent past the in-flight guard (MUX-255) — test consumes its request again" \
+  wait_for 20 eval '[ "$(consumed test irl-test-request)" = 2 ] && ! grep -qF "suppressing duplicate request edit→test:test" "$WORK/daemon.log"'
 check "C: edit holds one no-answer notice for test" wait_for 50 eval '[ "$(notices test)" = 1 ]'
-check "C: test's task is timed out" eval '[ "$(task_status "$TT")" = timed-out ]'
+check "C: test's task is timed out" wait_for 15 eval '[ "$(task_status "$TT")" = timed-out ]'
 check "C: nothing declined for test" eval '[ "$(nrows idle-task-rescue-declined test)" = 0 ]'
 check "B: build's proc still runs as test is noticed ($PROC_PID)" eval 'kill -0 "$PROC_PID" 2>/dev/null'
 check "B: and edit holds no no-answer notice for build — test, idle as long, got one" [ "$(notices build)" = 0 ]

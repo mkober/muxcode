@@ -36,7 +36,6 @@ closing decisions are in [Backlog History](./backlog-history.md).
 
 | ID | Spec | Since | State |
 |----|------|-------|-------|
-| MUX-262 | [A typed notification runs as a shell command when its pane is a shell](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md) | 2026-12-21 | 0/25. Activated by `55-defect-backlog-loop`. |
 
 A spec keeps its Defects and category rows until it closes; on close it moves to the
 [registry](#completed-id-registry) and the defect ranks are renumbered.
@@ -60,19 +59,17 @@ parking rounds, and what was decided for each spec since unparked or closed, are
 
 | # | T | ID | Defect | Sev | Depends on |
 |---|---|----|--------|-----|------------|
-| 1 | 2 | [`MUX-262`](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md) | A typed notification runs as a shell command when its pane is a shell — stray `context]` and `startup]` files, and unescaped payload text | High | ⇄ [`MUX-261`](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) |
-| 2 | 2 | [`MUX-270`](./MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The frozen-agent watchdog kills an agent that is waiting on its own live background work — the command dies and a restart is spent on a healthy agent | High | — |
-| 3 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
-| 4 | 2 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A graph worker that stops on a user decision has no outcome of its own — `EXIT=0` runs build and review on nothing, no verdict parks a hold that hides the question | High | — |
-| 5 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
-| 6 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
-| 7 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
+| 1 | 2 | [`MUX-270`](./MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The frozen-agent watchdog kills an agent that is waiting on its own live background work — the command dies and a restart is spent on a healthy agent | High | — |
+| 2 | 2 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A graph run's spec writes miss their commit and leave a dirty tree that stops the loop — a `57` retry cannot pass its own doc write | High | — |
+| 3 | 2 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A graph worker that stops on a user decision has no outcome of its own — `EXIT=0` runs build and review on nothing, no verdict parks a hold that hides the question | High | — |
+| 4 | 2 | [`MUX-268`](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) | A retried story or defect loop fails preflight on its own uncommitted work — a hand commit, a retry and another `run-gate` approval each time | High | ⇄ [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) |
+| 5 | 6 | [`MUX-263`](./MUX-263-generated-project-files-are-not-gitignored.md) | Files muxcode generates in a project are not gitignored | Medium | — |
+| 6 | 6 | [`MUX-122`](./MUX-122-prompt-agent-turn-attribution-and-fix.md) | Prompt-agent turn budget exhaustion | High | — |
 
 ### Reliability & observability
 
 | ID | Title | Priority | Depends on |
 |----|-------|----------|------------|
-| [`MUX-262`](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323)) | High | ⇄ MUX-261 |
 | [`MUX-270`](./MUX-270-frozen-watchdog-kills-an-agent-waiting-on-live-background-work.md) | The Frozen-Agent Watchdog Kills an Agent That Is Waiting on Its Own Live Background Work (defect; issue [#331](https://github.com/mkober/muxcode/issues/331); two user decisions open) | High | — |
 | [`MUX-264`](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) | A Graph Run's Spec Writes Miss Their Commit and Leave a Dirty Tree That Stops the Loop (defect; issue [#325](https://github.com/mkober/muxcode/issues/325); four user decisions open) | High | — |
 | [`MUX-267`](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) | A Graph Worker That Stops on a User Decision Has No Outcome of Its Own, and No Way Back Into the Run (defect; issue [#329](https://github.com/mkober/muxcode/issues/329); six user decisions open) | High | — |
@@ -368,6 +365,7 @@ names any post-merge checks still open (`muxcode spec stale` lists them).
 | [`MUX-259`](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) | A Git Step With No Proven Outcome Passes as Success in the 50 and 55 Graphs |
 | [`MUX-017`](../completed/MUX-017-gemini-cli-provider.md) | Antigravity CLI and Gemini CLI Providers (11 post-merge checks open) |
 | [`MUX-261`](../completed/MUX-261-claude-trust-dialog-read-as-idle-and-answered-no.md) | In a New Repo, Claude's Trust Dialog Is Read as an Idle Agent and the Startup Wake Answers "No" (defect; issue [#322](https://github.com/mkober/muxcode/issues/322); 1 post-merge check open) |
+| [`MUX-262`](../completed/MUX-262-notification-text-runs-as-a-shell-command.md) | A Typed Notification Runs as a Shell Command When Its Pane Is a Shell, Leaving Stray Files (defect; issue [#323](https://github.com/mkober/muxcode/issues/323); 1 post-merge check open) |
 
 ## Ideas without specs
 

@@ -77,19 +77,13 @@ func TestRunProcedureProblemsRejectsTheMostRecentWording(t *testing.T) {
 	}
 }
 
-// replyToCount counts the reply instructions in text that name id.
-func replyToCount(text, id string) int {
-	return strings.Count(text, "--reply-to "+id)
-}
-
-// TestSendWakeUp_EveryRequestInABatchGetsItsReply is MUX-189 on the
-// listenerless injection roads: a batch of two requests from different senders
-// used to be typed with a reply instruction for the last request alone, so the
-// first one's task never saw a --reply-to and expired at task-timeout though
-// the agent answered it. Each request now gets its own reply line, to its own
-// sender, before and after the payload. Controls: a single request renders
-// exactly as before the fix, and an event in the batch earns no reply line.
-func TestSendWakeUp_EveryRequestInABatchGetsItsReply(t *testing.T) {
+// TestSendWakeUp_BatchStaysQueuedWithItsReplyLines is MUX-189 on the
+// listenerless roads after MUX-262: the wake types one fixed sentence and
+// leaves every request queued, so the agent's own `muxcode inbox` shows each
+// with its own "To reply" line to its own sender (FormatMessage). Before
+// MUX-189 a typed batch named the last request's reply alone and the first
+// one's task expired though the agent answered it.
+func TestSendWakeUp_BatchStaysQueuedWithItsReplyLines(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		provider Provider
@@ -98,7 +92,7 @@ func TestSendWakeUp_EveryRequestInABatchGetsItsReply(t *testing.T) {
 		{"opencode", &OpenCodeProvider{}, "╭──────╮\n│ >    │\n╰──────╯"},
 		{"codex-scrape", &CodexProvider{}, codexIdleReviewFrame},
 	} {
-		t.Run(tc.name+"/two-requests", func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			session := "mux189-two-" + tc.name
 			injectionTestSession(t, session)
 			calls := stubInjectionPane(t, tc.pane, nil)
@@ -113,65 +107,21 @@ func TestSendWakeUp_EveryRequestInABatchGetsItsReply(t *testing.T) {
 				t.Fatalf("SendWakeUp: %v", err)
 			}
 			typed := strings.Join(sentKeys(*calls), "\n")
-			if !strings.Contains(typed, "FIRST-REQUEST") || !strings.Contains(typed, "SECOND-REQUEST") {
-				t.Fatalf("fixture: both requests must be typed in one payload: %q", typed)
+			if strings.Contains(typed, "REQUEST") {
+				t.Errorf("no message text may be typed: %q", typed)
 			}
-			for _, want := range []struct{ id, cmd string }{
-				{first.ID, "muxcode send plan response \"<your one-line summary>\" --type response --reply-to " + first.ID},
-				{second.ID, "muxcode send edit response \"<your one-line summary>\" --type response --reply-to " + second.ID},
+			msgs, _ := Peek(session, "build")
+			if len(msgs) != 2 {
+				t.Fatalf("both requests must stay queued for the agent's own read, have %d", len(msgs))
+			}
+			read := FormatMessage(msgs[0]) + FormatMessage(msgs[1])
+			for _, want := range []string{
+				"To reply: muxcode send plan <action> \"<message>\" --type response --reply-to " + first.ID,
+				"To reply: muxcode send edit <action> \"<message>\" --type response --reply-to " + second.ID,
 			} {
-				if n := strings.Count(typed, want.cmd); n != 2 {
-					t.Errorf("want %q before and after the payload, found %d time(s) in %q", want.cmd, n, typed)
+				if !strings.Contains(read, want) {
+					t.Errorf("missing per-request reply line %q in %q", want, read)
 				}
-			}
-			if !strings.Contains(typed, "holds 2 requests") {
-				t.Errorf("a batch must say how many replies it owes: %q", typed)
-			}
-		})
-
-		t.Run(tc.name+"/one-request", func(t *testing.T) {
-			session := "mux189-one-" + tc.name
-			injectionTestSession(t, session)
-			calls := stubInjectionPane(t, tc.pane, nil)
-			only := NewMessage("plan", "build", "request", "build", "Build the docs site ONLY-REQUEST", "")
-			if err := SendNoCC(session, only); err != nil {
-				t.Fatal(err)
-			}
-			if err := tc.provider.SendWakeUp(session, "build", true); err != nil {
-				t.Fatalf("SendWakeUp: %v", err)
-			}
-			typed := strings.Join(sentKeys(*calls), "\n")
-			cmd := buildReplyCommand("plan", only.ID)
-			if !strings.Contains(typed, "IMPORTANT: After completing this task, you MUST run this bash command: "+cmd+" — ") ||
-				!strings.Contains(typed, " — REMINDER: Your FINAL step MUST be to EXECUTE (not print): "+cmd) {
-				t.Errorf("a single request must render its reply exactly as before MUX-189: %q", typed)
-			}
-			if strings.Contains(typed, "holds 1 request") {
-				t.Errorf("a batch of one must not use the multi-request wording: %q", typed)
-			}
-		})
-
-		t.Run(tc.name+"/request-and-event", func(t *testing.T) {
-			session := "mux189-event-" + tc.name
-			injectionTestSession(t, session)
-			calls := stubInjectionPane(t, tc.pane, nil)
-			req := NewMessage("plan", "build", "request", "build", "Build the docs site", "")
-			ev := NewMessage("review", "build", "event", "notice", "Review window rotated EVENT-ROW", "")
-			for _, m := range []Message{req, ev} {
-				if err := SendNoCC(session, m); err != nil {
-					t.Fatal(err)
-				}
-			}
-			_ = tc.provider.SendWakeUp(session, "build", true)
-			typed := strings.Join(sentKeys(*calls), "\n")
-			if !strings.Contains(typed, "EVENT-ROW") {
-				t.Fatalf("fixture: the event must be typed in beside the request: %q", typed)
-			}
-			if replyToCount(typed, ev.ID) != 0 || strings.Contains(typed, "muxcode send review response") {
-				t.Errorf("an event earned a reply instruction: %q", typed)
-			}
-			if replyToCount(typed, req.ID) != 2 || strings.Contains(typed, "holds 2 requests") {
-				t.Errorf("the lone request must keep the single-request form: %q", typed)
 			}
 		})
 	}

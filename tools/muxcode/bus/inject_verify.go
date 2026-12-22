@@ -1,27 +1,18 @@
 package bus
 
 import (
-	"fmt"
-	"os"
 	"strings"
 	"time"
 )
 
-// Verified-injection delivery for non-hook TUIs (OpenCode/Codex).
+// Dropped-Enter recovery for non-hook TUIs (OpenCode, scrape-road Codex).
 //
 // A wake-up injected via tmux send-keys can silently fail to submit: send-keys
-// returns no error, but the TUI drops the Enter and the prompt parks unsent in
-// the composer. The old path drained the inbox unconditionally right after
-// send-keys "succeeded", so a dropped Enter LOST the message. This replaces that
-// fire-and-hope drain with: inject -> confirm the text actually left the composer
-// (re-sending Enter if it is still parked) -> only then consume the inbox and
-// write a `delivered` receipt. If it cannot be confirmed, the inbox is left
-// intact for the daemon's next wake cycle. No message is dropped on a dropped
-// Enter, and the receipt honestly reflects a verified inject, not a true ack.
-//
-// This is the one place the delivery-acknowledgement redesign still pane-scrapes:
-// unlike Claude/harness, these TUIs cannot consume their inbox in-process, so a
-// pane check is the only confirmation available (the spec's provider matrix).
+// returns no error, but the TUI drops the Enter and the sentence parks unsent in
+// the composer. verifyInjectionLanded re-checks the composer and re-sends a
+// guarded Enter. Since MUX-262 these roads type only a wake sentence and the
+// agent consumes its inbox with `muxcode inbox`, so nothing here consumes or
+// writes a receipt.
 
 const (
 	// injectVerifyRetries bounds the confirm loop so a genuinely stuck pane
@@ -118,30 +109,4 @@ func verifyInjectionLanded(target, needle string, enterGuard func() error) injec
 		return injectUnknown
 	}
 	return injectParked
-}
-
-// confirmInjectionAndConsume finalizes a non-hook wake-up: it verifies the
-// injected prompt submitted and, only then, consumes the delivered batch with a
-// verified-inject `delivered` receipt. If the text is still parked after bounded
-// Enter retries, it leaves the inbox UNCONSUMED so the daemon's next wake cycle
-// retries — no message is dropped on a dropped Enter. When verification is
-// impossible (capture failure or too-short prompt), it falls back to consuming so
-// behavior is never worse than the old fire-and-hope drain.
-//
-// batchIDs is the set of messages actually injected (see BoundWakeUpBatch).
-// Consuming by ID rather than draining the inbox is what keeps a bounded batch
-// safe: anything the wake-up did not show the agent stays queued. enterGuard is
-// passed through to verifyInjectionLanded; nil means no check.
-func confirmInjectionAndConsume(session, role, target, needle string, batchIDs map[string]bool, enterGuard func() error) {
-	switch verifyInjectionLanded(target, needle, enterGuard) {
-	case injectParked:
-		fmt.Fprintf(os.Stderr,
-			"  [wakeup] %s injection not confirmed — text still parked after %d retries; leaving inbox for next cycle\n",
-			role, injectVerifyRetries)
-		return // do NOT consume — the message stays for the daemon to retry
-	default:
-		// injectSubmitted (verified) or injectUnknown (unverifiable — preserve the
-		// old drain). Consume with a verified-inject `delivered` receipt.
-		_, _ = ReceiveDeliveredIDs(session, role, batchIDs)
-	}
 }

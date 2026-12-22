@@ -170,55 +170,63 @@ func TestVerifyInjectionLanded_EmptyNeedle(t *testing.T) {
 	}
 }
 
-func TestConfirmInjectionAndConsume_SubmittedWritesDeliveredReceipt(t *testing.T) {
-	useTempBusDir(t)
-	session := testSession(t)
-	m := &injectMock{captures: []string{"│  │\n footer"}} // submitted
-	setupInjectMock(t, m)
-
-	msg := NewMessage("edit", "review", "request", "review", "review it", "")
-	if err := Send(session, msg); err != nil {
-		t.Fatalf("Send: %v", err)
+// enterCalls counts the Enter keys the mocked tmux received.
+func enterCalls(m *injectMock) int {
+	n := 0
+	for _, c := range m.sendKeys {
+		if len(c) > 0 && c[0] == "send-keys" && c[len(c)-1] == "Enter" {
+			n++
+		}
 	}
-
-	confirmInjectionAndConsume(session, "review", "s:review", "needle-xyz",
-		map[string]bool{msg.ID: true}, nil)
-
-	if HasMessages(session, "review") {
-		t.Error("inbox should be drained after a verified inject")
-	}
-	ds, acked := ReadReceipt(session, msg.ID)
-	if !acked {
-		t.Fatal("expected a receipt after verified inject")
-	}
-	if ds.ReceiptKind != ReceiptKindDelivered {
-		t.Errorf("ReceiptKind = %q, want %q (verified inject is delivered, not a true ack)",
-			ds.ReceiptKind, ReceiptKindDelivered)
-	}
-	if ds.Status != StatusDelivered {
-		t.Errorf("Status = %q, want %q", ds.Status, StatusDelivered)
-	}
+	return n
 }
 
-func TestConfirmInjectionAndConsume_ParkedLeavesInbox(t *testing.T) {
-	useTempBusDir(t)
-	session := testSession(t)
-	// Composer never clears -> parked -> must NOT drain (no message loss).
-	m := &injectMock{captures: []string{"needle-xyz", "needle-xyz", "needle-xyz"}}
-	setupInjectMock(t, m)
+// MUX-262, replacing the confirm-and-consume pair this file held: the wake
+// roads consume nothing and write no receipt on any outcome, because the agent
+// reads and receipts its messages with its own `muxcode inbox`. A sentence that
+// left the composer is one Enter, no receipt and no unconfirmed row; one parked
+// to the end re-sends Enter up to the bound, logs wake-unconfirmed once, and
+// either way the request stays queued — a parked wake loses nothing.
+func TestTypeInboxPointer_NeverConsumesAndLogsAnUnlandedWake(t *testing.T) {
+	needle := injectionNeedle(InboxPointerSentence)
+	for _, c := range []struct {
+		name        string
+		captures    []string
+		wantEnters  int
+		wantUnconf  int
+		description string
+	}{
+		{"submitted", []string{"│  │\n footer"}, 1, 0, "the composer cleared on the first look"},
+		{"parked", []string{needle, needle, needle}, 1 + injectVerifyRetries, 1, "the composer never cleared"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useTempBusDir(t)
+			t.Setenv("MUXCODE_LIFECYCLE_LOG_DIR", t.TempDir())
+			session := testSession(t)
+			m := &injectMock{captures: c.captures}
+			setupInjectMock(t, m)
+			msg := NewMessage("edit", "review", "request", "review", "review it", "")
+			if err := Send(session, msg); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			m.capIdx, m.sendKeys = 0, nil
 
-	msg := NewMessage("edit", "review", "request", "review", "review it", "")
-	if err := Send(session, msg); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
+			if err := typeInboxPointer(session, "s:review", "review", InboxPointerSentence, func() error { return nil }); err != nil {
+				t.Fatalf("typeInboxPointer: %v", err)
+			}
 
-	confirmInjectionAndConsume(session, "review", "s:review", "needle-xyz",
-		map[string]bool{msg.ID: true}, nil)
-
-	if !HasMessages(session, "review") {
-		t.Error("inbox must NOT be drained when injection is unconfirmed — message would be lost")
-	}
-	if _, acked := ReadReceipt(session, msg.ID); acked {
-		t.Error("no receipt should be written when the injection is not confirmed")
+			if got := enterCalls(m); got != c.wantEnters {
+				t.Errorf("Enter sent %d times, want %d (%s)", got, c.wantEnters, c.description)
+			}
+			if rows, _ := Peek(session, "review"); len(rows) != 1 || rows[0].ID != msg.ID {
+				t.Errorf("the request must stay queued for the agent's own read, inbox %+v", rows)
+			}
+			if _, acked := ReadReceipt(session, msg.ID); acked {
+				t.Error("the wake wrote a receipt for a request the agent has not read")
+			}
+			if n := countLifecycleEvents(t, session, "wake-unconfirmed"); n != c.wantUnconf {
+				t.Errorf("wake-unconfirmed rows = %d, want %d", n, c.wantUnconf)
+			}
+		})
 	}
 }

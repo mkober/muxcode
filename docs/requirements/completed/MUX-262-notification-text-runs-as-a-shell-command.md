@@ -118,12 +118,12 @@ No such incident is recorded. The stray files show the path exists.
 
 ### Acceptance criteria
 
-- [ ] A fresh session in a new repo leaves no file at the project root that muxcode did not mean to create; in particular no `context]` or `startup]`
-- [ ] No text muxcode types into a pane can be parsed by a shell as anything but one harmless command: it contains no `>`, `<`, `|`, `;`, `&`, `$`, backtick, parenthesis or newline, whatever the messages' sender, action or payload hold
-- [ ] The same holds for every typed-injection road, not only `BuildCombinedNotification`: startup wake, inbox notify, non-hook delivery, rescue, re-drive, `muxcode deliver`
-- [ ] An agent still learns what is waiting: the notification keeps naming the sender and action of each message, in a shell-inert form
-- [ ] A notification is not typed into a pane whose agent has not finished starting
-- [ ] The cause of the two stray files is reproduced and recorded here, or recorded as not reproducible with what was tried
+- [x] A fresh session in a new repo leaves no file at the project root that muxcode did not mean to create; in particular no `context]` or `startup]`
+- [x] No text muxcode types into a pane can be parsed by a shell as anything but one harmless command: it contains no `>`, `<`, `|`, `;`, `&`, `$`, backtick, parenthesis or newline, whatever the messages' sender, action or payload hold
+- [x] The same holds for every typed-injection road, not only `BuildCombinedNotification`: startup wake, inbox notify, non-hook delivery, rescue, re-drive, `muxcode deliver` — as built: summary roads type `shellInert` text, the full-payload roads and the TUI prompt type a fixed pointer, the wake sentences are constants
+- [x] An agent still learns what is waiting: the notification keeps naming the sender and action of each message, in a shell-inert form
+- [x] A notification is not typed into a pane whose agent has not finished starting
+- [x] The cause of the two stray files is reproduced and recorded here, or recorded as not reproducible with what was tried
 
 ### Technical approach
 
@@ -160,18 +160,18 @@ Item 1 is the defence; item 2 lowers how often it is needed.
 
 ### Phase 1: Reproduce and survey
 
-- [ ] In a scratch repo, type the two-message notification into a pane that is a shell, and into a pane whose program exits a moment later; record which produces `context]` and `startup]`
-- [ ] Record whether keystrokes sent while `claude` is starting reach the shell after it exits
-- [ ] List every code path that passes message-derived text to `tmux send-keys`, with file and function, in this spec
+- [x] In a scratch repo, type the two-message notification into a pane that is a shell, and into a pane whose program exits a moment later; record which produces `context]` and `startup]`
+- [x] Record whether keystrokes sent while `claude` is starting reach the shell after it exits
+- [x] List every code path that passes message-derived text to `tmux send-keys`, with file and function, in this spec
 
 ### Phase 2: One shell-inert renderer
 
-- [ ] One function builds the text of every typed injection; no other code formats sender, action or payload for typing
-- [ ] Sender, action and payload each pass through one sanitiser with an allow-list; `>`, `<`, `|`, `;`, `&`, `$`, backtick, quotes, parentheses, braces, `*`, `?`, `~`, `!`, `#` and control characters never reach the pane
-- [ ] The multi-message form names each message's sender and action without `>` or `|`
-- [ ] A property test feeds random and hostile senders, actions and payloads through the renderer and asserts the result holds only allowed characters
-- [ ] A test runs the rendered text through `sh -n` and through a real `sh -c` in an empty directory, and asserts no file was created and no command but the first word was attempted
-- [ ] Negative control: the old `[%s>%s]` form fails both tests
+- [x] One function builds the text of every typed injection; no other code formats sender, action or payload for typing — as built on the user's decision: `BuildCombinedNotification` is the only code that formats those fields for typing; every other road types a fixed sentence
+- [x] Sender, action and payload each pass through one sanitiser with an allow-list; `>`, `<`, `|`, `;`, `&`, `$`, backtick, quotes, parentheses, braces, `*`, `?`, `~`, `!`, `#` and control characters never reach the pane
+- [x] The multi-message form names each message's sender and action without `>` or `|`
+- [x] A property test feeds random and hostile senders, actions and payloads through the renderer and asserts the result holds only allowed characters
+- [x] A test runs the rendered text through `sh -n` and through a real `sh -c` in an empty directory, and asserts no file was created and no command but the first word was attempted
+- [x] Negative control: the old `[%s>%s]` form fails both tests
 
 **Scope — user decision, 2026-12-21.** Decided by the user and relayed by edit, through the run's
 implement worker:
@@ -183,33 +183,104 @@ implement worker:
   see that sentence.
 - `shellInert` stays on the summary roads (`BuildCombinedNotification`).
 
-Not built yet when this was recorded; the as-built detail follows the fix pass. Before the
-decision, the first pass had left those three roads and the TUI prompt unsanitised, because an
-allow-list would corrupt code, quotes and the reply command in a full payload.
+Built in the run's third fix pass. Before the decision, the first pass had left those three roads
+and the TUI prompt unsanitised, because an allow-list would corrupt code, quotes and the reply
+command in a full payload.
 
-As built so far, reported by the implement worker:
+**As built**, reported by the run's worker on 2026-12-21. Plan recorded it and verified none of
+it; the graph owns verification.
+
+Summary roads:
 
 - The renderer is `shellInert` in `bus/shell_inert.go`. Its allow-list is letters, digits, space
   and `. , : / - _ + @`.
-- It is applied to `BuildCombinedNotification`, which is every **summary** road in the survey
-  above.
+- It is applied to `BuildCombinedNotification`, and `SendWakeUpWithText` types
+  `shellInert(text)`.
 - New formats: `New message from <from>, <type>:<action>: <payload>` and
   `You have N new messages: <from>/<action>: <payload> - <from>/<action>: …`.
 
+Full-payload roads type one fixed sentence and never message text:
+
+| Road | What is typed | How the message arrives |
+|------|---------------|-------------------------|
+| Claude re-drive | `InboxPointerSentence`: "You have new messages - run muxcode inbox" | `redriveRequests` in `bus/deliver.go` puts each re-driven request back in the role's inbox from the logged original, so the "To reply" route survives, including a daemon dispatch's reply to edit and a chain's `reply_role`. The payload is prefixed with `redriveNote` and keeps the MUX-190 guard-denial text. A request still queued is never added twice. A provider that does not poll its own inbox is still refused (`redrive-undeliverable`) |
+| OpenCode wake | `InboxPointerSentence` | The agent's own `muxcode inbox` |
+| Codex scrape-road wake | `codexScrapeSentence`: "You have new messages - you are the <role> agent, read your role instructions in .codex/<role>/AGENTS.md if you have not, then run muxcode inbox" | The agent's own `muxcode inbox` |
+
+- Neither listenerless wake consumes the inbox or writes a delivered receipt any more; the agent's
+  own `muxcode inbox` does both. Self-addressed rows and answered or settled rows are still
+  consumed as before (`listenerlessWakeHasWork`).
+- The standing prompt for non-hook roles already told the agent to run `muxcode inbox` on "You
+  have new messages". The chain instruction moved into it, because it used to be appended to the
+  typed payload. `withReplyInstructions` was removed; the reply line comes from `FormatMessage` in
+  the inbox.
+
+**A fourth road, beyond the decision.** The decision named three roads. The TUI prompt
+(`InjectPromptText`) was changed as well. As plan read it in `bus/shell_inert.go` at verification
+(`promptPointer`, test `TestPromptPointer_EveryPromptByReference`): every prompt, whatever its
+characters, is written to `<busdir>/injected/` (mode 0600, pruned after 24 h) and a one-line
+pointer naming the file is typed. The worker's earlier note said inert text was typed as is; the
+code does not. The user has not been asked about this road.
+
+**A shell is refused outright** (review must-fix 2):
+
+- `paneStillAgent(session, target, role, stage)` refuses any pane whose foreground
+  (`#{pane_current_command}`) is a shell, whatever it was before.
+- It checks before the first key, again after the preamble, before the text and before the Enter
+  (`refuseShellForeground`, `refuseInjection`). Each refusal clears the input and writes an
+  `injection-refused` row reading "<role>: <stage>: foreground process is the shell <cmd>".
+- The old `ShellThroughoutStillSubmits` test was replaced by the tagged control
+  `TestSendWakeUpWithText_RefusesShellBeforeAnyKey`. A live agent stays the success control.
+
+**Every Enter retry is guarded** (review must-fix 3):
+
+- `verifyEnterDelivery(target, guard)` runs the guard before each retry's Escape and again before
+  its Enter.
+- `TmuxResubmitEnter` was replaced by `ResubmitParkedWakeUp`, which runs the guard before and
+  after the dismiss. The daemon's parked-input watchdog skips a refused pane and does not count
+  it.
+- `confirmInjectionAndConsume` was removed. Listenerless roads use `typeInboxPointer`, with a
+  guarded `verifyInjectionLanded` and a `wake-unconfirmed` row.
+- Tests named by the worker: `TestSendWakeUpWithText_EnterRetryRefusedAfterAgentExits` (with a
+  control), `TestOpenCodeSendWakeUp_GuardedEnterRetry`,
+  `TestVerifyEnterDelivery_GuardRefusalStopsTheRetry` (tagged control),
+  `TestResubmitParkedWakeUp_RefusesShell`,
+  `TestTypeInboxPointer_NeverConsumesAndLogsAnUnlandedWake`,
+  `TestFullPayloadRoads_TypeOnlyTheFixedSentence`, `TestRedriveRequeue_*`,
+  `TestInjectPromptText_RefusesShellForeground` (tagged control).
+
+**Integration scripts.** Because a shell is now refused, a pane that receives an injection must
+run under the new stand-in `scripts/lib/agent-standin.py`; a bare bash stub is refused. Results
+the worker reported for this pass:
+
+| Script | Passed / failed | Notes |
+|--------|-----------------|-------|
+| `test-notification-shell-inert` (new) | 29 / 0 | Floor 29; sections S, N (control), E, X, Z, F, C |
+| `test-cancel-provenance` | 57 / 0 | |
+| `test-claude-trust-first-launch` | 47 / 0 | |
+| `test-control-pane` | 15 / 0 | |
+| `test-pane-targeting` | 22 / 0 | |
+| `test-rename-session` | 39 / 0 | |
+| `test-send-keys-dash` | 10 / 0 | |
+| `test-codex-trust-prompt` | 31 / 0 | Floor 30 → 31. Builds muxcode from the tree via `scratch_bin_first`. B3 now checks that the wake sentence landed and that the payload waits in the inbox |
+| `test-force-respond` | 18 / 0 | Builds from the tree. The responding agent now answers its request: with a live stand-in, the MUX-255 idle rescue rightly re-queues an unanswered one. `events_for` matches the role field, because "rung" matched `run` |
+| `test-stall-redrive-busy` | 15 / 0 | Builds from the tree. `grep -q` is not used under pipefail on pane and inbox pipes. A wake is either the sentence or a pending row's summary |
+| `test-idle-rescue-live-work` | 26 / 0 | Check C asserts the re-queue reaches the agent past the in-flight guard (MUX-255); it previously pinned that already-fixed defect as "pre-existing". Sets `MUXCODE_TASK_STALL_DISABLE=1`, since a re-drive re-queue would count as a second consumption |
+
 ### Phase 3: Do not type into a pane that is not yet an agent
 
-- [ ] No notification is typed into a role's pane before that agent's start is verified; a message sent earlier waits and is delivered after
-- [ ] The pane is captured again immediately before the Enter; if it no longer shows the agent, the Enter is not sent and the row is `injection-refused`
-- [ ] An idle, started agent still receives its notification within the usual interval (control)
+- [x] No notification is typed into a role's pane before that agent's start is verified; a message sent earlier waits and is delivered after
+- [x] The pane is captured again immediately before the Enter; if it no longer shows the agent, the Enter is not sent and the row is `injection-refused`
+- [x] An idle, started agent still receives its notification within the usual interval (control)
 
 ### Phase 4: Integration test
 
-- [ ] Create `scripts/test-notification-shell-inert.sh`: hermetic, private tmux server, coverage floor, entry in `docs/integration-tests.md` (via plan)
-- [ ] A pane running a plain shell in an empty directory, two pending messages whose payloads contain `> out`, `| tee x`, `; touch y` and `$(touch z)` → force the notification in with the guard bypassed → the directory is still empty
-- [ ] A stand-in agent that exits one second after launch, with two messages pending → no file appears in its directory
-- [ ] A started stand-in agent → receives a notification naming both senders and actions
-- [ ] Negative control: restore the old format → the first check fails, leaving `context]`-style files
-- [ ] Run the script through the run agent → every check passes
+- [x] Create `scripts/test-notification-shell-inert.sh`: hermetic, private tmux server, coverage floor, entry in `docs/integration-tests.md` (via plan)
+- [x] A pane running a plain shell in an empty directory, two pending messages whose payloads contain `> out`, `| tee x`, `; touch y` and `$(touch z)` → force the notification in with the guard bypassed → the directory is still empty
+- [x] A stand-in agent that exits one second after launch, with two messages pending → no file appears in its directory
+- [x] A started stand-in agent → receives a notification naming both senders and actions
+- [x] Negative control: restore the old format → the first check fails, leaving `context]`-style files
+- [x] Run the script through the run agent → every check passes — 29 passed, 0 failed, floor 29 (run task `1797915967-spawn-51e4fc20-462be3b2`)
 
 ### Post-merge
 
@@ -217,10 +288,10 @@ As built so far, reported by the implement worker:
 
 ## Status
 
-In Progress
+Complete (1 post-merge open)
 
 ## Time Tracking
 
 | Branch | Active time | Last updated |
 |--------|-------------|--------------|
-| MUX-262-notification-text-runs-as-a-shell-command | 22m | 2026-12-21 18:31 |
+| MUX-262-notification-text-runs-as-a-shell-command | 2h 6m | 2026-12-22 00:13 |

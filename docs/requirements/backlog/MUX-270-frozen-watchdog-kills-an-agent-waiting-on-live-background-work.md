@@ -17,7 +17,7 @@ User report, 2026-12-21, typed to edit and relayed to plan. The rows below are f
 ### What was seen
 
 Session `muxcode`, during run `1797878419-55-defect-backlog-loop-45e573e3`, the fix pass of
-[MUX-262](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md). The run's worker
+[MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md). The run's worker
 `spawn-51e4fc20` sent the run agent request `1797910500-spawn-51e4fc20-bd4b0aac`, an integration
 script. The run agent started it as a background shell and waited.
 

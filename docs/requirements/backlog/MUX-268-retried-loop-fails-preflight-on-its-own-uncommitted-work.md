@@ -47,7 +47,7 @@ pushing, retry from `preflight`, approve `run-gate` a fourth time.
 
 The same shape exists in this repo's `55-defect-backlog-loop` run
 `1797878419-55-defect-backlog-loop-45e573e3`: while it works
-[MUX-262](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md), the tree on `main`
+[MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md), the tree on `main`
 carries that spec's move into `drafts/` and the related `backlog.md` edits, uncommitted. That run
 has not been stopped by it; `55`'s `preflight` reports the tree and does not refuse it.
 

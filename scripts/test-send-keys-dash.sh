@@ -9,6 +9,10 @@
 # force-delivered into a scratch pane, verified by capture-pane, and marked
 # notified so it is not retried forever.
 #
+# The agent pane runs scripts/lib/agent-standin.py so its foreground is not a
+# shell (MUX-262); a full-payload road types only the fixed wake sentence, so the
+# payload is then checked in the inbox.
+#
 # Hermetic: scratch BUS_SESSION + scratch tmux session; no live muxcode
 # session and no daemon needed.
 set -euo pipefail
@@ -110,9 +114,9 @@ tmux split-window -h -t "$SESSION:run"
 # refused when the pane shows a bare shell prompt (a dead agent's shell would
 # run the payload as a command), so a stand-in composer echoes each submitted
 # line under a fresh ❯ prompt.
-tmux send-keys -t "$SESSION:run.1" 'printf "❯ "; while IFS= read -r line; do printf "%s\n❯ " "$line"; done' Enter
-sleep 0.3
-
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+tmux send-keys -t "$SESSION:run.1" "exec python3 '$REPO/scripts/lib/agent-standin.py' echo --log '$WORK/run-pane.log'" Enter
+sleep 0.5
 muxcode init "$SESSION" >/dev/null 2>&1 || true
 
 # A message whose formatted text leads with a dash — the exact traffic
@@ -150,7 +154,8 @@ tmux list-panes -t "$SESSION:run" -F '    #{pane_index} active=#{pane_active} cm
 echo "  [diag] pane captures (non-empty lines):"
 printf '%s\n' "$cap" | grep -v '^[[:space:]]*$' | sed 's/^/    | /' || true
 
-if printf '%s' "$cap" | grep -qF -- 'dash bullet payload mux104'; then
+if printf '%s' "$cap" | grep -qF -- 'dash bullet payload mux104' \
+  || { printf '%s' "$cap" | grep -qF -- 'You have new messages - run muxcode inbox' && muxcode inbox --role run --peek 2>/dev/null | grep -qF -- 'dash bullet payload mux104'; }; then
   ok "payload text landed in the agent pane"
 else
   fail "payload text landed in the agent pane"

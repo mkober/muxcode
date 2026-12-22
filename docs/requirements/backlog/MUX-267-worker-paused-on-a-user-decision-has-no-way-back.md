@@ -48,7 +48,7 @@ updates.
 ### Instance 2: the node closes success
 
 Session `muxcode`, run `1797878419-55-defect-backlog-loop-45e573e3` (`55-defect-backlog-loop`),
-working [MUX-262](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md).
+working [MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md).
 
 | Time | Lifecycle row |
 |------|---------------|
@@ -203,7 +203,7 @@ because that session sets `MUXCODE_GATE_AUTHORITY_ROLES=user,edit` and
 - [MUX-259](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) — a git step with no proven outcome and the `<step>-unverified` holds; this spec covers spawn nodes
 - [MUX-264](./MUX-264-graph-spec-writes-miss-their-commit-and-dirty-the-tree.md) — the recording node's spec write must reach the story's commit
 - [MUX-243](../completed/MUX-243-a-halt-that-halts.md) — a halted graph dispatch parks its run at a gate
-- [MUX-262](../drafts/MUX-262-notification-text-runs-as-a-shell-command.md) — instance 2 happened while working it
+- [MUX-262](../completed/MUX-262-notification-text-runs-as-a-shell-command.md) — instance 2 happened while working it
 
 ## Implementation
 

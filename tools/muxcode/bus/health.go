@@ -527,6 +527,14 @@ func paneForegroundIsShell(target string) (shell bool, cmd string, err error) {
 	return isShellCommand(cmd), cmd, nil
 }
 
+// paneForegroundLive reports whether tmux names a readable foreground process
+// in target that is not a shell — a live agent, whatever its screen shows. An
+// unreadable or empty answer is false, so callers fall back to the screen.
+func paneForegroundLive(target string) bool {
+	shell, cmd, err := paneForegroundIsShell(target)
+	return err == nil && cmd != "" && !shell
+}
+
 // isShellCommand reports whether a process name is an interactive shell: the
 // user's $SHELL, or one of the common shells. A login shell's leading "-" is
 // ignored.

@@ -695,8 +695,9 @@ func TestWriteAgentConfig_ProviderDispatch(t *testing.T) {
 }
 
 func TestOpenCodeWakeUp_DisplayMessage(t *testing.T) {
-	// SendWakeUp should not panic — it executes tmux display-message.
-	// In test environment without tmux, it will fail gracefully.
+	// SendWakeUp should not panic when its session has no bus or pane (it
+	// would type InboxPointerSentence into one). In a test environment
+	// without tmux it fails gracefully.
 	p := &OpenCodeProvider{}
 	// We only verify it doesn't panic; the tmux command will error in CI.
 	_ = p.SendWakeUp("test-session", "build", false)

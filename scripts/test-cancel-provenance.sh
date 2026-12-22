@@ -35,7 +35,8 @@
 # repo dir. The worker and the build role run a stub agent that prints the ❯
 # the injection guard needs and appends a heartbeat line per second to
 # $REPO/beats/<window>.beat — the file-mutation observable. No real AI CLI is
-# ever launched.
+# ever launched. Section 6's stub runs under scripts/lib/agent-standin.py so the
+# pane's foreground is not a shell (MUX-262).
 #
 # REQUIRES: installed muxcode >= v0.1.0 built from this tree, and tmux. Run
 # ./build.sh first — this tests the INSTALLED binary. Section 6 waits up to
@@ -74,6 +75,7 @@ export BUS_SESSION="cancel-prov-test-$$"
 BD="" # resolved once the scratch HOME is exported
 WORK="/tmp/cancel-prov-work-$$"
 REPO="$WORK/repo"
+STANDIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/agent-standin.py"
 BEATS="$REPO/beats"
 mkdir -p "$REPO" "$BEATS"
 cd "$WORK" || { echo "  FAIL  cannot cd to scratch dir $WORK"; exit 1; }
@@ -337,8 +339,8 @@ check "the exit 1 notice claims no detected errors" bash -c "! AGENT_ROLE=edit '
 
 # --- 6. A pane scrape is never a response ----------------------------------
 echo "--- 6. idle rescue sends a non-answer (waits up to ~150s)"
-tmux new-window -d -t "$BUS_SESSION" -n build "$WORK/stub-agent"
-tmux split-window -h -d -t "$BUS_SESSION:build" "$WORK/stub-agent"
+tmux new-window -d -t "$BUS_SESSION" -n build "python3 '$STANDIN' run '$WORK/stub-agent'"
+tmux split-window -h -d -t "$BUS_SESSION:build" "python3 '$STANDIN' run '$WORK/stub-agent'"
 check "build window shows an idle stub agent" wait_until 20 bash -c "tmux capture-pane -p -t '$BUS_SESSION:build.1' | grep -q '❯'"
 SEND_OUT="$(as_agent edit send build build "compile the rescue fixture" --track 2>&1)"
 TASK="$(printf '%s' "$SEND_OUT" | grep -o 'Tracking task [^ ]*' | awk '{print $3}')"

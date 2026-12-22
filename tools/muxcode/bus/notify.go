@@ -145,14 +145,23 @@ func truncRunes(s string, max int) string {
 // payload preview. For a small handful, combines compact per-message summaries
 // so the agent can triage inline. For many messages it degrades to a short,
 // fixed wake-up (no subject concatenation) that is bounded in length.
+//
+// Every form is shell-inert (MUX-262): each message-derived field passes
+// through shellInert and the fixed text uses only its allowed characters, so
+// text that lands in a shell rather than a composer is one command named "New"
+// or "You" that does not exist. The forms are
+//
+//	New message from <from>, <type>:<action>: <payload, 80 runes>
+//	You have N new messages: <from>/<action>: <payload, 50 runes> - <from>/<action>: …
+//	You have N new messages. Run: muxcode inbox
 func BuildCombinedNotification(msgs []Message) string {
 	if len(msgs) == 0 {
 		return "You have new messages"
 	}
 	if len(msgs) == 1 {
 		m := msgs[0]
-		return fmt.Sprintf("New message from %s [%s:%s]: %s",
-			m.From, m.Type, m.Action, truncRunes(m.Payload, 80))
+		return fmt.Sprintf("New message from %s, %s:%s: %s",
+			shellInert(m.From), shellInert(m.Type), shellInert(m.Action), truncRunes(shellInert(m.Payload), 80))
 	}
 
 	// Many messages — short fixed wake-up. Enumerating every subject produces a
@@ -167,7 +176,7 @@ func BuildCombinedNotification(msgs []Message) string {
 	totalLen := 0
 	shown := 0
 	for _, m := range msgs {
-		part := fmt.Sprintf("[%s>%s] %s", m.From, m.Action, truncRunes(m.Payload, 50))
+		part := fmt.Sprintf("%s/%s: %s", shellInert(m.From), shellInert(m.Action), truncRunes(shellInert(m.Payload), 50))
 		if totalLen+len(part) > notifyMaxLen && shown > 0 {
 			// Cap reached — show "and N more"
 			remaining := len(msgs) - shown
@@ -175,10 +184,10 @@ func BuildCombinedNotification(msgs []Message) string {
 			break
 		}
 		parts = append(parts, part)
-		totalLen += len(part) + 3 // " | " separator
+		totalLen += len(part) + 3 // " - " separator
 		shown++
 	}
-	return fmt.Sprintf("You have %d new messages: %s", len(msgs), strings.Join(parts, " | "))
+	return fmt.Sprintf("You have %d new messages: %s", len(msgs), strings.Join(parts, " - "))
 }
 
 // Non-hook providers (OpenCode/Codex) cannot run `muxcode inbox`, so their
@@ -218,10 +227,13 @@ func BoundWakeUpBatch(msgs []Message) []Message {
 
 // ownWakeUpPatterns match every string BuildCombinedNotification can produce:
 // the single-message form, and the "You have ..." family (empty, hard-capped,
-// and enumerated — the last wraps its "[from>action] ..." subjects in the same
+// and enumerated — the last wraps its "from/action: ..." subjects in the same
 // prefix). Keep these in lockstep with BuildCombinedNotification: a wake-up
-// shape no pattern here matches is one that can deadlock a focused pane.
+// shape no pattern here matches is one that can deadlock a focused pane. The
+// bracketed single form predates MUX-262 and stays recognised, so residue
+// parked by a daemon running the older binary is still cleared.
 var ownWakeUpPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^New message from \S+, \S+:\S+: `),
 	regexp.MustCompile(`^New message from \S+ \[`),
 	regexp.MustCompile(`^You have (\d+ )?new messages?`),
 }
@@ -930,6 +942,14 @@ func notifySendKeys(session, role string) error {
 // how the first character goes missing or lands appended to composer residue.
 // This runs only for agents at their prompt (the daemon's idle paths and
 // force-deliver), so Escape never interrupts generation.
+//
+// The pane is checked at every step (MUX-262): before any key, the guard and
+// claudeComposerDrawn — no typing until the agent's own composer is drawn —
+// then paneStillAgent before the first key, after the preamble, before the
+// Enter, and around each dropped-Enter retry. The Escape is what closes a trust
+// dialog drawn after the first check and lets Claude exit to the shell. What is
+// typed is shellInert(text): every caller passes a summary or
+// InboxPointerSentence, both already inert, so this only guarantees it.
 func SendWakeUpWithText(session, role string, provider Provider, text string, force bool) error {
 	if !provider.SelfPollsInbox() {
 		// Listenerless providers build their own injection from inbox content
@@ -940,6 +960,15 @@ func SendWakeUpWithText(session, role string, provider Provider, text string, fo
 	if _, err := captureInjectionTarget(session, target, role); err != nil {
 		return err
 	}
+	if err := claudeComposerDrawn(session, target, role); err != nil {
+		return err
+	}
+	guard := func(stage string) func() error {
+		return func() error { return paneStillAgent(session, target, role, stage) }
+	}
+	if err := guard("before first key")(); err != nil {
+		return err
+	}
 
 	if err := TmuxDismissOverlay(target); err != nil {
 		return fmt.Errorf("dismiss overlay for %s: %w", role, err)
@@ -948,58 +977,94 @@ func SendWakeUpWithText(session, role string, provider Provider, text string, fo
 		return fmt.Errorf("clear input for %s: %w", role, err)
 	}
 	time.Sleep(100 * time.Millisecond)
+	if err := guard("after preamble")(); err != nil {
+		return err
+	}
 
 	// TmuxSendLiteral carries both -l (key-name interpretation) and the --
 	// separator — -l alone still fails on a dash-leading payload (MUX-104).
-	if err := TmuxSendLiteral(target, text); err != nil {
+	if err := TmuxSendLiteral(target, shellInert(text)); err != nil {
 		fmt.Fprintf(os.Stderr, "  [notify] send-keys text for %s failed: %v\n", role, err)
 		return err
 	}
 	// 200ms delay gives Claude Code's TUI time to register the text
 	time.Sleep(200 * time.Millisecond)
+	if err := guard("before Enter")(); err != nil {
+		return err
+	}
 	// Send Enter separately (not literal — Enter is a tmux key name)
 	if err := TmuxSendKeys(target, "Enter"); err != nil {
 		fmt.Fprintf(os.Stderr, "  [notify] send-keys Enter for %s failed: %v\n", role, err)
 		return err
 	}
 
-	// Verify the Enter actually submitted the text. Claude Code's TUI can drop
-	// the Enter keystroke when it lands in the same redraw window as the
-	// preceding literal text, leaving the message parked unsent in the input
-	// buffer — the agent then looks idle-with-pending-input and never processes
-	// the message until a manual restart. Re-check the pane and re-send Enter if
-	// the text is still parked. Submitting an empty prompt is a no-op, so a
-	// redundant Enter (text already submitted) is harmless.
-	verifyEnterDelivery(target)
-
-	return nil
+	// A dropped Enter leaves the text parked: re-send it, guarded like the first.
+	return verifyEnterDelivery(target, guard("Enter retry"))
 }
 
 // verifyEnterDelivery re-checks the pane after a wake-up injection and re-sends
 // Enter if the injected text is still parked at the prompt (dropped-Enter race).
-// Best-effort and bounded: on capture failure it returns immediately and relies
-// on the 15s notifyRetryInterval safety net.
+// Claude Code's TUI can drop an Enter that lands in the same redraw window as
+// the text before it, and the agent then idles with the message unsent.
+// Best-effort and bounded: on capture failure it returns nil and relies on the
+// 15s notifyRetryInterval safety net; submitting an empty prompt is a no-op, so
+// a redundant Enter is harmless.
 //
 // Uses a wide (200-line) capture and inspects only the LIVE composer line (the
 // last ❯ prompt in the pane). A narrow 8-line capture can miss the composer when
 // an overlay (feedback survey) inflates the layout, and a naive any-line scan
 // would false-positive on stale "❯ <submitted text>" scrollback. If the composer
 // is still occupied across retries, an overlay is likely re-eating the Enter, so
-// each retry re-dismisses with Escape before re-sending Enter.
-func verifyEnterDelivery(target string) {
+// each retry re-dismisses with Escape (TmuxDismissOverlay, so the Enter is not
+// fused into Meta-Enter, MUX-163) before re-sending Enter.
+//
+// A non-nil guard runs before each retry's Escape and again before its Enter
+// (MUX-262): the retry's Escape can end an agent just as the first one could,
+// and an agent that exited after the first Enter must not have its parked text
+// submitted to the shell. Its error is returned, so the caller does not record
+// a delivery.
+func verifyEnterDelivery(target string, guard func() error) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		time.Sleep(250 * time.Millisecond)
 		content, err := TmuxCapturePaneLines(target, 200)
 		if err != nil {
-			return // can't verify — rely on notifyRetryInterval retry
+			return nil
 		}
 		if !composerHasText(content) {
-			return // text was submitted — done
+			return nil
 		}
-		// Still parked — re-submit through the shared absorbed-Enter helper, so
-		// the re-sent Enter is not fused into Meta-Enter (MUX-163).
-		TmuxResubmitEnter(target)
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
+		_ = TmuxDismissOverlay(target)
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
+		_ = TmuxSendKeys(target, "Enter")
 	}
+	return nil
+}
+
+// ResubmitParkedWakeUp re-submits role's composer whose Enter was dropped or
+// eaten by an overlay — the daemon's parked-input watchdog. It dismisses the
+// overlay through TmuxDismissOverlay, so the re-sent Enter is not fused into a
+// Meta-Enter chord (MUX-163), then sends Enter, with paneStillAgent before each
+// step (MUX-262): parked text must never be submitted to a shell the agent left
+// behind. A refusal is returned, and nothing was re-submitted.
+func ResubmitParkedWakeUp(session, role string) error {
+	target := PaneTarget(session, role)
+	if err := paneStillAgent(session, target, role, "parked resubmit"); err != nil {
+		return err
+	}
+	_ = TmuxDismissOverlay(target)
+	if err := paneStillAgent(session, target, role, "parked resubmit"); err != nil {
+		return err
+	}
+	return TmuxSendKeys(target, "Enter")
 }
 
 // composerHasText reports whether the LIVE input composer holds text, by

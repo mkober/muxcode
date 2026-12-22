@@ -36,6 +36,9 @@
 #      trusted it is relaunched once in the same pane, meets no dialog, and
 #      is verified started (agent-recovered)
 #
+# The fake claude runs under scripts/lib/agent-standin.py so the pane's
+# foreground is not a shell (MUX-262).
+#
 # A coverage floor keeps a skipped section from reporting green.
 # Requires go, tmux, jq, git, perl. ~90 s.
 #
@@ -184,7 +187,8 @@ dialogs_drawn() { [ "$(grep -cxF dialog "$REC/$1.state" 2>/dev/null)" -eq "$2" ]
 typed_into_dialog() { [ -s "$REC/$1.dialog-input" ]; }
 composer_got() { grep -qF -- "$2" "$REC/$1.composer-input" 2>/dev/null; }
 type_in() { tmux send-keys -t "$SESSION:$1.1" -l -- "$2"; sleep 0.1; tmux send-keys -t "$SESSION:$1.1" Enter; }
-launch_fake() { type_in "$1" "${2:+FAKE_FOOTER='$2' }$FAKE agent launch $1"; }
+STANDIN="$REPO/scripts/lib/agent-standin.py"
+launch_fake() { type_in "$1" "${2:+FAKE_FOOTER='$2' }python3 '$STANDIN' run $FAKE agent launch $1"; }
 ping_role() { BUS_ROLE=edit "$MUX" send "$1" ping "MUX-261 ping for $1" >/dev/null 2>&1; }
 auto_accept() { "$MUX" launch --auto-accept "$SESSION" "$@" >/dev/null 2>&1; }
 alive() { "$MUX" agent-health --check "$1"; }
@@ -267,7 +271,7 @@ check "R: commit reads alive after the relaunch" alive commit
 
 # muxcode:control W: negative control for B — an idle composer takes the deliver the dialog refused
 echo "-- W: negative control, idle composer"
-type_in run "$FAKE agent launch run"
+launch_fake run
 wait_for 5 "W: the fake drew the dialog" state_has run dialog
 tmux send-keys -t "$SESSION:run.1" Down
 sleep 0.3
@@ -281,7 +285,7 @@ wait_for 5 "W: deliver --force typed the notification into the composer" compose
 # ── P: the "pre-approves N tool permissions" variant is a trust prompt ─
 echo "-- P: pre-approves variant"
 ping_role api
-type_in api "FAKE_PREAPPROVES=1 $FAKE agent launch api"
+type_in api "FAKE_PREAPPROVES=1 python3 '$STANDIN' run $FAKE agent launch api"
 wait_for 5 "P: the fake drew the pre-approves dialog" state_has api dialog
 auto_accept api
 check "P: AutoAccept logged trust-prompt for api" has_row trust-prompt api
