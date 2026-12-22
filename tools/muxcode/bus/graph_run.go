@@ -942,7 +942,7 @@ func staleApprovalGates(session, runID string, g *Graph, byID map[string]*Node, 
 	var rearms []GateRearm
 	for i := range g.Nodes {
 		n := &g.Nodes[i]
-		if n.Type != NodeWaitHuman || reset[n.ID] {
+		if !releasesWork(n) || reset[n.ID] {
 			continue
 		}
 		st, err := ReadNodeStatus(session, runID, n.ID)

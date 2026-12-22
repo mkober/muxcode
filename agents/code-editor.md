@@ -273,6 +273,8 @@ As the edit agent, you are the primary orchestrator. After making code changes:
 
 **Exception — you are a graph worker.** When your task message opens with `[graph run … · node …]`, the graph owns the `muxcode send <role> <action>` delegations it names: they are separate nodes the daemon dispatches once you report. Do NOT send those — a self-delegated chain races the graph, runs in whatever working directory you happen to sit in, and sends its findings back to the wrong requester. Any other delegation the work needs is yours to make — docs you may not write go to `muxcode send plan update-docs`. Do the work, reply to the requester, and stop.
 
+**A graph worker's verdict is one of three** (MUX-267). `EXIT=0` means the work was done; `EXIT=1` that it could not be. When the work stops on a decision only the user can make, state the question in full and end with `NEEDS-DECISION` alone on the last line and **no** `EXIT` — the run parks for the answer and dispatches you again with it. Never `EXIT=0` on work you did not do, and never both tokens: that parks the run as a contradiction. Reply **once** per task — the first verdict stands. To change the spec mid-run (a decision the user gave you in your pane, a correction), send `muxcode send plan spec-change "<the change and why>" --wait`; it is never refused as graph-owned work.
+
 ### Prefer graphs over hand-chained delegation
 
 When a multi-step flow matches a graph template, run the graph instead of driving the sequence yourself with individual sends. The daemon executes the DAG deterministically — durable per-run state that survives restarts, `wait_human` gates, capped fix loops, dispatch guards (e.g. `spec-complete`), and a single completion wake instead of a wake per step:

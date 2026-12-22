@@ -1499,6 +1499,92 @@ between the write and the commit is allowed, since D1 lets the write through.
 a step after the run's last commit writes nothing to the checkout. Verified end to end by
 [`test-graph-doc-writes-committed`](integration-tests.md#test-graph-doc-writes-committed).
 
+#### A worker can ask (MUX-267)
+
+A spawn worker that stops on a decision only the user can make ends its reply with `NEEDS-DECISION`
+and no `EXIT` token. The node records `needs-decision`, an outcome of its own: the run parks for an
+answer, and build, test, review and the fix loop do not start
+([MUX-267](requirements/completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md);
+`bus/graph_decision.go`). CLI: [`muxcode graph`](agent-bus.md#worker-questions-holds-and-verdicts-mux-267).
+
+**Decision gates.** `"answers_for": "<spawn node>"` on a `wait_human` node makes it a decision gate.
+
+| Rule | Detail |
+|------|--------|
+| What `Validate` requires | The node is `wait_human` and `never_auto_approve`, the named node is a spawn node, and an edge `<asker> -[needs-decision]-> <gate>` exists |
+| What its approval is | An answer, not a release of work (`releasesWork`, `bus/graph.go`): it does not end another gate's territory and releases no mutation, so a commit or tracker write behind it still needs its own gate |
+| What it shows | The asker's question, quoted, with the file holding the full reply and the command that answers it |
+| An approval with no answer | Refused at the command (`ErrAnswerRequired`); one that reaches the daemon anyway is spent and the gate waits (`graph-decision-unanswered`) |
+
+**The roads in 50, 55 and 57.**
+
+| Road | Cap | Notes |
+|------|-----|-------|
+| `implement -[needs-decision]-> decision-gate -> decision-record -> refresh -> implement` | 5 | `decision-record` is a plan node (`record-decision`) that writes the question and answer under the active spec's `### Decisions`. It goes to `refresh`, the freshness check, not straight to `implement`: only `refresh` may enter `implement` (MUX-166), and the wait for a person can outlast the base. The answer is kept either way: `implement` is then dispatched again with `THE USER ANSWERED YOUR QUESTION …` appended to its task |
+| `decision-record -[failure]-> decision-gate` | 2 | An answer plan could not record is asked for again |
+| `fix -[needs-decision]-> fix-decision-gate -> fix-decision-record -> fix` | as above | Two gates per template, so the answer loops back to the node that asked. `fix-decision-record` returns straight to `fix`, with no freshness check between |
+| `review -[docs-only]-> docs-fix -> review` | 3, on `review -[docs-only]-> docs-fix`; the edge back is uncapped | `docs-fix` is a plan node. A review whose findings only a change under `docs/` can clear never reaches the fix worker and spends no fix attempt |
+| `docs-fix -[failure]-> fix` | — | A docs fix plan could not make goes to the fix worker with plan's report |
+| `fix -[failure]-> fix-stuck-gate -> fix` | 2, on `fix -[failure]-> fix-stuck-gate`; the edge back is uncapped | `fix-stuck-gate` is `never_auto_approve`. A fix worker that reports it cannot act parks the run; it does not fail it |
+
+Every cap above is reset with the per-spec, per-defect and per-story loops. The docs-only and
+fix-stuck caps sit on the edge entering the loop, not the edge returning from it: a capped success
+edge out of a non-worker node is a re-entry root for the freshness rule (`validateFreshness`,
+MUX-166), which would then require a freshness check in front of it.
+
+**No live edge: the decision hold.** A `needs-decision` outcome with no edge for it, or with that
+edge's cap spent, parks the node on a decision hold (`parkOnDecision`). It is never auto-approved and
+is released only by an answer, which dispatches the node again. It never takes the success edge and
+never fails the run. Edit gets one `graph-approval` request and the run's parked tracker notice is
+posted.
+
+**The first verdict stands.** The first reply to a worker's seed fixes its outcome. `MarkResponded`
+(`bus/delivery.go`) overwrites the seed's `ResponseID` on every reply, and the executor used to read
+it, so the last reply decided.
+
+| A later reply to the same seed | What happens |
+|--------------------------------|--------------|
+| Agrees with the recorded verdict | Logged `graph-reply-after-verdict` and ignored |
+| Disagrees, before the node is harvested | The node records `unknown`, naming both replies |
+| Disagrees, after harvest | The recorded outcome is not rewritten — the run may have acted on it. The whole run parks at a verdict-conflict hold and dispatches nothing until a person confirms the first verdict stands (`graph-reply-conflict`, then `graph-verdict-conflict-released`) |
+
+**Late replies are judged from durable state each tick.** At harvest the run records each worker's
+first verdict and the replies already judged (`verdicts/<seed>.json` under the run's directory).
+
+| Step | Rule |
+|------|------|
+| Writing the record | Written before the harvest acts. A record that cannot be written stops the harvest until the next tick (`graph-verdict-record-failed`); an unreadable one is set aside (`graph-verdict-record-corrupt`) |
+| Judging | Every tick, each reply in the bus log not yet judged is compared with the first verdict. It is marked judged only once its hold is in place |
+| A reply owed a judgement | While its hold could not be written, or the delivery status names a reply the log does not hold yet, the run dispatches nothing |
+
+**Holds carry an id.** An unverified, decision or verdict-conflict hold carries a hold id in its
+pending marker, and its notice to edit goes out under that id.
+
+| Rule | Detail |
+|------|--------|
+| An approval names its hold | An approval of an earlier hold of the node releases nothing and is discarded (`graph-stale-approval-discarded`) |
+| The notice is delivered until edit's bus holds it | A failed send is retried every tick and logged once (`graph-hold-notice-failed`); it is never sent twice |
+| A release that carries an answer (decision hold, `--redo`) | The answer is stored and the node re-armed before the approval is consumed. A write that fails keeps the approval for the next tick, so the node is never dispatched without its answer |
+| The answer in the audit row | `graph-gate-answered` carries it scrubbed (`ScrubPII`), since rotation keeps the row; the approval marker keeps the answer as given, for the worker |
+| A hold also records the node's visit | A pending marker from an earlier visit (the node was re-armed since), or one whose hold id a release recorded as consumed (`<node>.released` under the run's approvals), is stale: cleared and never shown (`graph-stale-hold-cleared`). A failed cleanup therefore neither hides the worker's next question nor answers it with the old grant. The visit rule applies only to a hold on one pass of a node (decision, unverified, decision gate): a verdict-conflict hold parks the whole run and is retired only by its recorded release (`<node>.released`), never by a loop re-arming its node |
+| A node status that cannot be read | Proves nothing: the hold stands, and raising a hold or a decision gate's marker waits for a readable status, retried next tick |
+| A failed read is never a release | If the executor cannot read or parse any pending marker of a run — it may be a verdict-conflict hold — the run dispatches nothing until it reads again (`graph-hold-unreadable`). The people-facing hold listing just leaves that marker out |
+| A verdict-conflict approval | Validated (hold id, audit) and consumed before the run moves on. A contradiction added to a held node gets a new hold id, so an earlier approval does not cover it |
+| A decision gate (`answers_for`) | Carries its hold id and notice in its pending marker. If the marker cannot be written the gate stays ready and is retried each tick — an ordinary gate's marker stays informational — and its question is delivered to edit like a hold's notice |
+
+**The unverified hold on a spawn or map node.** Its prompt quotes the head of the worker's reply and
+names the file holding all of it (`replies/<node>.md` under the run's directory). It offers two
+choices: accept the result, or `--redo` to dispatch the node again. It sends edit a `graph-approval`
+request and posts the run's parked tracker notice; before MUX-267 it did only the first.
+
+**Spec changes from inside a run.** A run's worker may not write `docs/`, and
+`CheckGraphNodeAuthority` refuses its request to any plan action the run owns as a node.
+`muxcode send plan spec-change "<change and why>"` is the road beside that: it is never refused by
+that check, `stampMessageOrigin` stamps it as the run's, and a refused send to plan names it.
+
+Verified end to end by
+[`test-graph-needs-decision`](integration-tests.md#test-graph-needs-decision).
+
 #### Node time limits
 
 A `send` node is dispatched as a tracked task, and a tracked task has a clock: the node's

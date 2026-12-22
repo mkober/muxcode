@@ -70,6 +70,7 @@ var builtinGraphJSON = map[string]string{
     {"id": "close-verify", "type": "send", "role": "plan", "action": "verify-spec", "message": "The active spec's close-out was refused and an acceptance worker has worked the open items. Check off every acceptance criterion and phase step its report below shows met, naming every item that stays open — the close-out is retried next. If the report names a handoff or decision file, read that file and record what it carries. ACCEPTANCE WORKER REPORT: ${output:criteria}"},
     {"id": "final-gate", "type": "wait_human", "message": "All phases complete and the spec closed out (status Complete, moved to completed/, backlog.md updated) — approve committing the close-out with any acceptance work it needed, pushing the branch and creating the PR"},
     {"id": "push-pr", "type": "send", "role": "commit", "action": "commit", "message": "Stage and commit the spec close-out (the move to docs/requirements/completed/ and the backlog.md update) together with any uncommitted work the close-out's acceptance worker left — ` + ownWritesReport + ` — then push the branch and create a PR titled exactly \"${spec_title}\" covering every phase of the spec. If the closed-out spec has a **Tracking:** line naming a GitHub issue, put Closes #<that issue number> on its own line in the PR body so the issue links to the PR and closes on merge"},
+    ` + storyWorkNodes("") + `,
     ` + unverifiedStepGate("create-branch", "refresh") + `,
     ` + unverifiedStepGate("commit", "tracker-phase-done") + `,
     ` + unverifiedStepGate("push-pr", "tracker-pr-opened") + `
@@ -98,6 +99,7 @@ var builtinGraphJSON = map[string]string{
     {"from": "fix", "to": "build", "max_iterations": 3},
     {"from": "review", "to": "update-spec"},
     {"from": "review", "to": "fix", "outcome": "failure"},
+    ` + storyWorkEdges() + `,
     {"from": "update-spec", "to": "phase-check"},
     {"from": "phase-check", "to": "phase-gate"},
     {"from": "phase-check", "to": "stuck-gate", "outcome": "failure"},
@@ -106,8 +108,8 @@ var builtinGraphJSON = map[string]string{
     ` + trackerStageEdges("tracker-phase-done", "loop-check") + `,
     {"from": "commit", "to": "stuck-gate", "outcome": "failure"},
     ` + unverifiedStepEdges("commit", "tracker-phase-done") + `,
-    {"from": "stuck-gate", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh"]},
-    {"from": "loop-check", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh"]},
+    {"from": "stuck-gate", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh", ` + storyWorkLoops + `]},
+    {"from": "loop-check", "to": "refresh", "max_iterations_from_spec": true, "resets_iterations": ["fix->build", "sync->refresh", "sync-conflict->refresh", ` + storyWorkLoops + `]},
     {"from": "loop-check", "to": "close-spec", "outcome": "failure"},
     {"from": "close-spec", "to": "final-gate"},
     {"from": "close-spec", "to": "criteria", "outcome": "failure", "max_iterations": 2},
@@ -157,6 +159,7 @@ var builtinGraphJSON = map[string]string{
     {"id": "ship-gate", "type": "wait_human", "message": "Defect fixed, reviewed, green and closed out on the working tree: ${output:close-spec} — approve shipping it unattended: create its branch, commit, rebase onto origin/main, push and open the PR; fix, push and reply to any CI failure or review comment; then, once CI is green with no unresolved comments, merge the PR, delete the branch, update main and move on to the next defect"},
     {"id": "ship", "type": "send", "role": "commit", "action": "commit", "message": "Ship the closed-out defect the active spec names (muxcode spec get): create and switch to a branch named after the spec's filename without .md (its <id>-<slug>), carrying every uncommitted change — if that branch already exists, switch to it. Stage and commit everything uncommitted, the fix and the spec close-out together, with a subject of the spec's id and title (nothing uncommitted = skip the commit). ` + ownWritesReport + ` Fetch origin and rebase the branch onto origin/main; on a conflict run git rebase --abort, report the conflicting files and exit non-zero — never resolve a conflict yourself. Push the branch and create a PR titled exactly '<id> <spec title>' — if the spec has a **Tracking:** line naming a GitHub issue, put Closes #<that issue number> on its own line in the PR body. If a PR already exists for the branch, report it instead of creating another. Report the branch, commit sha, PR number and URL"},
     {"id": "ship-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "Shipping the defect failed, or finished with nothing proving it succeeded: ${output:ship} — check the branch, origin and the PR by hand and resolve it (a rebase conflict, a push or PR failure), then approve retrying the commit, rebase, push and PR — the retry switches to an existing branch, skips an empty commit and reports an existing PR — or cancel the run"},
+    ` + storyWorkNodes("") + `,
     ` + unverifiedStepGate("to-main", "select") + `,
     ` + unverifiedStepGate("pr-push", "pr-reply") + `,
     ` + unverifiedStepGate("merge", "select") + `,
@@ -193,6 +196,7 @@ var builtinGraphJSON = map[string]string{
     {"from": "fix", "to": "build", "max_iterations": 10},
     {"from": "review", "to": "update-spec"},
     {"from": "review", "to": "fix", "outcome": "failure"},
+    ` + storyWorkEdges() + `,
     {"from": "update-spec", "to": "phases-left"},
     {"from": "update-spec", "to": "phases-left", "outcome": "failure"},
     {"from": "update-spec", "to": "phases-left", "outcome": "unknown"},
@@ -277,6 +281,7 @@ var builtinGraphJSON = map[string]string{
     {"id": "ci-green", "type": "condition", "conditions": {"output_token": "CI-GREEN"}},
     ` + prReviewReadNodesJSON + `,
     ` + storyFreshnessNodes("pr-", "This story's PR branch") + `,
+    ` + storyWorkNodes(" — the story then goes on to commit, push its PR branch and merge the PR as the run would have") + `,
     ` + unverifiedStepGate("to-main", "select") + `,
     ` + unverifiedStepGate("adopt-branch", "draft") + `,
     ` + unverifiedStepGate("create-branch", "draft") + `,
@@ -327,6 +332,7 @@ var builtinGraphJSON = map[string]string{
     {"from": "fix", "to": "build", "max_iterations": 10},
     {"from": "review", "to": "update-spec"},
     {"from": "review", "to": "fix", "outcome": "failure"},
+    ` + storyWorkEdges() + `,
     {"from": "update-spec", "to": "tracker-phases-done"},
     {"from": "update-spec", "to": "tracker-phases-done", "outcome": "failure"},
     {"from": "update-spec", "to": "tracker-phases-done", "outcome": "unknown"},
@@ -809,7 +815,7 @@ func unverifiedStepGate(step, next string) string {
 // the backlog (MUX-259 review). The budget is the backlog cap on
 // activated -> issue-started, which every started defect crosses exactly once
 // and nothing resets.
-const nextDefectEdgeAttrs = `"max_iterations_from_backlog": true, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch"], "clears_outputs": ["criteria"]`
+const nextDefectEdgeAttrs = `"max_iterations_from_backlog": true, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch", ` + storyWorkLoops + `], "clears_outputs": ["criteria"]`
 
 // unverifiedStepEdges routes step's unknown outcome to its hold, and the hold
 // to next.
@@ -817,6 +823,78 @@ func unverifiedStepEdges(step, next string) string {
 	return `{"from": "` + step + `", "to": "` + step + `-unverified", "outcome": "unknown"},
     {"from": "` + step + `-unverified", "to": "` + next + `"}`
 }
+
+// decisionNodes are a spawn node's decision gate and the plan node that writes
+// the user's answer into the active spec before the node runs again (MUX-267).
+// The gate shows the worker's question (decisionGatePrompt) and is released
+// only by an answer, never by auto-approval.
+func decisionNodes(asker, gate, record string) string {
+	return `{"id": "` + gate + `", "type": "wait_human", "never_auto_approve": true, "answers_for": "` + asker + `", "message": "The run is parked on a question from its ` + asker + ` worker."},
+    {"id": "` + record + `", "type": "send", "role": "plan", "action": "record-decision", "message": "Record the user's decision below in the active requirements spec (muxcode spec get), under a ### Decisions heading — add one under ## Requirements if the spec has none: the question, the answer, who gave it, and that it was given at this run's gate ` + gate + `. Change nothing else and commit nothing — the run's own commit carries it. Report what you recorded. THE DECISION: ${output:` + gate + `}"}`
+}
+
+// decisionEdges route asker's needs-decision outcome to its gate, the answer to
+// its recording, and the recording on to reentry — the freshness check before
+// implement, which only refresh may enter (MUX-166): the wait for a person can
+// outlast the base the work sat on. The answer is kept for asker, so it reaches
+// the worker whichever way it is re-entered. The cap on the first edge bounds
+// the loop (decision D4); once spent, the node parks on a decision hold rather
+// than failing the run (parkOnDecision). A recording plan could not make
+// returns to the gate, so nothing runs on an unrecorded answer.
+func decisionEdges(asker, gate, record, reentry string) string {
+	return `{"from": "` + asker + `", "to": "` + gate + `", "outcome": "needs-decision", "max_iterations": 5},
+    {"from": "` + gate + `", "to": "` + record + `"},
+    {"from": "` + record + `", "to": "` + reentry + `"},
+    {"from": "` + record + `", "to": "` + gate + `", "outcome": "failure", "max_iterations": 2}`
+}
+
+// docsFixNodeJSON is the plan node that clears a review's docs-only findings
+// (decision D5) — work the fix worker may not do, since it cannot write docs/.
+const docsFixNodeJSON = `{"id": "docs-fix", "type": "send", "role": "plan", "action": "docs-fix", "message": "The review's findings can be cleared only by a change under docs/ — every one it tags docs-only. Make exactly those changes: bring the active requirements spec (muxcode spec get), or the doc a finding names, in line with the code, and record any decision the review says is missing with where it came from. Change no code and commit nothing — the run's own commit carries it. Report each finding and what you changed. THE REVIEW: ${output:review}"}`
+
+// docsFixEdges send a docs-only review to plan and back to review, outside the
+// fix loop's count; a docs fix plan could not make goes to the fix worker with
+// plan's report. The cap sits on the edge into the loop, not the edge back to
+// review: a capped success edge from a non-worker is a loop re-entry the
+// freshness rule (validateFreshness, MUX-166) would root a search at.
+const docsFixEdges = `{"from": "review", "to": "docs-fix", "outcome": "docs-only", "max_iterations": 3},
+    {"from": "docs-fix", "to": "review"},
+    {"from": "docs-fix", "to": "fix", "outcome": "failure"}`
+
+// fixStuckGate parks a fix worker that reported it could not act, instead of
+// failing the run on fix's missing failure edge (MUX-267). after names what an
+// approval releases beyond the fix, where the gate's territory reaches a
+// mutation.
+func fixStuckGate(after string) string {
+	return `{"id": "fix-stuck-gate", "type": "wait_human", "never_auto_approve": true, "message": "The fix worker reported it could not carry out the fix: ${output:fix} — clear what it names (a finding only you or plan can settle, a decision it needs), then approve dispatching the fix again` + after + `, or cancel the run"}`
+}
+
+// fixStuckEdges route a failed fix to its gate and the gate back to fix, capped
+// on the way in for the reason docsFixEdges gives.
+const fixStuckEdges = `{"from": "fix", "to": "fix-stuck-gate", "outcome": "failure", "max_iterations": 2},
+    {"from": "fix-stuck-gate", "to": "fix"}`
+
+// storyWorkNodes are the nodes MUX-267 adds to a story-working template: the
+// decision gates of implement and fix, the docs-only route, and the fix-stuck
+// gate.
+func storyWorkNodes(fixAfter string) string {
+	return decisionNodes("implement", "decision-gate", "decision-record") + `,
+    ` + decisionNodes("fix", "fix-decision-gate", "fix-decision-record") + `,
+    ` + docsFixNodeJSON + `,
+    ` + fixStuckGate(fixAfter)
+}
+
+// storyWorkEdges are storyWorkNodes' edges.
+func storyWorkEdges() string {
+	return decisionEdges("implement", "decision-gate", "decision-record", "refresh") + `,
+    ` + decisionEdges("fix", "fix-decision-gate", "fix-decision-record", "fix") + `,
+    ` + docsFixEdges + `,
+    ` + fixStuckEdges
+}
+
+// storyWorkLoops are storyWorkEdges' capped loops, reset whenever a loop starts
+// its next spec or story, so each gets the whole budget.
+const storyWorkLoops = `"implement->decision-gate", "fix->fix-decision-gate", "decision-record->decision-gate", "fix-decision-record->fix-decision-gate", "review->docs-fix", "fix->fix-stuck-gate"`
 
 // cleanTreeCheck opens every branch switch of the epic story loop (Decision 7):
 // git can carry uncommitted files across a switch, which would move one
@@ -919,7 +997,7 @@ const storyBudget = "30"
 // clearing the acceptance report one story leaves. A resetting edge must carry
 // a cap of its own; the stories a run starts are bounded by storyBudget.
 func storyLoopNextEdges() string {
-	const loop = `"max_iterations": ` + storyBudget + `, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch", "merge-stuck-gate->merge"], "clears_outputs": ["criteria"]`
+	const loop = `"max_iterations": ` + storyBudget + `, "resets_iterations": ["fix->build", "phases-left->refresh", "sync->refresh", "sync-conflict->refresh", "close-spec->criteria", "ship-stuck-gate->ship", "pr-sync->pr-refresh", "pr-sync-conflict->pr-refresh", "pr-fix->pr-build", "pr-reply->ci-watch", "merge-stuck-gate->merge", ` + storyWorkLoops + `], "clears_outputs": ["criteria"]`
 	return `{"from": "tracker-done", "to": "select", ` + loop + `},
     {"from": "tracker-done", "to": "select", "outcome": "failure", ` + loop + `},
     {"from": "tracker-done", "to": "select", "outcome": "unknown", ` + loop + `}`

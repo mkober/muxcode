@@ -121,7 +121,7 @@ were built in the run's second pass, after they were decided on 2026-12-22.
 
 - [MUX-241](../completed/MUX-241-no-watchdog-recovers-a-frozen-but-alive-agent.md) — the watchdog
 - [MUX-240](../completed/MUX-240-idle-task-rescue-acts-on-a-role-with-live-background-work.md), [MUX-253](../completed/MUX-253-idle-rescue-times-out-an-agent-waiting-on-a-background-shell.md) — `LiveBackgroundWork`
-- [MUX-267](../backlog/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker whose request is lost mid-run has no way to say so
+- [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker whose request is lost mid-run has no way to say so
 
 ## Implementation
 

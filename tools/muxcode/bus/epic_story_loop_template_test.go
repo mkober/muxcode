@@ -65,7 +65,7 @@ func TestEpicStoryLoopTemplate(t *testing.T) {
 		}
 	}
 	sort.Strings(hold)
-	if want := "adopt-branch-unverified,create-branch-unverified,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,switch-gate,sync-conflict,to-main-unverified"; strings.Join(hold, ",") != want {
+	if want := "adopt-branch-unverified,create-branch-unverified,decision-gate,fix-decision-gate,fix-stuck-gate,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,switch-gate,sync-conflict,to-main-unverified"; strings.Join(hold, ",") != want {
 		t.Errorf("never_auto_approve gates %v, want exactly %s", hold, want)
 	}
 

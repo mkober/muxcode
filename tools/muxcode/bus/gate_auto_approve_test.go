@@ -292,7 +292,9 @@ func TestAutoApprovedRunReleasesUnverifiedHold(t *testing.T) {
 }
 
 // The shipped decision: the defect loop may run unattended, and its gates that
-// mean "I resolved this by hand" still wait on a person.
+// mean "I resolved this by hand" still wait on a person — as do its decision
+// gates and fix-stuck-gate (MUX-267): auto-approval cannot answer for the user
+// or unblock a fix only a person can.
 func TestDefectLoopAutoApproval(t *testing.T) {
 	g, _, err := ResolveGraphTemplate("55-defect-backlog-loop")
 	if err != nil {
@@ -306,7 +308,8 @@ func TestDefectLoopAutoApproval(t *testing.T) {
 			continue
 		}
 		manual := strings.HasSuffix(n.ID, "sync-conflict") || n.ID == "ship-stuck-gate" ||
-			n.ID == "to-main-unverified" || n.ID == "pr-push-unverified" || n.ID == "merge-unverified"
+			n.ID == "to-main-unverified" || n.ID == "pr-push-unverified" || n.ID == "merge-unverified" ||
+			n.AnswersFor != "" || n.ID == "fix-stuck-gate"
 		if n.NeverAutoApprove != manual {
 			t.Errorf("gate %q never_auto_approve = %v, want %v", n.ID, n.NeverAutoApprove, manual)
 		}

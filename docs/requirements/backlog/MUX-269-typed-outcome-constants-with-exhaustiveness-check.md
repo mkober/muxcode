@@ -40,7 +40,7 @@ Read from `tools/muxcode` on 2026-12-21:
 
 ### Why it matters
 
-- [MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) adds a fourth outcome,
+- [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) adds a fourth outcome,
   "needs decision". With string outcomes, every place that routes on an outcome must be found by
   reading. A missed one falls into a `default:` or an `else` and takes the success or failure
   road.
@@ -107,7 +107,7 @@ Read from `tools/muxcode` on 2026-12-21:
 
 ### Related
 
-- [MUX-267](./MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — adds an outcome; the first user of this check
+- [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — adds an outcome; the first user of this check
 - [MUX-259](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) — an unproven outcome passing as success
 - [MUX-244](../completed/MUX-244-negative-control-deletion-is-not-checked.md) — control tests; the check's own controls are tagged
 

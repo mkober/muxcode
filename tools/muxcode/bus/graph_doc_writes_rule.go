@@ -10,10 +10,13 @@ import (
 // other action — a read, a tracker write — writes no file unless it says so
 // with writes_docs.
 var docWritingPlanActions = map[string]bool{
-	"update-docs":   true,
-	"verify-spec":   true,
-	"close-spec":    true,
-	"defect-select": true,
+	"update-docs":     true,
+	"verify-spec":     true,
+	"close-spec":      true,
+	"defect-select":   true,
+	"record-decision": true,
+	"docs-fix":        true,
+	SpecChangeAction:  true,
 }
 
 // writesDocs reports whether a node is a plan send that writes the checkout.

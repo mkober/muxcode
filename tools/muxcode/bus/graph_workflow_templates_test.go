@@ -904,6 +904,7 @@ var boundedSendDelegations = map[string]bool{
 	"plan:story-select": true, "plan:story-loop-done": true,
 	"plan:story-read": true, "plan:issue-read": true, "plan:update-docs": true,
 	"plan:jira-write": true, "plan:issue-write": true,
+	"plan:record-decision": true, "plan:docs-fix": true,
 	"deploy:deploy": true, "run:run": true, "watch:watch": true,
 }
 
