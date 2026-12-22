@@ -2,13 +2,13 @@
 # Integration test for the force-respond escalation ladder (MUX-105).
 #
 # Hermetic: a scratch bus session, a scratch tmux session whose role pane
-# is a shell with the Claude idle glyph as PS1 (the MUX-103 pattern that
-# satisfies provider idle detection), and a real scratch daemon running
+# is a stand-in agent drawing the Claude idle glyph (run under
+# scripts/lib/agent-standin.py so its foreground is not a shell, MUX-262), and a real scratch daemon running
 # the ladder. Two daemon phases: first with the ladder disabled (opt-out
 # proof), then enabled (the full ladder walk, the in-flight catch-22, the
 # responding-agent negative control, and the skip-is-not-a-redrive event).
 #
-# Requires installed muxcode >= v0.1.0, which shipped MUX-105 (run ./build.sh first).
+# Requires go and tmux; muxcode is built from this tree.
 set -euo pipefail
 export MUXCODE_CONSUMER_GUARD=0 # agents here are played by reading their inboxes, which no window or listener shows (MUX-145)
 
@@ -26,11 +26,19 @@ SESSION="force-respond-test-$$"
 export BUS_SESSION="$SESSION"
 export AGENT_ROLE=edit BUS_ROLE=edit
 WORK=$(mktemp -d /tmp/force-respond-XXXXXX)
+# The binary under test is this tree's, never the installed one (MUX-262).
+MUX="$WORK/build/muxcode"
+(cd "$(dirname "${BASH_SOURCE[0]}")/../tools/muxcode" && go build -buildvcs=false -o "$MUX" .) || { echo "SKIP: go build muxcode failed"; exit 2; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/scratch-bin.sh"
+scratch_bin_first "$WORK/bin"
 export MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle"
 export MUXCODE_AGENT_CLI=claude MUXCODE_RUN_CLI=claude MUXCODE_TEST_CLI=claude
 export MUXCODE_FORCE_RESPOND_SECS=3
 export MUXCODE_FORCE_RESPOND_RUNG_SECS=3
 export MUXCODE_TMP_CLEANUP_THRESHOLD=0
+# The control's request stays acknowledged and unanswered: the idle rescue
+# (MUX-255) would re-queue it into an un-receipted row, a different state.
+export MUXCODE_IDLE_RESCUE_EXCLUDE=run,test
 BUSDIR="$(muxcode_bus_dir "$MUX" "$SESSION")" || exit 1
 
 DPID=""
@@ -44,12 +52,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+STANDIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/agent-standin.py"
 ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
 events_for() { # role — force-respond lifecycle events, oldest first
   "$MUX" lifecycle show "$SESSION" --source daemon 2>/dev/null |
-    grep -E "force-respond|delivery-gap-skip" | grep -F "$1" || true
+    grep -E "force-respond|delivery-gap-skip" | grep -E "[[:space:]]$1: " || true
 }
 
 echo "=== force-respond escalation integration test (MUX-105) ==="
@@ -61,7 +70,7 @@ tmux split-window -h -t "$SESSION:run"
 tmux new-window -t "$SESSION" -n test
 tmux split-window -h -t "$SESSION:test"
 for w in run test; do
-  tmux send-keys -t "$SESSION:$w.1" -l -- 'PS1="❯ "; clear'
+  tmux send-keys -t "$SESSION:$w.1" -l -- "exec python3 '$STANDIN' echo"
   tmux send-keys -t "$SESSION:$w.1" Enter
 done
 sleep 1
@@ -146,6 +155,10 @@ if [ -z "$(events_for test)" ]; then
   ok "responding agent never escalates (negative control)"
 else
   fail "responding agent never escalates (got: $(events_for test | head -2))"
+  echo "    [diag] run events: $(events_for run | tr '\n' '|' | cut -c1-600)"
+  echo "    [diag] test events: $(events_for test | tr '\n' '|' | cut -c1-400)"
+  echo "    [diag] test inbox: $("$MUX" inbox --role test --peek 2>&1 | head -4 | tr '\n' '|')"
+  echo "    [diag] lifecycle test: $(cat "$WORK/lifecycle"/* 2>/dev/null | grep '"test' | tail -6 | cut -c1-200 | tr '\n' '|')"
 fi
 
 # ── Phase C: the in-flight catch-22 is broken ────────────────

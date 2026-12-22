@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -355,26 +354,30 @@ func TestClaimRequestReview_OneReviewPerRequest(t *testing.T) {
 	}
 }
 
-// MUX-216 finding A: the listenerless roads typed a reply instruction built
-// from the sender, so a test-chain review answered test on OpenCode and
-// scrape-road Codex. Negative control: a request with no reply role still
-// answers its sender.
+// MUX-216 finding A, restated for MUX-262: the listenerless roads used to type
+// a reply instruction built from the sender, so a test-chain review answered
+// test on OpenCode and scrape-road Codex. They now type one fixed sentence and
+// leave the row queued; the reply target is the To reply line of the row the
+// agent reads with `muxcode inbox` (ReplyTarget), so the chain request's
+// reply_role still decides it. Negative control: a request with no reply role
+// still answers its sender.
 func TestSendWakeUp_ReplyInstructionNamesReplyTarget(t *testing.T) {
 	review := &ChainAction{SendTo: "review", Type: "request", Action: "review", Message: "Tests passed"}
 	for _, tc := range []struct {
 		name     string
 		provider Provider
 		pane     string
+		sentence func(session string) string
 	}{
-		{"opencode", &OpenCodeProvider{}, "╭──────╮\n│ >    │\n╰──────╯"},
-		{"codex-scrape", &CodexProvider{}, codexIdleReviewFrame},
+		{"opencode", &OpenCodeProvider{}, "╭──────╮\n│ >    │\n╰──────╯", func(string) string { return InboxPointerSentence }},
+		{"codex-scrape", &CodexProvider{}, codexIdleReviewFrame, func(session string) string { return codexScrapeSentence(session, "review") }},
 	} {
 		for _, req := range []struct {
 			msg  Message
 			want string
 		}{
-			{NewChainRequest("test", "test", review, "Tests passed"), "muxcode send edit response"},
-			{NewMessage("build", "review", "request", "review", "review the build", ""), "muxcode send build response"},
+			{NewChainRequest("test", "test", review, "Tests passed"), "To reply: muxcode send edit "},
+			{NewMessage("build", "review", "request", "review", "review the build", ""), "To reply: muxcode send build "},
 		} {
 			t.Run(tc.name+"/"+req.msg.From, func(t *testing.T) {
 				session := "mux216-reply-" + tc.name + "-" + req.msg.From
@@ -383,12 +386,19 @@ func TestSendWakeUp_ReplyInstructionNamesReplyTarget(t *testing.T) {
 				if err := SendNoCC(session, req.msg); err != nil {
 					t.Fatal(err)
 				}
-				if err := tc.provider.SendWakeUp(session, "review", true); errors.Is(err, ErrInjectionSkipped) {
+				if err := tc.provider.SendWakeUp(session, "review", true); err != nil {
 					t.Fatalf("the wake must inject, got %v", err)
 				}
-				typed := strings.Join(sentKeys(*calls), "\n")
-				if !strings.Contains(typed, req.want+" ") || !strings.Contains(typed, "--reply-to "+req.msg.ID) {
-					t.Errorf("reply instruction must be %q correlated to %s, typed %q", req.want, req.msg.ID, typed)
+				if typed := typedLiterals(*calls); len(typed) != 1 || typed[0] != tc.sentence(session) {
+					t.Errorf("typed %q, want exactly the fixed sentence %q and no reply instruction", typed, tc.sentence(session))
+				}
+				rows, _ := Peek(session, "review")
+				if len(rows) != 1 || rows[0].ID != req.msg.ID {
+					t.Fatalf("the wake must leave the request queued for the agent's own inbox read, got %+v", rows)
+				}
+				text := FormatMessage(rows[0])
+				if !strings.Contains(text, req.want) || !strings.Contains(text, "--reply-to "+req.msg.ID) {
+					t.Errorf("the row's reply line must be %q correlated to %s, got %q", req.want, req.msg.ID, text)
 				}
 			})
 		}

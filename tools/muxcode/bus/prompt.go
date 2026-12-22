@@ -168,6 +168,9 @@ func SharedPrompt(role string) string {
 			b.WriteString("```bash\nmuxcode send edit response \"<result summary>\" --type response --reply-to <id>\n```\n\n")
 		}
 
+		if chain := chainInstructionForRole(role); chain != "" {
+			b.WriteString("**This session's chain for your role**" + chain + "\n\n")
+		}
 		if role != "edit" {
 			b.WriteString("These messages replace the automatic hook-driven chains that Claude Code agents use. ")
 			b.WriteString("Always send a result message so the edit agent knows your task is complete.\n\n")

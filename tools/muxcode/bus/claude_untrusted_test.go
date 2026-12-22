@@ -224,6 +224,29 @@ func TestHoldUntrustedClaudeExit_ShellForegroundIsHeld(t *testing.T) {
 	}
 }
 
+// quotedShellPane is the second 2026-12-21 incident: run's report quoted a
+// repro's shell output, leaving a shell-prompt-shaped last line and no ❯.
+const quotedShellPane = "  - pane showed bash: You: command not found\n  bash-3.2$\n"
+
+// A live Claude in the foreground is alive even when its screen quotes a
+// shell prompt.
+func TestClaudeIsAlive_QuotedShellPromptWithClaudeForegroundIsAlive(t *testing.T) {
+	session := holdUntrustedEnv(t, quotedShellPane, "claude.exe")
+	if !(&ClaudeCodeProvider{}).IsAlive(session, "run") {
+		t.Error("a pane whose foreground is claude must read alive")
+	}
+}
+
+// muxcode:control
+// Negative control: the same screen with the shell in the foreground is an
+// agent that exited.
+func TestClaudeIsAlive_ShellForegroundAtShellPromptIsDead(t *testing.T) {
+	session := holdUntrustedEnv(t, quotedShellPane, "bash")
+	if (&ClaudeCodeProvider{}).IsAlive(session, "run") {
+		t.Error("a shell foreground at a shell prompt must read dead")
+	}
+}
+
 func untrustedEvents(t *testing.T, session string) []Message {
 	t.Helper()
 	msgs, err := Peek(session, "edit")

@@ -788,14 +788,16 @@ func (p *CodexProvider) guardInjection(session, target, role string) error {
 // window — on 2026-09-23 (muxcode) Codex drew its update prompt after the
 // startup wake was typed but before its Enter, which chose "Update now" and
 // the build agent exited to bash. A live prompt is answered, not entered; the
-// typed text stays parked and the caller defers via ErrInjectionSkipped.
+// typed text stays parked and the caller defers via ErrInjectionSkipped. A pane
+// whose foreground became the shell is caught by paneStillAgent (MUX-262):
+// text typed at a bash prompt leaves no prompt suffix for the guard to see.
 func (p *CodexProvider) enterGuard(session, target, role string) func() error {
 	return func() error {
 		if err := p.guardInjection(session, target, role); err != nil {
 			LogLifecycle(session, "warn", "notify", "enter-withheld", role+": "+err.Error())
 			return err
 		}
-		return nil
+		return paneStillAgent(session, target, role, "before Enter")
 	}
 }
 
@@ -823,18 +825,13 @@ func CodexRoleIsReadOnly(role string) bool {
 	return isReadOnlyCodexRole(role)
 }
 
-// SendWakeUp reads the latest pending message from the inbox and injects
-// it as text into the Codex TUI input via tmux send-keys. Since Codex
-// has no hooks or inbox polling, the message content must be typed directly
-// into the prompt. Text and Enter are sent as separate send-keys calls with
-// a brief delay to avoid the TUI dropping the Enter key.
-//
-// IMPORTANT: Uses Peek (not Receive) so the inbox is NOT consumed before the
-// injection is verified. If pane injection fails (pane restarting, wrong target,
-// tmux error) OR the injected text is confirmed still parked (dropped Enter), the
-// message stays in the inbox for retry on the next wake-up cycle. The message is
-// consumed — with a verified-inject `delivered` receipt — only after the text is
-// confirmed to have left the composer (see confirmInjectionAndConsume).
+// SendWakeUp wakes a Codex agent that has messages waiting. On the hook road
+// it types WakeSentence and the UserPromptSubmit hook delivers. On the scrape
+// road it types codexScrapeSentence (typeInboxPointer) and the agent reads the
+// messages — reply lines included — with its own `muxcode inbox`, which
+// consumes and receipts them. No message text is typed (MUX-262, the user's
+// decision of 2026-12-21): a payload typed into a pane that had just become a
+// shell ran as a command.
 func (p *CodexProvider) SendWakeUp(session, role string, force bool) error {
 	target := PaneTarget(session, role)
 
@@ -857,93 +854,32 @@ func (p *CodexProvider) SendWakeUp(session, role string, force bool) error {
 	}
 	defer unlock()
 
-	// Read pending messages to build the prompt text (non-destructive peek)
 	msgs, err := Peek(session, role)
 	if err != nil || len(msgs) == 0 {
-		return nil // nothing to inject
+		return nil // nothing to wake for
 	}
 	if err := p.guardInjection(session, target, role); err != nil {
 		return err
 	}
-
-	// Deliver a bounded batch so a large inbox cannot build an argv that
-	// send-keys rejects outright; the remainder drains on later cycles.
-	keep, responses := splitWakeBatch(settleAnsweredRequests(session, role, msgs))
-	notice := settleWakeResponses(session, role, responses)
-	if len(keep) == 0 && notice == "" {
+	if !listenerlessWakeHasWork(session, role, msgs) {
 		return nil
 	}
-	batch := BoundWakeUpBatch(keep)
-	batchIDs := make(map[string]bool, len(batch))
-	for _, msg := range batch {
-		batchIDs[msg.ID] = true
-	}
+	return typeInboxPointer(session, target, role, codexScrapeSentence(session, role), p.enterGuard(session, target, role))
+}
 
-	// Build a combined prompt from the batch so none are dropped.
-	// Earlier implementations only used the last message and consumed the
-	// entire inbox, silently dropping earlier requests.
-	// Filter out self-addressed messages to prevent infinite loops where
-	// the agent sends a response to itself, which triggers a wake-up,
-	// which injects the self-message, which triggers another response.
-	var parts []string
-	var requests []Message
-	for _, msg := range batch {
-		// Skip messages from self — these are loop artifacts
-		if NormalizeBusRole(msg.From) == role {
-			continue
-		}
-		text := redriveNewlines.Replace(msg.Payload)
-		if text == "" {
-			text = fmt.Sprintf("[%s request from %s]", msg.Action, msg.From)
-		}
-		parts = append(parts, text)
-		if msg.Type == "request" {
-			requests = append(requests, msg)
-		}
+// codexScrapeSentence is the scrape road's wake. Codex loads no role file by
+// itself (CodexRoleIdentity), so the sentence names the role and its
+// instructions file — fixed per role, never message text — and it opens with
+// the "You have new messages" those instructions answer with `muxcode inbox`.
+// A path that is not shell-inert falls back to InboxPointerSentence.
+func codexScrapeSentence(session, role string) string {
+	base := SpawnBaseRole(session, role)
+	s := fmt.Sprintf("You have new messages - you are the %s agent, read your role instructions in %s if you have not, then run muxcode inbox",
+		base, filepath.Join(CodexAgentConfigDir(base), "AGENTS.md"))
+	if shellInert(s) != s {
+		return InboxPointerSentence
 	}
-	// If the whole batch was self-addressed, consume and discard it (daemon path
-	// uses the delivered-kind consume; self-sends are ignored by receipt readers).
-	if len(parts) == 0 {
-		_, _ = ReceiveDeliveredIDs(session, role, batchIDs)
-		if notice == "" {
-			return nil
-		}
-		batchIDs = map[string]bool{}
-	}
-	if notice != "" {
-		parts = append(parts, notice)
-	}
-	prompt := CodexRoleIdentity(SpawnBaseRole(session, role)) + " — " + strings.Join(parts, " | ")
-	// No hooks on this road: the agent must be told to reply; an event-only batch gets no instruction.
-	if len(requests) > 0 {
-		prompt = withReplyInstructions(prompt, requests) + chainInstructionForRole(role)
-	}
-
-	// Send text first — do NOT consume inbox until both send-keys succeed.
-	// TmuxSendLiteral: this payload is dynamic message text, so it needs
-	// the -l -- form or a dash-leading line is rejected (MUX-104).
-	if err := TmuxSendLiteral(target, prompt); err != nil {
-		fmt.Fprintf(os.Stderr, "  [notify] send-keys text for %s/%s failed: %v\n", role, "codex", err)
-		return err
-	}
-	time.Sleep(150 * time.Millisecond)
-	guard := p.enterGuard(session, target, role)
-	if err := guard(); err != nil {
-		return err
-	}
-	if err := TmuxSendEnter(target); err != nil {
-		fmt.Fprintf(os.Stderr, "  [notify] send-keys Enter for %s/%s failed: %v\n", role, "codex", err)
-		return err
-	}
-
-	// send-keys "succeeding" only means tmux accepted the keys — not that the TUI
-	// submitted them (a dropped Enter parks the prompt unsent). Confirm the prompt
-	// actually left the composer (re-sending Enter if it parked), then consume with
-	// a verified-inject `delivered` receipt. If it can't be confirmed, the inbox is
-	// left for the daemon's next wake cycle — no drop on a dropped Enter, replacing
-	// the old fire-and-hope drain.
-	confirmInjectionAndConsume(session, role, target, injectionNeedle(prompt), batchIDs, guard)
-	return nil
+	return s
 }
 
 // injectWakeSentence types the fixed wake sentence into a hook-road codex
@@ -957,12 +893,16 @@ func (p *CodexProvider) SendWakeUp(session, role string, force bool) error {
 // The Enter is guarded like the text (enterGuard): Codex draws its prompts
 // asynchronously, so one can arrive between the two.
 func (p *CodexProvider) injectWakeSentence(session, target, role string) error {
+	guard := p.enterGuard(session, target, role)
+	if err := refuseShellForeground(session, target, role, "before text"); err != nil {
+		return err
+	}
 	if err := TmuxSendLiteral(target, WakeSentence); err != nil {
 		fmt.Fprintf(os.Stderr, "  [notify] send-keys text for %s/%s failed: %v\n", role, "codex", err)
 		return err
 	}
 	time.Sleep(200 * time.Millisecond)
-	if err := p.enterGuard(session, target, role)(); err != nil {
+	if err := guard(); err != nil {
 		return err
 	}
 	if err := TmuxSendKeys(target, "Enter"); err != nil {
@@ -1135,9 +1075,9 @@ func CodexAgentConfigDir(role string) string {
 	return filepath.Join(".codex", role)
 }
 
-// CodexRoleIdentity names the role and its own instructions file. Both roads
-// carry it: the prompt-submit hook prepends it to every hook-road prompt, and
-// the scrape road prefixes it to the payload it types. Pass the base role —
+// CodexRoleIdentity names the role and its own instructions file. The
+// prompt-submit hook prepends it to every hook-road prompt; the scrape road
+// types codexScrapeSentence, which names the same file (MUX-262). Pass the base role —
 // a spawn worker's instructions are written under it (SpawnBaseRole).
 //
 // Codex never auto-loads either file — .codex/ is off its root-to-cwd

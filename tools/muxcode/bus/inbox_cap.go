@@ -53,7 +53,13 @@ func appendUnderCap(session, role string, line []byte) (n int, opened bool, err 
 		return 0, false, fmt.Errorf("%s's inbox capacity lock: %w", role, err)
 	}
 	defer unlock()
-	n = InboxCount(session, role)
+	return appendAtCount(session, role, line, InboxCount(session, role))
+}
+
+// appendAtCount is appendUnderCap for a caller already holding role's
+// capacity lock (withInboxCapLock) that knows the inbox holds n messages, so
+// a batch appending under one lock counts the inbox once, not per row.
+func appendAtCount(session, role string, line []byte, n int) (int, bool, error) {
 	if n >= InboxCap {
 		return n, openInboxFullEpisode(session, role, n),
 			fmt.Errorf("%s's inbox holds %d unconsumed messages, its cap: %w", role, n, ErrInboxFull)

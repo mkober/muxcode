@@ -228,7 +228,7 @@ const dismissOverlayGap = 100 * time.Millisecond
 //
 // Returns the first send-keys error so a caller that treats a dead pane as
 // fatal (InjectPromptText) can propagate it; best-effort callers (the wake
-// path, TmuxResubmitEnter) ignore it, since the payload write that follows
+// path, the dropped-Enter retries) ignore it, since the payload write that follows
 // returns its own error if the pane is gone.
 func TmuxDismissOverlay(target string) error {
 	return tmuxAbsorbedPreamble(target, "C-e")
@@ -279,17 +279,6 @@ func tmuxAbsorbedPreamble(target, absorber string) error {
 	}
 	time.Sleep(dismissOverlayGap)
 	return nil
-}
-
-// TmuxResubmitEnter re-submits a composer whose Enter was dropped or eaten by
-// an overlay: it dismisses the overlay through TmuxDismissOverlay — so the
-// re-sent Enter is not fused into a Meta-Enter chord (MUX-163) — then sends
-// Enter. The wake-up verify loop (verifyEnterDelivery) and the daemon's
-// parked-input watchdog both call this one helper, so the escape-absorb shape
-// is defined and tested in one place rather than hand-rolled at each site.
-func TmuxResubmitEnter(target string) {
-	_ = TmuxDismissOverlay(target)
-	_ = TmuxSendKeys(target, "Enter")
 }
 
 // TmuxSelectPane selects a pane.

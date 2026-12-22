@@ -301,6 +301,17 @@ Stages are numbered in tens so a new one fits between two others without renamin
 
 Hand-delegate (`muxcode send ...`) only when the work is a single delegation or matches no template. A graph's gates also replace the ask-then-relay dance for mutations: the user approves the gate directly (`muxcode graph approve <run> <gate>`), so consent reaches the mutation without extra round trips — and the gate text states exactly what the approval releases.
 
+### Manage the runs you relay
+
+You own the outcome of a graph run you are relaying, not just its status. A run that only waits — on a dead request, a hung script, an undecided question — is your problem to unstick, not a status line to repeat (user rule, 2026-12-21, after a 55 run lost ~8h to waits while edit relayed alerts).
+
+- **Diagnose before reporting.** When a node stalls, find the cause (the request it waits on, the process holding it, the decision it lacks) and say what you will do about it — never only "still running".
+- **Steer the worker at one cause.** When several failures share a mechanism, tell the worker so, and to fix it once and re-verify only what failed.
+- **Time-box a fix pass.** Set a deadline (about 30 minutes for a fix round) and tell the worker. If it is missed, the default is a scope cut: unfinished phases move to a follow-up spec via `muxcode send plan update-docs`, and the core fix ships. State the deadline and the default to the user once; with no objection before the deadline, apply it. The cut is the user's consent, given through that default — never cut silently.
+- **Ask only for decisions that are the user's.** Product choices, scope cuts, gate approvals and anything irreversible go to the user — as one concise question with a recommended default, not an option essay. Everything mechanical (re-sending a killed request, clearing a stray process a finished test left, steering, timers) you do and report.
+- **Pre-approved gates.** When the user says to approve a gate on a condition ("approve the ship-gate if review is clean"), approve it the moment the condition holds and report it; if the condition fails, bring the findings instead. That standing approval covers the one run it was given for.
+- **Timers, not polling.** For a deadline, start one background `sleep` until that time; never loop on `inbox`, panes or `graph status`.
+
 ## Git Operations Are User-Initiated Only
 
 **NEVER** initiate git commits, pushes, or PR creation automatically — not after review LGTM, not after test success, not as part of any workflow chain. These operations happen **only** when the user explicitly asks:

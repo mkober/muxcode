@@ -266,26 +266,33 @@ func isClaudeStatusFooter(trimmed string) bool {
 //
 // Detection heuristic (in order):
 //  1. IsIdle sees ❯ → alive (idle Claude Code)
-//  2. An agent that exited at the folder-trust prompt → dead (MUX-261)
-//  3. Last non-empty line ends with shell prompt ($, %, ->, >) and no ❯ → dead
-//  4. "muxcode agent launch" or "claude" or "opencode" in capture → alive (starting up)
-//  5. Default: assume alive if indeterminate; an uncapturable pane too
+//  2. A readable non-shell foreground process → alive (paneForegroundLive)
+//  3. An agent that exited at the folder-trust prompt → dead (MUX-261)
+//  4. Last non-empty line ends with shell prompt ($, %, ->, >) and no ❯ → dead
+//  5. "muxcode agent launch" or "claude" or "opencode" in capture → alive (starting up)
+//  6. Default: assume alive if indeterminate; an uncapturable pane too
 //
-// The exit checks (2, 3) must come before the startup text check (4): Claude
+// Check 2 outranks the screen: on 2026-12-21 run's own report quoted
+// "bash: You: command not found" from a repro script, check 4 read it as a
+// bare shell, and health sent the live agent C-c three times.
+//
+// The exit checks (3, 4) must come before the startup text check (5): Claude
 // Code's exit messages contain "claude" ("Resume this session with: claude
 // --resume ...", "Run claude again and choose Yes"), and the untrusted exit
-// keeps a "❯ No, exit" row on screen that exempts it from check 3.
+// keeps a "❯ No, exit" row on screen that exempts it from check 4.
 func (p *ClaudeCodeProvider) IsAlive(session, role string) bool {
 	if p.IsIdle(session, role) {
 		return true
 	}
 	target := PaneTarget(session, role)
-	cmd := exec.Command("tmux", "capture-pane", "-t", target, "-p", "-S", "-5")
-	out, err := cmd.Output()
+	if paneForegroundLive(target) {
+		return true
+	}
+	out, err := TmuxOutput("capture-pane", "-t", target, "-p", "-S", "-5")
 	if err != nil {
 		return true
 	}
-	return claudeAliveContent(string(out))
+	return claudeAliveContent(out)
 }
 
 // claudeAliveContent is IsAlive's verdict on a pane IsIdle did not find idle;

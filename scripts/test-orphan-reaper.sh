@@ -150,7 +150,7 @@ fixture() {
   b=$(bd "$s"); BUS_SESSION="$s" "$MUX" init --memory-dir "$WORK/mem-$s" >/dev/null 2>&1
   ( cd "$WORK" && exec "$MUX" watch "$s" --poll 1 --debounce 1 >"$WORK/daemon-$s.log" 2>&1 & )
   ( cd "$WORK" && exec "$MUX" watch --monitor "$s" >"$WORK/monitor-$s.log" 2>&1 & )
-  ( AGENT_ROLE=edit BUS_SESSION="$s" exec bash -c "'$MUX' inbox --poll --loop >/dev/null 2>&1; sleep 3600" & )
+  ( AGENT_ROLE=edit BUS_SESSION="$s" exec bash -c "'$MUX' inbox --poll --loop >/dev/null 2>&1; sleep 3600" >/dev/null 2>&1 & )
   for i in $(seq 1 80); do
     D_PID=$(holder "$b/lock/daemon.owner"); M_PID=$(holder "$b/lock/monitor.owner")
     L_PID=$(owner_pid "$s" listener); H_PID=$(owner_pid "$s" harness)

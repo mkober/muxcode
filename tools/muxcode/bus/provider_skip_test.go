@@ -156,4 +156,11 @@ func TestForceDeliver_ForceBypassesInFlightSkip(t *testing.T) {
 	if !sawInjection {
 		t.Error("expected a real send-keys injection under force, saw none")
 	}
+	// MUX-262: the wake is the fixed sentence; the request is not consumed by the road.
+	if typed := typedLiterals(*calls); len(typed) != 1 || typed[0] != InboxPointerSentence {
+		t.Errorf("typed %q, want exactly %q", typed, InboxPointerSentence)
+	}
+	if rows, _ := Peek(session, "run"); len(rows) != 1 || rows[0].ID != "MSG-FORCE" {
+		t.Errorf("the request must stay queued after the wake, have %+v", rows)
+	}
 }

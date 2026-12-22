@@ -9,6 +9,9 @@
 # ever lands at an index), clear/compact reaching the tagged agent past an
 # interloper, and control-pane respawn/dedupe re-identification.
 #
+# Agent panes run scripts/lib/agent-standin.py so the pane's foreground is not
+# a shell (MUX-262); the interloper panes stay shells.
+#
 # ISOLATION: a private tmux server (TMUX_TMPDIR under a temp dir, TMUX
 # unset) so no live session is touched, scratch BUS_SESSIONs under /tmp,
 # MUXCODE_LIFECYCLE_LOG_DIR pinned to a temp dir, MUXCODE_CONFIG pointed
@@ -33,6 +36,8 @@ MUX=$(command -v muxcode)
 . "$(dirname "${BASH_SOURCE[0]}")/lib/muxcode-bus-dir.sh"
 require_muxcode_version "$MUX" v0.1.0 MUX-117 || { echo "  FAIL  binary precondition not met"; exit 1; }
 
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+STANDIN="python3 $REPO/scripts/lib/agent-standin.py echo"
 SESSION="pane-id-test-$$"
 LEGACY="pane-legacy-test-$$"
 WORK=$(mktemp -d /tmp/pane-target-XXXXXX)
@@ -101,7 +106,7 @@ tmux new-session -d -s "$SESSION" -n edit -x 220 -y 50 -c "$WORK"
 for w in build run review; do tmux new-window -t "$SESSION" -n "$w" -c "$WORK"; done
 for w in edit build run review; do
   tmux split-window -h -t "$SESSION:$w" -c "$WORK"
-  tmux send-keys -t "$SESSION:$w.1" -l -- 'PS1="❯ "; clear'
+  tmux send-keys -t "$SESSION:$w.1" -l -- "exec $STANDIN"
   tmux send-keys -t "$SESSION:$w.1" Enter
 done
 for w in edit build run; do
@@ -176,7 +181,7 @@ fi
 echo "-- legacy fallback"
 tmux new-session -d -s "$LEGACY" -n build -x 220 -y 50 -c "$WORK"
 tmux split-window -h -t "$LEGACY:build" -c "$WORK"
-tmux send-keys -t "$LEGACY:build.1" -l -- 'PS1="❯ "; clear'
+tmux send-keys -t "$LEGACY:build.1" -l -- "exec $STANDIN"
 tmux send-keys -t "$LEGACY:build.1" Enter
 sleep 1
 # init reads BUS_SESSION, not argv — env override targets the legacy bus

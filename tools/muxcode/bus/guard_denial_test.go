@@ -296,17 +296,38 @@ func TestGuardDenialNoteNamesTheDenialAndKeepsTheSentinelLast(t *testing.T) {
 	}
 }
 
-func TestRedriveBlockCarriesTheDenialOnlyForADeniedTask(t *testing.T) {
+// MUX-190, restated for MUX-262: the re-driven row the agent reads with
+// `muxcode inbox` carries the guard's reason only when the task was denied, and
+// the reason sits in the content, ahead of the reply command.
+func TestRedriveRequeueCarriesTheDenialOnlyForADeniedTask(t *testing.T) {
 	session := testSession(t)
 	task := receivedTask(t, session)
-	m := Message{ID: task.ID, From: "daemon", Type: "request", Action: "build", Payload: task.Payload}
-	if strings.Contains(redriveBlock(session, m), "refused by the guard") {
-		t.Fatal("an undenied task's re-drive names a denial")
+	m := Message{ID: task.ID, From: "daemon", To: "build", Type: "request", Action: "build", Payload: task.Payload}
+
+	if n, err := redriveRequeue(session, "build", []Message{m}); err != nil || n != 1 {
+		t.Fatalf("redriveRequeue = %d, %v; want the one request queued", n, err)
 	}
+	rows, _ := Peek(session, "build")
+	if len(rows) != 1 || strings.Contains(rows[0].Payload, "refused by the guard") {
+		t.Fatalf("an undenied task's re-driven row names a denial: %+v", rows)
+	}
+	if _, err := Receive(session, "build"); err != nil {
+		t.Fatal(err)
+	}
+
 	deny(t, session)
 	processGuardDenials(session, time.Now().Unix(), (&fakeGuardRoad{deliver: true}).road())
-	if block := redriveBlock(session, m); !strings.Contains(block, "hook-road evidence") || !strings.Contains(block, "To reply:") {
-		t.Errorf("re-drive block %q: want the reason before the reply command", block)
+	if n, err := redriveRequeue(session, "build", []Message{m}); err != nil || n != 1 {
+		t.Fatalf("redriveRequeue = %d, %v; want the one request queued", n, err)
+	}
+	rows, _ = Peek(session, "build")
+	if len(rows) != 1 || !strings.Contains(rows[0].Payload, "hook-road evidence") {
+		t.Fatalf("a denied task's re-driven row must carry the guard's reason: %+v", rows)
+	}
+	text := FormatMessage(rows[0])
+	reason, reply := strings.Index(text, "hook-road evidence"), strings.Index(text, "To reply: muxcode send edit ")
+	if reason < 0 || reply < 0 || reason > reply {
+		t.Errorf("row text %q: want the reason before the reply command to edit", text)
 	}
 }
 

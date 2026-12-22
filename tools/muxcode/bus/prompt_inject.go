@@ -25,7 +25,10 @@ const injectEnterDelay = 150 * time.Millisecond
 // TmuxDismissOverlay (Escape + absorber, so the payload's first character
 // is not fused into a Meta chord — MUX-163) → TmuxSendLiteral (-l --, the
 // MUX-104-safe form, so a dash-leading prompt arrives intact) → delay →
-// separate Enter. Returns the role that received the text.
+// separate Enter, with paneStillAgent before each step (MUX-262). The prompt
+// itself is never typed: it is stored and a fixed pointer to it is typed
+// (promptPointer); a prompt that cannot be stored losslessly is an error, and
+// nothing reaches the pane. Returns the role that received the text.
 func InjectPromptText(session, window, text string) (string, error) {
 	if text == "" {
 		return "", fmt.Errorf("nothing to inject")
@@ -41,13 +44,26 @@ func InjectPromptText(session, window, text string) (string, error) {
 	if _, err := captureInjectionTarget(session, target, role); err != nil {
 		return role, err
 	}
+	if err := paneStillAgent(session, target, role, "before first key"); err != nil {
+		return role, err
+	}
+	pointer, err := promptPointer(session, role, text)
+	if err != nil {
+		return role, fmt.Errorf("injecting into %s: %w", target, err)
+	}
 	if err := TmuxDismissOverlay(target); err != nil {
 		return role, fmt.Errorf("injecting into %s: %w", target, err)
 	}
-	if err := TmuxSendLiteral(target, text); err != nil {
+	if err := paneStillAgent(session, target, role, "after preamble"); err != nil {
+		return role, err
+	}
+	if err := TmuxSendLiteral(target, pointer); err != nil {
 		return role, fmt.Errorf("injecting into %s: %w", target, err)
 	}
 	time.Sleep(injectEnterDelay)
+	if err := paneStillAgent(session, target, role, "before Enter"); err != nil {
+		return role, err
+	}
 	if err := TmuxSendEnter(target); err != nil {
 		return role, fmt.Errorf("submitting into %s: %w", target, err)
 	}

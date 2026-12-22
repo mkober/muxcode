@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,8 +132,8 @@ func TestEscapeAbsorbed_InjectPromptText(t *testing.T) {
 	for _, c := range *calls {
 		if len(c) >= 2 && c[0] == "send-keys" && argvContains(c, "-l") {
 			sawLiteral = true
-			if c[len(c)-1] != "- dash payload" {
-				t.Errorf("payload mangled: %q", c[len(c)-1])
+			if got := expandPointer(c[len(c)-1]); got != "- dash payload" {
+				t.Errorf("payload mangled: %q", got)
 			}
 		}
 	}
@@ -166,7 +167,7 @@ func TestInjectPromptText_PreambleErrorPropagates(t *testing.T) {
 		if len(args) > 0 && args[0] == "capture-pane" {
 			return "  no messages\n\n❯\n", nil
 		}
-		return origOut(args...)
+		return "", nil // the foreground probe (MUX-262) reads no shell; no real tmux
 	}
 	t.Cleanup(func() { tmuxRunner, tmuxOutputRunner = origRun, origOut })
 
@@ -188,14 +189,16 @@ func TestInjectPromptText_PreambleErrorPropagates(t *testing.T) {
 	}
 }
 
-// TestEscapeAbsorbed_ResubmitEnter covers the shared re-submit helper that both
-// verifyEnterDelivery and the daemon parked-input watchdog (daemon.go:2522)
-// call, so a regression to an adjacent Escape→Enter at either site is caught
-// here — the daemon branch has no send sequence of its own to test.
+// TestEscapeAbsorbed_ResubmitEnter covers ResubmitParkedWakeUp, the daemon
+// parked-input watchdog's re-submit, so a regression to an adjacent
+// Escape→Enter there is caught here — the daemon branch has no send sequence
+// of its own to test.
 func TestEscapeAbsorbed_ResubmitEnter(t *testing.T) {
-	calls := stubTmuxRunner(t)
+	calls := stubInjectionPane(t, "❯ still parked here", nil)
 
-	TmuxResubmitEnter("s:edit.1")
+	if err := ResubmitParkedWakeUp("s", "edit"); err != nil {
+		t.Fatalf("a live composer must be re-submitted, got %v", err)
+	}
 
 	assertEscapeAbsorbed(t, *calls)
 	sends := *calls
@@ -210,6 +213,23 @@ func TestEscapeAbsorbed_ResubmitEnter(t *testing.T) {
 	}
 	if !sawAbsorber {
 		t.Error("re-submit must send the C-e absorber between Escape and Enter")
+	}
+}
+
+// MUX-262: the watchdog's parked text is never submitted to a shell the agent
+// left behind — no Escape, no Enter.
+func TestResubmitParkedWakeUp_RefusesShell(t *testing.T) {
+	t.Setenv("MUXCODE_LIFECYCLE_LOG_DIR", t.TempDir())
+	t.Setenv("SHELL", "/bin/bash")
+	calls := stubForegroundSequence(t, "bash")
+
+	if err := ResubmitParkedWakeUp("s", "edit"); !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a shell pane must refuse with ErrInjectionSkipped, got %v", err)
+	}
+	for _, k := range sentKeys(*calls) {
+		if strings.HasSuffix(k, " Escape") || strings.HasSuffix(k, " Enter") {
+			t.Errorf("nothing may be dismissed or submitted in a shell, sent %q", k)
+		}
 	}
 }
 
@@ -233,7 +253,7 @@ func TestEscapeAbsorbed_VerifyEnterDelivery(t *testing.T) {
 	// Parked text keeps composerHasText true, so the re-submit branch fires.
 	calls := stubInjectionPane(t, "❯ still parked here", nil)
 
-	verifyEnterDelivery("s:edit.1")
+	_ = verifyEnterDelivery("s:edit.1", nil)
 	assertEscapeAbsorbed(t, *calls)
 
 	var sawAbsorber, sawEnter bool

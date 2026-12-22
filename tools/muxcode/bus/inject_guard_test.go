@@ -88,10 +88,15 @@ func stubInjectionPane(t *testing.T, content string, captErr error) *[][]string 
 	return &calls
 }
 
+// sentKeys renders every send-keys call, a typed pointer expanded to the
+// payload it names (expandPointer).
 func sentKeys(calls [][]string) []string {
 	var out []string
 	for _, c := range calls {
 		if len(c) > 0 && c[0] == "send-keys" {
+			if argvContains(c, "-l") {
+				c = append(append([]string{}, c[:len(c)-1]...), expandPointer(c[len(c)-1]))
+			}
 			out = append(out, strings.Join(c, " "))
 		}
 	}
@@ -432,8 +437,9 @@ func TestCodexRoleIsReadOnly_OnlyOnRequestRoles(t *testing.T) {
 	}
 }
 
-// Scrape road (no hooks): the PAYLOAD is what gets typed, and the refusal
-// must leave the message in the inbox for the next cycle.
+// Scrape road (no hooks): the wake sentence is what gets typed (MUX-262), and
+// the refusal must type nothing and leave the message in the inbox for the next
+// cycle.
 func TestCodexSendWakeUp_ScrapeRoadRefusesShellAndKeepsInbox(t *testing.T) {
 	session := "inject-codex-scrape"
 	injectionTestSession(t, session)
@@ -492,8 +498,9 @@ func TestCodexSendWakeUp_HookRoadInjectsAtComposer(t *testing.T) {
 	}
 }
 
-// The scrape road types message CONTENT; into a shell that is command
-// execution. The refusal must also leave the message in the inbox.
+// The 2026-09 incident typed message CONTENT into a shell, which is command
+// execution; since MUX-262 only the fixed wake sentence is typed, and the
+// refusal still types nothing and leaves the message in the inbox.
 func TestOpenCodeSendWakeUp_RefusesShellAndKeepsInbox(t *testing.T) {
 	session := "inject-opencode-shell"
 	injectionTestSession(t, session)
@@ -521,34 +528,41 @@ func TestOpenCodeSendWakeUp_InjectsAtComposer(t *testing.T) {
 	if err := (&OpenCodeProvider{}).SendWakeUp(session, "run", true); err != nil {
 		t.Fatalf("composer must accept the wake-up, got %v", err)
 	}
-	joined := strings.Join(sentKeys(*calls), "\n")
-	if !strings.Contains(joined, "-l -- ") || !strings.Contains(joined, "do the thing") {
-		t.Errorf("expected the payload typed literally, sent %q", joined)
+	keys := sentKeys(*calls)
+	joined := strings.Join(keys, "\n")
+	if strings.Contains(joined, "do the thing") {
+		t.Errorf("the payload must not be typed, sent %q", joined)
+	}
+	if len(keys) != 2 || !strings.HasSuffix(keys[0], " -l -- "+InboxPointerSentence) || !strings.HasSuffix(keys[1], " Enter") {
+		t.Errorf("expected the pointer sentence then Enter, sent %q", joined)
+	}
+	if msgs, _ := Peek(session, "run"); len(msgs) != 1 || msgs[0].ID != "MSG-OK" {
+		t.Errorf("the request must wait for the agent's own `muxcode inbox`, have %+v", msgs)
 	}
 }
 
-// MUX-010: a payload that reaches a typed wake road with newlines in it —
-// what a `--payload-file` send carries — is typed as one line, its reply
-// instruction in the same keystrokes: a newline typed into the composer is
-// Enter, and would submit the prompt mid-payload with the reply instruction
-// left to arrive as a second, orphaned prompt. Control: a one-line payload is
-// typed unchanged.
-func TestTypedWakeRoads_FlattenMultiLinePayloads(t *testing.T) {
+// MUX-010, restated for MUX-262: a payload that reaches a listenerless wake
+// road with newlines in it — what a `--payload-file` send carries — can no
+// longer be split by a newline typed into the composer (which is Enter, and
+// would submit the prompt mid-payload with its reply instruction left to
+// arrive as a second, orphaned prompt), because no payload is typed: the road
+// types its one-line fixed sentence and the row waits whole, newlines intact,
+// with its own To reply line for the agent's `muxcode inbox`. Control: a
+// one-line payload takes the same road and is kept the same way.
+func TestTypedWakeRoads_MultiLinePayloadsNeverReachThePane(t *testing.T) {
 	for _, road := range []struct {
 		name     string
-		provider interface {
-			SendWakeUp(session, role string, force bool) error
-		}
-		pane string
+		provider Provider
+		pane     string
 	}{
 		{"opencode", &OpenCodeProvider{}, "╭──────╮\n│ >    │\n╰──────╯"},
 		{"codex scrape road", &CodexProvider{}, codexComposerPane},
 	} {
 		for _, c := range []struct {
-			name, payload, want string
+			name, payload string
 		}{
-			{"two lines", "line one\nline two\r\nline three", "line one ⏎ line two ⏎ line three"},
-			{"control: one line", "do the thing", "do the thing"},
+			{"two lines", "line one\nline two\r\nline three"},
+			{"control: one line", "do the thing"},
 		} {
 			t.Run(road.name+"/"+c.name, func(t *testing.T) {
 				session := "inject-flatten"
@@ -561,20 +575,22 @@ func TestTypedWakeRoads_FlattenMultiLinePayloads(t *testing.T) {
 				if err := road.provider.SendWakeUp(session, "run", true); err != nil {
 					t.Fatalf("SendWakeUp: %v", err)
 				}
-				var typed []string
-				for _, call := range *calls {
-					if n := len(call); n > 3 && call[0] == "send-keys" && call[n-3] == "-l" {
-						typed = append(typed, call[n-1])
-					}
-				}
+				typed := typedLiterals(*calls)
 				if len(typed) != 1 {
 					t.Fatalf("typed text calls = %q, want one", typed)
 				}
-				if strings.ContainsAny(typed[0], "\r\n") || !strings.Contains(typed[0], c.want) {
-					t.Errorf("typed %q, want one line holding %q", typed[0], c.want)
+				if want := wakeSentence(road.provider, session, "run"); typed[0] != want {
+					t.Errorf("typed %q, want exactly the fixed sentence %q", typed[0], want)
 				}
-				if !strings.Contains(typed[0], "--reply-to R1") {
-					t.Errorf("typed %q, want the reply instruction in the same keystrokes", typed[0])
+				if strings.ContainsAny(typed[0], "\r\n") || strings.Contains(typed[0], "line one") || strings.Contains(typed[0], "do the thing") {
+					t.Errorf("typed %q, want one line holding no payload text", typed[0])
+				}
+				rows, _ := Peek(session, "run")
+				if len(rows) != 1 || rows[0].Payload != c.payload {
+					t.Fatalf("the row must wait whole, newlines intact, have %+v", rows)
+				}
+				if !strings.Contains(FormatMessage(rows[0]), "--reply-to R1") {
+					t.Errorf("the queued row must carry its own reply line: %q", FormatMessage(rows[0]))
 				}
 			})
 		}
@@ -603,5 +619,241 @@ func TestSendWakeUpWithText_ClaudeRefusesShell(t *testing.T) {
 	joined := strings.Join(sentKeys(*calls), "\n")
 	if !strings.Contains(joined, "-l -- "+WakeSentence) || !strings.Contains(joined, " Enter") {
 		t.Errorf("expected the sentence then Enter at the composer, sent %q", joined)
+	}
+}
+
+// claudeStartingPane is Claude Code between its banner and its composer: no
+// shell prompt, no exit banner, no trust dialog yet — the frame every check
+// before MUX-262 passed, and the one a notification was typed into at 11:23:31
+// on 2026-12-18.
+const claudeStartingPane = "dev@host ~/repo $ muxcode agent launch plan\n" +
+	"╭──────────────────────────────────────╮\n" +
+	"│ ✻ Welcome to Claude Code             │\n" +
+	"╰──────────────────────────────────────╯\n"
+
+// MUX-262 Phase 3: nothing is typed before the agent's composer is drawn, and
+// force is no exception. Control: the same pane once the composer is drawn
+// accepts the wake.
+func TestSendWakeUpWithText_WaitsForComposer(t *testing.T) {
+	session := "inject-claude-starting"
+	injectionTestSession(t, session)
+	calls := stubInjectionPane(t, claudeStartingPane, nil)
+
+	err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", true)
+	if !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a pane with no composer must refuse with ErrInjectionSkipped, got %v", err)
+	}
+	if keys := sentKeys(*calls); len(keys) != 0 {
+		t.Errorf("no key may reach a starting pane, sent %v", keys)
+	}
+	if n := countLifecycleEvents(t, session, "injection-refused"); n != 1 {
+		t.Errorf("injection-refused lifecycle rows = %d, want 1", n)
+	}
+
+	calls = stubInjectionPane(t, claudeStartingPane+"\n❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n", nil)
+	if err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", true); err != nil {
+		t.Fatalf("a drawn composer must accept the wake, got %v", err)
+	}
+	if joined := strings.Join(sentKeys(*calls), "\n"); !strings.HasSuffix(joined, " Enter") {
+		t.Errorf("expected the wake submitted at the composer, sent %q", joined)
+	}
+}
+
+// stubForegroundSequence serves an empty composer for every capture; see
+// stubPaneAndForeground.
+func stubForegroundSequence(t *testing.T, foreground ...string) *[][]string {
+	t.Helper()
+	return stubPaneAndForeground(t, "❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)", foreground...)
+}
+
+// stubPaneAndForeground serves capture for every capture-pane and the given
+// pane_current_command answers in order, the last repeating, and records every
+// tmux command.
+func stubPaneAndForeground(t *testing.T, capture string, foreground ...string) *[][]string {
+	t.Helper()
+	calls := stubInjectionPane(t, capture, nil)
+	asked := 0
+	tmuxOutputRunner = func(args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "capture-pane" {
+			return capture, nil
+		}
+		if strings.Contains(strings.Join(args, " "), "pane_current_command") {
+			i := asked
+			if i >= len(foreground) {
+				i = len(foreground) - 1
+			}
+			asked++
+			return foreground[i], nil
+		}
+		return "", nil
+	}
+	return calls
+}
+
+// MUX-262 Phase 3, the reproduced sequence: Claude exits between the typed
+// text and its Enter. The Enter is withheld, the typed line is erased, and the
+// row is injection-refused. Control: an agent still in the foreground gets
+// its Enter. The foreground answers are, in order: before the first key,
+// after the preamble, before the Enter.
+func TestSendWakeUpWithText_WithholdsEnterWhenShellTakesThePane(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	session := "inject-claude-exits"
+	injectionTestSession(t, session)
+	calls := stubForegroundSequence(t, "claude", "claude", "bash")
+
+	err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", false)
+	if !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a pane that became a shell must refuse with ErrInjectionSkipped, got %v", err)
+	}
+	keys := sentKeys(*calls)
+	typedAt, clearedAt := -1, -1
+	for i, k := range keys {
+		if strings.Contains(k, "-l -- You have 2 new messages") {
+			typedAt = i
+		}
+		if strings.Contains(k, "C-u") {
+			clearedAt = i
+		}
+		if strings.HasSuffix(k, " Enter") {
+			t.Errorf("Enter reached a shell: %v", keys)
+		}
+	}
+	if typedAt < 0 || clearedAt < typedAt {
+		t.Errorf("the typed text must be erased after it was typed, sent %v", keys)
+	}
+	if n := countLifecycleEvents(t, session, "injection-refused"); n != 1 {
+		t.Errorf("injection-refused lifecycle rows = %d, want 1", n)
+	}
+
+	calls = stubForegroundSequence(t, "claude")
+	if err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", false); err != nil {
+		t.Fatalf("an agent in the foreground must get its Enter, got %v", err)
+	}
+	if joined := strings.Join(sentKeys(*calls), "\n"); !strings.HasSuffix(joined, " Enter") {
+		t.Errorf("expected the wake submitted, sent %q", joined)
+	}
+}
+
+// A shell is refused whatever its prompt looks like: a ❯-prompt shell in the
+// foreground from the start gets no key at all — not even the preamble's
+// Escape. The paired success control is the agent-foreground case in
+// TestSendWakeUpWithText_WithholdsEnterWhenShellTakesThePane.
+//
+// muxcode:control
+func TestSendWakeUpWithText_RefusesShellBeforeAnyKey(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	session := "inject-claude-standin"
+	injectionTestSession(t, session)
+	calls := stubForegroundSequence(t, "bash")
+
+	err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", false)
+	if !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a ❯-prompt shell must refuse with ErrInjectionSkipped, got %v", err)
+	}
+	for _, k := range sentKeys(*calls) {
+		if strings.HasSuffix(k, " Escape") || strings.Contains(k, " -l ") || strings.HasSuffix(k, " Enter") {
+			t.Errorf("no key may reach a shell, sent %q", k)
+		}
+	}
+}
+
+// MUX-262 review: the first Enter is dropped and the agent exits before the
+// retry. The retry's guard refuses — no second Escape, no second Enter — and
+// the refusal is returned so no delivery is recorded. Control: a live agent's
+// parked text is re-submitted.
+func TestSendWakeUpWithText_EnterRetryRefusedAfterAgentExits(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	session := "inject-claude-retry"
+	injectionTestSession(t, session)
+	parked := "❯ You have 2 new messages\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	count := func(calls [][]string, suffix string) int {
+		n := 0
+		for _, k := range sentKeys(calls) {
+			if strings.HasSuffix(k, suffix) {
+				n++
+			}
+		}
+		return n
+	}
+
+	calls := stubPaneAndForeground(t, parked, "claude", "claude", "claude", "bash")
+	err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", false)
+	if !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("a retry into an exited agent must refuse with ErrInjectionSkipped, got %v", err)
+	}
+	if n := count(*calls, " Enter"); n != 1 {
+		t.Errorf("Enter sent %d times, want only the first: %v", n, sentKeys(*calls))
+	}
+	if n := count(*calls, " Escape"); n != 1 {
+		t.Errorf("Escape sent %d times, want only the first preamble's: %v", n, sentKeys(*calls))
+	}
+
+	calls = stubPaneAndForeground(t, parked, "claude")
+	if err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", false); err != nil {
+		t.Fatalf("a live agent's retry must proceed, got %v", err)
+	}
+	if n := count(*calls, " Enter"); n < 2 {
+		t.Errorf("a live agent's parked text must be re-submitted, Enter sent %d times", n)
+	}
+}
+
+// MUX-262 review: OpenCode's dropped-Enter retry carries the guard — the first
+// Enter is dropped (the sentence stays parked) and the agent exits before the
+// retry, so no second Enter reaches the shell. The message stays queued either
+// way: the agent reads it with `muxcode inbox`. Control: a live agent's parked
+// sentence is re-submitted.
+func TestOpenCodeSendWakeUp_GuardedEnterRetry(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	parked := "╭──────╮\n│ > " + InboxPointerSentence + " │\n╰──────╯"
+	enters := func(calls [][]string) int {
+		n := 0
+		for _, k := range sentKeys(calls) {
+			if strings.HasSuffix(k, " Enter") {
+				n++
+			}
+		}
+		return n
+	}
+
+	session := "inject-opencode-exit"
+	injectionTestSession(t, session)
+	calls := stubPaneAndForeground(t, parked, "opencode", "opencode", "bash")
+	sendTestRequest(t, session, "run", "MSG-EXIT")
+	_ = (&OpenCodeProvider{}).SendWakeUp(session, "run", true)
+	if n := enters(*calls); n != 1 {
+		t.Errorf("an agent that exited before the retry must get no second Enter, sent %d", n)
+	}
+	if msgs, _ := Peek(session, "run"); len(msgs) != 1 {
+		t.Errorf("the message must stay queued, have %d", len(msgs))
+	}
+
+	session = "inject-opencode-live"
+	injectionTestSession(t, session)
+	calls = stubPaneAndForeground(t, parked, "opencode")
+	sendTestRequest(t, session, "run", "MSG-LIVE")
+	if err := (&OpenCodeProvider{}).SendWakeUp(session, "run", true); err != nil {
+		t.Fatalf("a live agent must accept the wake, got %v", err)
+	}
+	if n := enters(*calls); n < 2 {
+		t.Errorf("a live agent's parked sentence must be re-submitted, Enter sent %d times", n)
+	}
+}
+
+// The Escape preamble is what cancels a trust dialog drawn after the first
+// check: a shell in the foreground after it means no text is typed at all.
+func TestSendWakeUpWithText_TypesNothingWhenPreambleEndsTheAgent(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	session := "inject-claude-preamble"
+	injectionTestSession(t, session)
+	calls := stubForegroundSequence(t, "claude", "bash")
+
+	err := SendWakeUpWithText(session, "plan", &ClaudeCodeProvider{}, "You have 2 new messages", false)
+	if !errors.Is(err, ErrInjectionSkipped) {
+		t.Fatalf("got %v, want ErrInjectionSkipped", err)
+	}
+	for _, k := range sentKeys(*calls) {
+		if strings.Contains(k, " -l ") || strings.HasSuffix(k, " Enter") {
+			t.Errorf("nothing may be typed or submitted after the preamble ended the agent, sent %q", k)
+		}
 	}
 }

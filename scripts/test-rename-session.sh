@@ -5,8 +5,9 @@
 # Hermetic: muxcode built from the tree, scratch HOME, state, lifecycle log and
 # config, a private tmux server (scripts/lib/private-tmux.sh). A real daemon,
 # monitor and `inbox --poll --loop` listener (role test) run for the session;
-# the build window's agent pane (.1, where muxcode targets) is a stub agent that
-# draws a `❯` prompt and, on every wake-up typed into it, consumes its inbox
+# the build window's agent pane (.1, where muxcode targets) is a stub agent, run
+# under scripts/lib/agent-standin.py so the pane's foreground is not a shell
+# (MUX-262), that draws a `❯` prompt and, on every wake-up typed into it, consumes its inbox
 # into a log — so delivery is checked per message, not by pane bytes. upgrade-daemons is
 # always scoped with --session: unscoped, it judges every daemon on the machine
 # against this private server (found by MUX-231 Phase 1).
@@ -101,11 +102,11 @@ done
 STUB
 chmod +x "$WORK/build-stub.sh"
 : >"$WORK/build-pane.log"; : >"$WORK/build-inbox.log"
-tmux split-window -t "$S:build" -c "$WORK" "exec '$WORK/build-stub.sh'"
+tmux split-window -t "$S:build" -c "$WORK" "exec python3 '$REPO/scripts/lib/agent-standin.py' run '$WORK/build-stub.sh'"
 B=$("$MUX" bus-dir "$S"); BUS_SESSION="$S" "$MUX" init --memory-dir "$WORK/memory" >/dev/null 2>&1
 ( cd "$WORK" && exec "$MUX" watch "$S" --poll 1 --debounce 1 >"$WORK/daemon.log" 2>&1 & )
 ( cd "$WORK" && exec "$MUX" watch --monitor "$S" >"$WORK/monitor.log" 2>&1 & )
-( AGENT_ROLE=test BUS_SESSION="$S" exec bash -c "'$MUX' inbox --poll --loop >'$WORK/listener.out' 2>&1; echo listener-exit-rc=\$? >>'$WORK/listener.out'; sleep 3600" & )
+( AGENT_ROLE=test BUS_SESSION="$S" exec bash -c "'$MUX' inbox --poll --loop >'$WORK/listener.out' 2>&1; echo listener-exit-rc=\$? >>'$WORK/listener.out'; sleep 3600" >/dev/null 2>&1 & )
 D=""; M=""; L=""
 for i in $(seq 1 80); do
   D=$(holder "$B/lock/daemon.owner"); M=$(holder "$B/lock/monitor.owner"); L=$(listener_of "$S" test)
@@ -210,7 +211,7 @@ while IFS= read -r line; do
 done
 STUB
 chmod +x "$WORK/rv-stub.sh"; : >"$WORK/rv-pane.log"; : >"$WORK/rv-inbox.log"
-tmux split-window -t "$S2:build" -c "$WORK" "exec '$WORK/rv-stub.sh'"
+tmux split-window -t "$S2:build" -c "$WORK" "exec python3 '$REPO/scripts/lib/agent-standin.py' run '$WORK/rv-stub.sh'"
 B2=$("$RMUX" bus-dir "$S2"); BUS_SESSION="$S2" "$RMUX" init --memory-dir "$WORK/memory-rv" >/dev/null 2>&1
 ( cd "$WORK" && exec "$RMUX" watch "$S2" --poll 1 --debounce 1 >"$WORK/rv-daemon.log" 2>&1 & )
 ( cd "$WORK" && exec "$RMUX" watch --monitor "$S2" >"$WORK/rv-monitor.log" 2>&1 & )

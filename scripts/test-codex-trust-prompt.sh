@@ -14,7 +14,9 @@
 #   B3 the fake codex at its composer — the payload lands
 #
 # Hermetic: scratch BUS_SESSION + scratch tmux session, no daemon. Skips exit
-# 2, and a coverage floor keeps a partial run from reporting green.
+# 2, and a coverage floor keeps a partial run from reporting green. The fake
+# codex runs under scripts/lib/agent-standin.py so the pane's foreground is not
+# a shell (MUX-262).
 #
 # REQUIRES: go, tmux, muxcode.
 #
@@ -26,7 +28,7 @@ PASS=0
 FAIL=0
 ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
-EXPECTED_PASS=30
+EXPECTED_PASS=31
 
 command -v go      >/dev/null 2>&1 || { echo "SKIP: go is required"; exit 2; }
 command -v tmux    >/dev/null 2>&1 || { echo "SKIP: tmux is required"; exit 2; }
@@ -35,11 +37,17 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOD="$ROOT/tools/muxcode"
 [ -f "$MOD/go.mod" ] || { echo "SKIP: $MOD/go.mod not found"; exit 2; }
 
+WORK=$(mktemp -d /tmp/trust-test-XXXXXX)
+# The binary under test is this tree's, never the installed one (MUX-262).
+MUX="$WORK/build/muxcode"
+(cd "$MOD" && go build -buildvcs=false -o "$MUX" .) || { echo "SKIP: go build muxcode failed"; rm -rf "$WORK"; exit 2; }
+. "$ROOT/scripts/lib/scratch-bin.sh"
+scratch_bin_first "$WORK/bin"
+
 . "$ROOT/scripts/lib/muxcode-bus-dir.sh"
 SESSION="trust-test-$$"
 export BUS_SESSION="$SESSION"
 BUSDIR="$(muxcode_bus_dir muxcode "$SESSION")" || exit 1
-WORK=$(mktemp -d /tmp/trust-test-XXXXXX)
 export MUXCODE_LIFECYCLE_LOG_DIR="$WORK/lifecycle"
 LIFELOG="$MUXCODE_LIFECYCLE_LOG_DIR/$SESSION.log"
 # Codex scrape road: the message payload itself is typed, which is the
@@ -155,7 +163,7 @@ IFS= read -r _
 printf '› Ask Codex to do anything\n  ? for shortcuts\n  gpt-5.6-luna medium · ~/repo\n'
 sleep 120
 EOF
-tmux send-keys -t "$SESSION:build.1" "bash $WORK/fake-codex.sh" Enter
+tmux send-keys -t "$SESSION:build.1" "python3 '$ROOT/scripts/lib/agent-standin.py' run bash $WORK/fake-codex.sh" Enter
 shown=0
 for _ in $(seq 1 25); do
   if tmux capture-pane -t "$SESSION:build.1" -p 2>/dev/null | grep -qF 'Press enter to continue'; then
@@ -210,11 +218,16 @@ deliver_out=$(muxcode deliver build --force 2>&1 || true)
 echo "  [diag] deliver: $deliver_out"
 sleep 0.6
 cap=$(tmux capture-pane -t "$SESSION:build.1" -pJ 2>/dev/null || true)
-if printf '%s' "$cap" | grep -qF "$PAY"; then
-  ok "payload landed at the composer"
+if printf '%s' "$cap" | grep -qF "You have new messages"; then
+  ok "the wake sentence landed at the composer"
 else
-  fail "payload landed at the composer"
+  fail "the wake sentence landed at the composer"
   printf '%s\n' "$cap" | grep -v '^[[:space:]]*$' | sed 's/^/    | /'
+fi
+if muxcode inbox --role build --peek 2>/dev/null | grep -qF "$PAY"; then
+  ok "the payload waits in the inbox"
+else
+  fail "the payload waits in the inbox"
 fi
 refused_after=$(grep -c '"event":"injection-refused"' "$LIFELOG" 2>/dev/null || true)
 if [ "${refused_after:-0}" -eq "${refused_before:-0}" ]; then

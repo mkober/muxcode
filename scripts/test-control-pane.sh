@@ -6,7 +6,8 @@
 # supervision sweep creates the control panes. The per-window pane-order
 # + delivery check is the one that protects the delivery layer: a
 # creation-order slip types agent messages into an nvim buffer on every
-# window at once.
+# window at once. The agent stand-ins in pane 1 run under
+# scripts/lib/agent-standin.py so the pane's foreground is not a shell (MUX-262).
 #
 # Requires installed muxcode >= v0.1.0, which shipped MUX-108 (run ./build.sh first).
 set -euo pipefail
@@ -50,6 +51,7 @@ trap cleanup EXIT
 ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
+STANDIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/agent-standin.py"
 panes_of() { tmux list-panes -t "$SESSION:$1" -F '#{pane_index}:#{pane_current_command}' 2>/dev/null || true; }
 
 echo "=== control pane integration test (MUX-108) ==="
@@ -60,7 +62,7 @@ tmux new-session -d -s "$SESSION" -n edit -x 200 -y 50
 for w in build run; do tmux new-window -t "$SESSION" -n "$w"; done
 for w in edit build run; do
   tmux split-window -h -t "$SESSION:$w"
-  tmux send-keys -t "$SESSION:$w.1" -l -- 'PS1="❯ "; clear'
+  tmux send-keys -t "$SESSION:$w.1" -l -- "exec python3 '$STANDIN' echo"
   tmux send-keys -t "$SESSION:$w.1" Enter
 done
 sleep 1

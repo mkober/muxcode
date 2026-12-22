@@ -66,7 +66,7 @@ func HoldUntrustedClaudeExit(session, role string) bool {
 		return false
 	}
 	target := PaneTarget(session, role)
-	if shell, cmd, err := paneForegroundIsShell(target); err == nil && cmd != "" && !shell {
+	if paneForegroundLive(target) {
 		return false
 	}
 	content, err := TmuxCapturePaneLines(target, claudeUntrustedExitLines)

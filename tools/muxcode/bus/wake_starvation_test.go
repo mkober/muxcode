@@ -66,8 +66,9 @@ func starvedReviewFixture(t *testing.T, session string, taskAge int64, replyActi
 // TestCodexSendWakeUp_StaleOrAnsweredTaskDoesNotStarveWake is the MUX-192
 // delivery pin inverted: an unforced wake to an idle codex agent is no longer
 // refused by an in-flight task past the send grace, nor by a fresh one whose
-// request was answered under another id for the same action — the pending
-// request is typed into the pane.
+// request was answered under another id for the same action — the wake types
+// its fixed sentence into the pane (MUX-262: the pending request itself stays
+// queued for the agent's own `muxcode inbox`, never typed).
 func TestCodexSendWakeUp_StaleOrAnsweredTaskDoesNotStarveWake(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -87,8 +88,12 @@ func TestCodexSendWakeUp_StaleOrAnsweredTaskDoesNotStarveWake(t *testing.T) {
 			if errors.Is(err, ErrInjectionSkipped) {
 				t.Fatalf("the wake must not be skipped, got %v", err)
 			}
-			if !strings.Contains(strings.Join(sentKeys(*calls), "\n"), "review the fix") {
-				t.Errorf("the pending request must be typed into the idle pane, sent %v", sentKeys(*calls))
+			assertWakeTyped(t, *calls, codexScrapeSentence(session, "review"))
+			if strings.Contains(strings.Join(sentKeys(*calls), "\n"), "review the fix") {
+				t.Errorf("the pending request's text must not be typed, sent %v", sentKeys(*calls))
+			}
+			if rows, _ := Peek(session, "review"); len(rows) != 1 || rows[0].Payload != "review the fix" {
+				t.Errorf("the pending request must wait in review's inbox, have %+v", rows)
 			}
 		})
 	}
