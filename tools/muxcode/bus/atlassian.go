@@ -1297,7 +1297,25 @@ func orNone(s string) string {
 
 // --- Confluence API ---
 
-// ConfluenceRead fetches a Confluence page and returns formatted output.
+// confluenceGet performs a GET and returns the body, the status code, and an
+// error only when the request itself fails.
+func confluenceGet(cfg *AtlassianConfig, apiURL string) ([]byte, int, error) {
+	resp, err := atlassianRequest("GET", apiURL, nil, cfg)
+	if err != nil {
+		return nil, 0, fmt.Errorf("Confluence API request failed: %w", err)
+	}
+	body, err := readResponseBody(resp)
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading response: %w", err)
+	}
+	return body, resp.StatusCode, nil
+}
+
+// ConfluenceRead fetches a Confluence page through the v2 pages API and
+// returns formatted output. Atlassian removed the v1 /rest/api/content/{id}
+// endpoint (HTTP 410). A page that is not found as published is retried as an
+// unpublished draft (get-draft=true). The space key and name come from a second
+// v2 call; a failure there is reported as Unknown, not as an error.
 func ConfluenceRead(cfg *AtlassianConfig, pageID string) (string, error) {
 	baseURL := cfg.ConfluenceBaseURL
 	if baseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
@@ -1306,36 +1324,31 @@ func ConfluenceRead(cfg *AtlassianConfig, pageID string) (string, error) {
 	if err := validatePageID(pageID); err != nil {
 		return "", err
 	}
+	base := strings.TrimRight(baseURL, "/")
 
-	apiURL := fmt.Sprintf("%s/wiki/rest/api/content/%s?expand=body.atlas_doc_format,version,space,ancestors",
-		strings.TrimRight(baseURL, "/"), pageID)
-
-	resp, err := atlassianRequest("GET", apiURL, nil, cfg)
+	apiURL := fmt.Sprintf("%s/wiki/api/v2/pages/%s?body-format=atlas_doc_format", base, pageID)
+	body, status, err := confluenceGet(cfg, apiURL)
 	if err != nil {
-		return "", fmt.Errorf("Confluence API request failed: %w", err)
+		return "", err
 	}
-
-	body, err := readResponseBody(resp)
-	if err != nil {
-		return "", fmt.Errorf("reading response: %w", err)
+	if status == 404 {
+		body, status, err = confluenceGet(cfg, apiURL+"&get-draft=true")
+		if err != nil {
+			return "", err
+		}
 	}
-
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("Confluence API returned HTTP %d: %s", resp.StatusCode, string(body))
+	if status != 200 {
+		return "", fmt.Errorf("Confluence API returned HTTP %d: %s", status, string(body))
 	}
 
 	var page struct {
-		Title string `json:"title"`
-		Space struct {
-			Key  string `json:"key"`
-			Name string `json:"name"`
-		} `json:"space"`
+		Title   string `json:"title"`
+		Status  string `json:"status"`
+		SpaceID string `json:"spaceId"`
 		Version struct {
-			Number int `json:"number"`
-			By     struct {
-				DisplayName string `json:"displayName"`
-			} `json:"by"`
-			When string `json:"when"`
+			Number    int    `json:"number"`
+			AuthorID  string `json:"authorId"`
+			CreatedAt string `json:"createdAt"`
 		} `json:"version"`
 		Body struct {
 			AtlasDocFormat struct {
@@ -1348,35 +1361,28 @@ func ConfluenceRead(cfg *AtlassianConfig, pageID string) (string, error) {
 		return "", fmt.Errorf("parsing Confluence response: %w", err)
 	}
 
-	title := page.Title
-	if title == "" {
-		title = "Untitled"
-	}
-	spaceKey := page.Space.Key
-	if spaceKey == "" {
-		spaceKey = "Unknown"
-	}
-	spaceName := page.Space.Name
-	if spaceName == "" {
-		spaceName = "Unknown"
-	}
-	versionBy := page.Version.By.DisplayName
-	if versionBy == "" {
-		versionBy = "Unknown"
-	}
-	versionWhen := page.Version.When
-	if versionWhen == "" {
-		versionWhen = "Unknown"
+	spaceKey, spaceName := "Unknown", "Unknown"
+	if page.SpaceID != "" {
+		spaceBody, spaceStatus, err := confluenceGet(cfg, fmt.Sprintf("%s/wiki/api/v2/spaces/%s", base, url.PathEscape(page.SpaceID)))
+		if err == nil && spaceStatus == 200 {
+			var space struct {
+				Key  string `json:"key"`
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(spaceBody, &space) == nil {
+				spaceKey, spaceName = orUnknown(space.Key), orUnknown(space.Name)
+			}
+		}
 	}
 
-	pageURL := fmt.Sprintf("%s/wiki/spaces/%s/pages/%s",
-		strings.TrimRight(baseURL, "/"), spaceKey, pageID)
+	pageURL := fmt.Sprintf("%s/wiki/spaces/%s/pages/%s", base, spaceKey, pageID)
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "=== Confluence Page %s ===\n", pageID)
-	fmt.Fprintf(&sb, "Title: %s\n", title)
-	fmt.Fprintf(&sb, "Space: %s [%s]\n", spaceName, spaceKey)
-	fmt.Fprintf(&sb, "Version: %d by %s (%s)\n", page.Version.Number, versionBy, versionWhen)
+	fmt.Fprintf(&sb, "Title: %s\n", orUnknownTitle(page.Title))
+	fmt.Fprintf(&sb, "Status: %s\n", orUnknown(page.Status))
+	fmt.Fprintf(&sb, "Space: %s [%s] (id %s)\n", spaceName, spaceKey, orUnknown(page.SpaceID))
+	fmt.Fprintf(&sb, "Version: %d by %s (%s)\n", page.Version.Number, orUnknown(page.Version.AuthorID), orUnknown(page.Version.CreatedAt))
 	fmt.Fprintf(&sb, "URL: %s\n", pageURL)
 	sb.WriteString("\n--- Content ---\n")
 
@@ -1397,7 +1403,49 @@ func ConfluenceRead(cfg *AtlassianConfig, pageID string) (string, error) {
 	return sb.String(), nil
 }
 
-// ConfluenceUpdate updates a Confluence page using a JSON payload file.
+func orUnknown(s string) string {
+	if s == "" {
+		return "Unknown"
+	}
+	return s
+}
+
+func orUnknownTitle(s string) string {
+	if s == "" {
+		return "Untitled"
+	}
+	return s
+}
+
+// confluenceV2UpdatePayload converts an update payload to the v2 pages API
+// shape. It accepts the v1 shape the confluence-update-page skill documents
+// (body.atlas_doc_format / body.storage objects, a "type" field) as well as a
+// payload already in v2 shape, so callers written for v1 keep working. It sets
+// id to the page being updated and status to "current" unless the payload
+// names one.
+func confluenceV2UpdatePayload(pageID string, raw []byte) ([]byte, error) {
+	var p map[string]any
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, fmt.Errorf("parsing payload file: %w", err)
+	}
+	if body, ok := p["body"].(map[string]any); ok {
+		for _, rep := range []string{"atlas_doc_format", "storage"} {
+			if inner, ok := body[rep].(map[string]any); ok {
+				p["body"] = map[string]any{"representation": rep, "value": inner["value"]}
+				break
+			}
+		}
+	}
+	delete(p, "type")
+	p["id"] = pageID
+	if s, _ := p["status"].(string); s == "" {
+		p["status"] = "current"
+	}
+	return json.Marshal(p)
+}
+
+// ConfluenceUpdate updates a Confluence page through the v2 pages API using a
+// JSON payload file (v1 or v2 shape — see confluenceV2UpdatePayload).
 func ConfluenceUpdate(cfg *AtlassianConfig, pageID, payloadFile string) (string, error) {
 	baseURL := cfg.ConfluenceBaseURL
 	if baseURL == "" || cfg.UserEmail == "" || cfg.APIToken == "" {
@@ -1407,12 +1455,16 @@ func ConfluenceUpdate(cfg *AtlassianConfig, pageID, payloadFile string) (string,
 		return "", err
 	}
 
-	payload, err := os.ReadFile(payloadFile)
+	raw, err := os.ReadFile(payloadFile)
 	if err != nil {
 		return "", fmt.Errorf("reading payload file: %w", err)
 	}
+	payload, err := confluenceV2UpdatePayload(pageID, raw)
+	if err != nil {
+		return "", err
+	}
 
-	apiURL := fmt.Sprintf("%s/wiki/rest/api/content/%s",
+	apiURL := fmt.Sprintf("%s/wiki/api/v2/pages/%s",
 		strings.TrimRight(baseURL, "/"), pageID)
 
 	resp, err := atlassianRequest("PUT", apiURL, strings.NewReader(string(payload)), cfg)
