@@ -62,6 +62,7 @@ type GraphRun struct {
 	UpdatedAt     int64          `json:"updated_at"`
 	EdgeFires     map[string]int `json:"edge_fires,omitempty"`
 	RetryNote     string         `json:"retry_note,omitempty"` // last retry's re-target decision — see GraphRun doc
+	Retries       int            `json:"retries,omitempty"`    // how many times the run was retried — the run_retried condition reads it
 
 	TriggerInferred bool `json:"trigger_inferred,omitempty"`
 	AutoApprove     bool `json:"auto_approve,omitempty"` // the user launched it with gate auto-approval — see autoApproveDenial
@@ -852,8 +853,13 @@ func RetryGraphRun(session, runID, fromNode string) (*GraphRetryResult, error) {
 	}
 	downstream := retryDownstream(g, fromNode)
 
+	run.Retries++
 	resume := map[string]bool{fromNode: true}
-	if rearms := staleApprovalGates(session, runID, g, byID, fromNode, downstream); len(rearms) > 0 {
+	rearms, err := keepRetryGates(session, runID, byID, res.Requested, staleApprovalGates(session, runID, g, byID, fromNode, downstream))
+	if err != nil {
+		return nil, err
+	}
+	if len(rearms) > 0 {
 		res.Rearmed = rearms
 		resume = map[string]bool{}
 		var names, noted []string
@@ -904,6 +910,41 @@ func RetryGraphRun(session, runID, fromNode string) (*GraphRetryResult, error) {
 	}
 	run.State = GraphRunRunning
 	return res, WriteGraphRun(session, run)
+}
+
+// keepRetryGates drops from rearms each retry_keeps_approval gate the retry
+// may keep under MUX-268 decision D4 (retryKeepsGate) and returns the rest.
+// A flagged gate that is re-armed has its reason saved for its prompt; a
+// reason that cannot be saved fails the retry before anything is purged, so a
+// gate is never asked again without saying why (D4). The retry can be made
+// again once the reason can be written.
+func keepRetryGates(session, runID string, byID map[string]*Node, requested string, rearms []GateRearm) ([]GateRearm, error) {
+	var actor, reason string
+	var keep, decided bool
+	var rest []GateRearm
+	for _, r := range rearms {
+		if n := byID[r.Gate]; n == nil || !n.RetryKeepsApproval {
+			rest = append(rest, r)
+			continue
+		}
+		if !decided {
+			actor = BusActorVerified()
+			keep, reason = retryKeepsGate(session, runID, actor)
+			decided = true
+		}
+		if keep {
+			LogLifecycle(session, "info", actor, "graph-retry-gate-kept",
+				fmt.Sprintf("%s: --from %s keeps gate %s's approval — %s", runID, requested, r.Gate, reason))
+			continue
+		}
+		if err := atomicWriteFile(rearmReasonPath(session, runID, r.Gate), []byte(reason)); err != nil {
+			return nil, fmt.Errorf("retry --from %s: cannot save why gate %q asks again: %w", requested, r.Gate, err)
+		}
+		LogLifecycle(session, "info", actor, "graph-retry-gate-asked",
+			fmt.Sprintf("%s: --from %s asks gate %s again — %s", runID, requested, r.Gate, reason))
+		rest = append(rest, r)
+	}
+	return rest, nil
 }
 
 // retryDownstream returns everything reachable from fromNode, itself

@@ -92,7 +92,7 @@ The same `57` run as instance 1, after a third retry. Read by plan from the run'
   Review was failing because the spec was out of date. The template has no road out of that.
 - Edit reconciled the spec through plan after the run had failed, then proposed a hand commit, a
   retry from `preflight` and another `run-gate` approval
-  ([MUX-268](../backlog/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)).
+  ([MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)).
 
 Two things in this log that are configuration, not defects: edit approved `run-gate` and the hold
 because that session sets `MUXCODE_GATE_AUTHORITY_ROLES=user,edit` and

@@ -250,7 +250,9 @@ var builtinGraphJSON = map[string]string{
     ` + storyStageNode("tracker-phases-done", "Stage PHASES VERIFIED: for each phase of the doc now fully checked, move its subtask, or each of its subtasks, through In Progress to Done, skipping any already Done; then move the subtask of the first phase still open, if any, to In Progress. If the doc changed materially, update the story description to match it, keeping content the doc does not cover.") + `,
     ` + storyStageNode("tracker-pr-opened", "Stage PR OPENED: move the story to In Review; comment the PR link on the story and on the epic. The ship step reported: ${output:ship}."+postCommitNoWrites) + `,
     ` + storyStageNode("tracker-done", "Stage MERGED: move the story to Done and comment the merge on it; comment on the epic that the story is merged. The merge step reported: ${output:merge}."+postCommitNoWrites) + `,
-    {"id": "run-gate", "type": "wait_human", "message": "Approve working every story of epic ${intent} unattended — this one approval releases all of the loop's git work for the whole run, story after story, with no further approval: switch the checkout to main and pull it, adopt a story's existing branch or create its branch off main, sync a stale branch with origin/main, commit the story's work, push it and open its PR, commit, push and reply to CI and review-comment fixes, merge the PR, delete its branch and update main, then take the next story. A file in the working tree this run did not write stops the run with nothing stashed; the run's own uncommitted doc writes pass and its ship commits them; a sync conflict, a failed ship, a refused merge or a branch switch that would carry the run's writes onto another story's branch parks for a person. Or cancel the run"},
+    {"id": "run-gate", "type": "wait_human", "retry_keeps_approval": true, "message": "Approve working every story of epic ${intent} unattended — this one approval releases all of the loop's git work for the whole run, story after story, with no further approval: switch the checkout to main and pull it, adopt a story's existing branch or create its branch off main, sync a stale branch with origin/main, commit the story's work, push it and open its PR, commit, push and reply to CI and review-comment fixes, merge the PR, delete its branch and update main, then take the next story. A file in the working tree this run did not write stops a fresh launch with nothing stashed, and on a retry parks for you to adopt it or stop; the run's own uncommitted work — its doc writes and its workers' changes — passes and its ship commits it; a sync conflict, a failed ship, a refused merge or a branch switch that would carry the run's writes onto another story's branch parks for a person. Your own retry of this run on the same branch and story keeps this approval; any other retry asks again, saying why. Or cancel the run"},
+    {"id": "tree-retried", "type": "condition", "conditions": {"run_retried": "preflight"}},
+    {"id": "tree-gate", "type": "wait_human", "never_auto_approve": true, "adopts_tree": true, "message": "This run was retried, and the working tree holds files it cannot prove it wrote — preflight reported: ${output:preflight}. Approve adopting them into the story this run works: they become the run's own and its next commit carries them. Or cancel the run to stop with the tree untouched. Nothing is stashed, reset or discarded either way."},
     {"id": "preflight", "type": "send", "role": "commit", "action": "pr-read", "message": "Fetch origin (git fetch origin --prune — it moves no local branch and touches no file), then report, changing nothing else, the current branch (git branch --show-current) and the working tree status with untracked files (git status --porcelain --untracked-files=all). If the current branch is main, your reply MUST contain the literal token ON-MAIN; otherwise it must not. ` + dirtyTreeStops + `"},
     {"id": "on-main", "type": "condition", "conditions": {"output_token": "ON-MAIN"}},
     {"id": "stay-check", "type": "condition", "conditions": {"own_writes": {"pending": true}}},
@@ -302,6 +304,9 @@ var builtinGraphJSON = map[string]string{
     {"from": "tracker-consent", "to": "run-gate"},
     {"from": "run-gate", "to": "preflight"},
     {"from": "preflight", "to": "on-main"},
+    {"from": "preflight", "to": "tree-retried", "outcome": "failure"},
+    {"from": "tree-retried", "to": "tree-gate"},
+    {"from": "tree-gate", "to": "preflight", "max_iterations": 3},
     {"from": "on-main", "to": "select"},
     {"from": "on-main", "to": "stay-check", "outcome": "failure"},
     {"from": "stay-check", "to": "select"},
@@ -955,12 +960,14 @@ const neverRewriteOrigin = "If origin already has the branch, never rewrite it �
 // person rather than retrying a push that would lose work.
 const storyPRPush = "Fetch origin. " + neverRewriteOrigin
 
-// dirtyTreeStops ends the epic story loop's launch preflight: a dirty tree
-// fails the run before select, on main as on a story branch, since a story
-// worked over unrelated edits would commit them at ship (Decision 7). The
-// run's own doc writes pass (MUX-264 D1): a retry of a run that failed after
-// draft or update-spec finds them there, and its ship commits them.
-const dirtyTreeStops = "Then run " + ownWritesCommand + " If the status lists any other file, tracked or untracked, change nothing — no stash, no commit — list every such file and exit non-zero: the loop stops until the tree is clean, and a story's uncommitted work must be committed on its own branch first. A tree that is clean, or holds only the run's own writes, exits zero, on main or not"
+// dirtyTreeStops ends the epic story loop's preflight: a dirty tree fails
+// preflight before select, on main as on a story branch, since a story worked
+// over unrelated edits would commit them at ship (Decision 7). The run's own
+// writes pass — plan's doc writes (MUX-264 D1) and every worker node's changes
+// (MUX-268 D1) — so a retry of a run stopped mid-story finds its own work and
+// its ship commits it. A failure stops a fresh launch; on a retry it parks at
+// tree-gate, adopt or stop (MUX-268 D3).
+const dirtyTreeStops = "Then run " + ownWritesCommand + " If the status lists any other file, tracked or untracked, change nothing — no stash, no commit — list every such file and exit non-zero: a fresh launch stops until the tree is clean, and a retried run asks a person whether to adopt the files. A tree that is clean, or holds only the run's own writes, exits zero, on main or not"
 
 // storyVerifyRule is how an epic story loop worker evidences its work: the
 // repo the loop runs in may have no scripts/test-*.sh, so the doc's

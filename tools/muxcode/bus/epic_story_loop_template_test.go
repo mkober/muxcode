@@ -65,7 +65,7 @@ func TestEpicStoryLoopTemplate(t *testing.T) {
 		}
 	}
 	sort.Strings(hold)
-	if want := "adopt-branch-unverified,create-branch-unverified,decision-gate,fix-decision-gate,fix-stuck-gate,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,switch-gate,sync-conflict,to-main-unverified"; strings.Join(hold, ",") != want {
+	if want := "adopt-branch-unverified,create-branch-unverified,decision-gate,fix-decision-gate,fix-stuck-gate,merge-stuck-gate,pr-push-unverified,pr-sync-conflict,ship-stuck-gate,switch-gate,sync-conflict,to-main-unverified,tree-gate"; strings.Join(hold, ",") != want {
 		t.Errorf("never_auto_approve gates %v, want exactly %s", hold, want)
 	}
 
@@ -182,13 +182,42 @@ func TestEpicStoryLoopHasNoPerStoryGate(t *testing.T) {
 		t.Fatal("run-gate must be the run's one approval of its git work")
 	}
 	onlyReachedFrom(t, g, "run-gate", "tracker-consent", OutcomeSuccess)
-	onlyReachedFrom(t, g, "preflight", "run-gate", OutcomeSuccess)
+	preflightEntries(t, g, byID)
+}
+
+// preflightEntries pins the two roads into the 57 preflight: run-gate, and
+// the MUX-268 adopt-or-stop gate, itself reached only through a failed
+// preflight and the retry check — so every road into the git work still
+// passes run-gate first.
+func preflightEntries(t *testing.T, g *Graph, byID map[string]*Node) {
+	t.Helper()
+	var from []string
+	for _, e := range g.Edges {
+		if e.To == "preflight" {
+			from = append(from, e.From+"/"+edgeOutcome(e))
+		}
+	}
+	sort.Strings(from)
+	if got, want := strings.Join(from, ","), "run-gate/success,tree-gate/success"; got != want {
+		t.Errorf("preflight reached from %s, want %s", got, want)
+	}
+	onlyReachedFrom(t, g, "tree-gate", "tree-retried", OutcomeSuccess)
+	onlyReachedFrom(t, g, "tree-retried", "preflight", OutcomeFailure)
+	if tg := byID["tree-gate"]; tg == nil || !tg.NeverAutoApprove || !tg.AdoptsTree {
+		t.Error("tree-gate must be a never_auto_approve adopts_tree gate")
+	}
 }
 
 // Every outcome of the advisory tracker-done stage loops to select, capped,
-// resetting every inner loop's budget for the next story.
+// resetting every inner loop's budget for the next story. A loop the story
+// cannot reach — tree-gate -> preflight runs once per run, before select —
+// keeps a run-wide budget and is not reset.
 func TestEpicStoryLoopNextStoryEdges(t *testing.T) {
 	g, _ := storyLoop(t)
+	inStory := reachableFrom(g, "select")
+	if inStory["preflight"] || !inStory["ship"] {
+		t.Fatal("control: the story loop must hold ship and not preflight, or the exemption below is wrong")
+	}
 	var outer []Edge
 	for _, e := range g.Edges {
 		if e.From == "tracker-done" {
@@ -213,7 +242,7 @@ func TestEpicStoryLoopNextStoryEdges(t *testing.T) {
 		}
 		for _, inner := range g.Edges {
 			storyBudget := inner.From == "selected" && inner.To == "story-writes"
-			if inner.Capped() && inner.From != "tracker-done" && !storyBudget && !reset[inner.From+"->"+inner.To] {
+			if inner.Capped() && inStory[inner.From] && inner.From != "tracker-done" && !storyBudget && !reset[inner.From+"->"+inner.To] {
 				t.Errorf("tracker-done -%s-> select leaves %s->%s's budget spent for the next story", edgeOutcome(e), inner.From, inner.To)
 			}
 		}
@@ -464,4 +493,18 @@ func TestEpicStoryLoopUntrackedResolveFailsTheRun(t *testing.T) {
 	if s := nodeState(t, runTestSession, run.ID, "select"); s != GraphNodePending {
 		t.Errorf("select %q, want never dispatched", s)
 	}
+}
+
+// reachableFrom is every node an edge path from start reaches, start included.
+func reachableFrom(g *Graph, start string) map[string]bool {
+	seen := map[string]bool{start: true}
+	for queue := []string{start}; len(queue) > 0; queue = queue[1:] {
+		for _, e := range g.Edges {
+			if e.From == queue[0] && !seen[e.To] {
+				seen[e.To] = true
+				queue = append(queue, e.To)
+			}
+		}
+	}
+	return seen
 }

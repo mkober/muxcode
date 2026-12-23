@@ -26,8 +26,9 @@
 # DEVIATION: the run drives the builtin exported by `muxcode graph export`, with
 # its spawn nodes (implement, fix, criteria, pr-fix) turned into send nodes to
 # edit — a spawn launches a real agent window and AI CLI, which a hermetic
-# script must not do (as in test-multi-phase-graph.sh). Every other node, edge,
-# gate, cap and message is the builtin's.
+# script must not do (as in test-multi-phase-graph.sh). The decision gates and
+# their record nodes (MUX-267) go with them: a gate answers only for a spawn
+# node. Every other node, edge, gate, cap and message is the builtin's.
 #
 #   0  the builtin and its spawn-free copy validate; a launch whose intent is
 #      not one Jira key is refused
@@ -155,8 +156,17 @@ EPIC=PBP1-5337
 CLEAN_REVIEW="0 must-fix, 0 should-fix, 0 nits. Reviewed. EXIT=0"
 
 # The builtin with its spawn nodes as sends to edit — see DEVIATION above.
+# A decision gate answers only for a spawn node (MUX-267), and a send never
+# ends needs-decision, so each gate and the record node it feeds are dropped.
 "$MUX" graph export 57-epic-story-loop 2>/dev/null \
-  | jq '.nodes |= map(if .type == "spawn" then .type = "send" | .action = "g-work" else . end)' >"$WORK/loop.json"
+  | jq '([.nodes[] | select(.answers_for != null) | .id]) as $gates
+        | ($gates + [.edges[] | select(.from as $f | $gates | index($f)) | .to]) as $drop
+        | .nodes |= map(select(.id as $i | $drop | index($i) | not))
+        | .edges |= map(select((.from as $f | $drop | index($f) | not) and (.to as $t | $drop | index($t) | not)))
+        | .edges |= map(if .resets_iterations then .resets_iterations |= map(select(split("->") as $p
+            | ($drop | index($p[0]) | not) and ($drop | index($p[1]) | not))) else . end)
+        | .edges |= map(if .clears_outputs then .clears_outputs |= map(select(. as $n | $drop | index($n) | not)) else . end)
+        | .nodes |= map(if .type == "spawn" then .type = "send" | .action = "g-work" else . end)' >"$WORK/loop.json"
 
 # --- Fixture repos ---------------------------------------------------------
 # new_repos <scenario> — a bare origin with main, the work clone the session

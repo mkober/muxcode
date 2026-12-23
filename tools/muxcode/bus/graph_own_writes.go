@@ -16,9 +16,10 @@ import (
 	"strings"
 )
 
-// OwnWrite is one file a graph run's plan wrote in the session checkout
-// (MUX-264): recorded so a clean-tree check can tell the run's own
-// uncommitted doc writes from a stranger's. Hash is the content the write
+// OwnWrite is one file a graph run wrote in the session checkout: by plan's
+// tool calls (MUX-264), by a worker node, or adopted at an adopts_tree gate
+// (MUX-268, graph_retry_own_work.go). Recorded so a clean-tree check can tell
+// the run's own uncommitted work from a stranger's. Hash is the content the write
 // left — ownWriteDeleted for a removal — so the file is the run's own only
 // while it still holds that content: a later edit by anyone else makes it
 // foreign again. Spec is the active spec's filename stem when the write was
@@ -26,7 +27,8 @@ import (
 // recording time in Unix nanoseconds and orders a path's records.
 //
 // On disk (ownWritesPath) one JSON object per line, appended by plan's tool
-// hooks from the evidence of each call (plan_write_evidence.go).
+// hooks from the evidence of each call (plan_write_evidence.go), by the
+// executor as a worker node finishes, and by an adopting gate's release.
 type OwnWrite struct {
 	Path string `json:"path"`
 	Hash string `json:"hash"`

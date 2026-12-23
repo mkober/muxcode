@@ -55,14 +55,6 @@ const SpecChangeAction = "spec-change"
 
 // spawnRunOwner reports which graph run a spawn role was created for.
 func spawnRunOwner(session, role string) (string, bool) {
-	entries, err := ReadSpawnEntries(session)
-	if err != nil {
-		return "", false
-	}
-	for _, e := range entries {
-		if e.SpawnRole == role && e.RunID != "" {
-			return e.RunID, true
-		}
-	}
-	return "", false
+	runID, _, ok := spawnRunNode(session, role)
+	return runID, ok
 }

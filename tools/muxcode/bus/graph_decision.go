@@ -370,15 +370,20 @@ func releaseHold(session, runID, nodeID, hold string) bool {
 // gate waits anyway. A decision gate's marker is what makes it ask — without it
 // --answer is refused as asking nothing — so the gate stays ready, retried each
 // tick, until the marker is written.
+//
+// An adopts_tree gate (MUX-268) takes the same road without the answer: its
+// approval adopts the files its prompt lists, so the person must see that list
+// before the gate can wait — a lost notice would strand the retry on a list
+// nobody was shown.
 func gatePendingMarker(session string, run *GraphRun, n *Node, prompt, notice string) (any, error) {
-	if n.AnswersFor == "" {
+	if n.AnswersFor == "" && !n.AdoptsTree {
 		return map[string]any{"message": prompt}, nil
 	}
 	st, err := ReadNodeStatus(session, run.ID, n.ID)
 	if err != nil {
 		return nil, err
 	}
-	return pendingMarker{Message: prompt, AnswerRequired: true, Hold: NewMsgID(graphSender),
+	return pendingMarker{Message: prompt, AnswerRequired: n.AnswersFor != "", Hold: NewMsgID(graphSender),
 		Notice: notice, Visit: st.Visit}, nil
 }
 
