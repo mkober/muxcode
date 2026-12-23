@@ -25,6 +25,7 @@ type ChainContext struct {
 	freshness       *Freshness
 	closeoutOutput  string // spec_closed_out's answer, the gate text on its failure edge
 	ownWritesOutput string // own_writes's answer, naming the files it judged
+	retriedOutput   string // run_retried's answer, quoting the check that stopped a fresh launch
 }
 
 // ConditionResult records per-condition evaluation details for --verbose output.
@@ -59,6 +60,7 @@ var knownConditionTypes = map[string]bool{
 	CondOutputToken:              true,
 	CondSpecClosedOut:            true,
 	CondOwnWrites:                true,
+	CondRunRetried:               true,
 }
 
 // IsKnownCondition returns true if the condition type is recognized.
@@ -144,6 +146,8 @@ func evaluateCondition(condType string, value any, ctx *ChainContext) ConditionR
 		return evalSpecClosedOut(value, ctx)
 	case CondOwnWrites:
 		return evalOwnWrites(value, ctx)
+	case CondRunRetried:
+		return evalRunRetried(value, ctx)
 	default:
 		return ConditionResult{
 			Type:   condType,

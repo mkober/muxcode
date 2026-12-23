@@ -56,6 +56,9 @@ type Node struct {
 
 	AnswersFor string `json:"answers_for,omitempty"` // wait_human: the spawn node whose question it shows; its approval carries the user's answer — see graph_decision.go
 
+	AdoptsTree         bool `json:"adopts_tree,omitempty"`          // wait_human: its approval makes the files it lists the run's own — see adoptForeignFiles
+	RetryKeepsApproval bool `json:"retry_keeps_approval,omitempty"` // wait_human: the user's retry of the same scope keeps its approval — see retryKeepsGate
+
 	TrackerConsent bool   `json:"tracker_consent,omitempty"` // wait_human: its approval is the run's tracker grant — see tracker_grant.go
 	TrackerScope   string `json:"tracker_scope,omitempty"`   // tracker_consent: "" for the items the gate names, TrackerScopeDefectIssues for a class
 
@@ -535,6 +538,12 @@ func (g *Graph) validateNode(n *Node, v *GraphValidation) {
 		v.errf("node %q sets never_auto_approve but type %q — it only applies to wait_human gates", n.ID, n.Type)
 	}
 	g.validateDecisionGate(n, v)
+	if n.AdoptsTree && (n.Type != NodeWaitHuman || !n.NeverAutoApprove) {
+		v.errf("node %q sets adopts_tree — only a never_auto_approve wait_human gate may adopt files into a run", n.ID)
+	}
+	if n.RetryKeepsApproval && (n.Type != NodeWaitHuman || n.TrackerConsent || n.AnswersFor != "") {
+		v.errf("node %q sets retry_keeps_approval — only an ordinary wait_human gate keeps its approval across a retry", n.ID)
+	}
 	if n.TrackerConsent && n.Type != NodeWaitHuman {
 		v.errf("node %q sets tracker_consent but type %q — only a wait_human gate gives the tracker consent", n.ID, n.Type)
 	}

@@ -137,14 +137,12 @@ func hookBash() {
 		_ = bus.RecordAgyPending(session, role, ev)
 		return
 	}
-	if role == "plan" {
-		reportPlanToolEvidence(bus.PlanToolFinish(session, ev))
-	}
+	reportPlanToolEvidence(bus.ToolWriteFinish(session, ev))
 	runBashChain(session, role, ev)
 }
 
 // reportPlanToolEvidence tells plan, on stderr, that a doc write of its was
-// not recorded as the graph run's own (MUX-264): the run's next clean-tree
+// not recorded as the graph run's own (MUX-264, MUX-268): the run's next clean-tree
 // check would otherwise stop on the file with no hint why. The error is
 // already in the lifecycle log.
 func reportPlanToolEvidence(err error) {
@@ -373,8 +371,8 @@ func hookGuard() {
 	}
 
 	reason, answer := guardEvaluate(session, role, provider, ev)
-	if reason == "" && role == "plan" {
-		reportPlanToolEvidence(bus.PlanToolStart(session, ev))
+	if reason == "" {
+		reportPlanToolEvidence(bus.ToolWriteStart(session, role, ev))
 	}
 	if reason != "" && ev.Dialect == bus.DialectGemini {
 		stderr, code := bus.GeminiGuardDeny(reason)
@@ -499,9 +497,7 @@ func hookAnalyze() {
 		return
 	}
 	enterAgentDir(ev)
-	if window == "plan" {
-		reportPlanToolEvidence(bus.PlanToolFinish(session, ev))
-	}
+	reportPlanToolEvidence(bus.ToolWriteFinish(session, ev))
 
 	if len(ev.ToolInput.PatchPaths) <= 1 {
 		bus.ProcessAnalyzeHook(session, window, ev)

@@ -93,7 +93,7 @@ reason. Nobody asked the user these four; each is theirs to overrule.
 - [x] Every file a graph run's plan node writes is in a commit of that run before the run completes, or the run ends at a gate naming it — the `Validate()` rule, and script scenarios C and D end on a clean tree
 - [x] A PR opened by a run contains every doc write the run made before opening it; a doc write made after is pushed to the same PR or reported — scenario C; `pr-push` stages own writes; stages after the last commit write nothing and report
 - [x] No run of `50`, `55` or `57` stops at a clean-tree check on files that only its own nodes wrote — scenario A
-- [x] A retry of a failed `55` or `57` run gets past `preflight` with the failed attempt's own doc writes in the tree, uncommitted, with no hand commit (D1) — scenario A, on `57`. A failed worker's uncommitted **source** still stops it, by design: that is [MUX-268](../backlog/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)
+- [x] A retry of a failed `55` or `57` run gets past `preflight` with the failed attempt's own doc writes in the tree, uncommitted, with no hand commit (D1) — scenario A, on `57`. A failed worker's uncommitted **source** still stops it, by design: that is [MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)
 - [x] A dirty tree holding a file the run did not write still stops the run, naming the file (control) — scenario A's stranger file
 - [x] The run records which files each plan node wrote, so "its own" is a fact and not a guess — recorded per plan tool call, not per node: the record's `node` field reads `plan <Tool>`
 - [x] Every plan-write node in every template is listed in this spec with the commit that carries it, or the reason none does — see [The survey](#the-survey)
@@ -127,7 +127,7 @@ reason. Nobody asked the user these four; each is theirs to overrule.
 
 ### Related
 
-- [MUX-268](../backlog/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) — the retry side: preflight over everything the run changed, worker files included, and `run-gate` re-approval. Shares D1 and the per-node record of changed paths
+- [MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) — the retry side: preflight over everything the run changed, worker files included, and `run-gate` re-approval. Shares D1 and the per-node record of changed paths
 - [MUX-258](../completed/MUX-258-epic-story-loop.md) — the 57 loop; "a dirty tree stops it, nothing is stashed"
 - [MUX-252](../completed/MUX-252-pr-created-with-spec-still-in-drafts.md) — close-out before the PR, post-merge items ticked in `completed/`
 - [MUX-259](../completed/MUX-259-git-step-with-no-proven-outcome-passes-as-success.md) — git steps with no proven outcome
@@ -156,7 +156,7 @@ agent's replies in the `is-data-services` bus log; plan did not read that log).
 Two of the four `preflight` stops held a failed worker's uncommitted source as well as plan's docs.
 That is not a plan write, so it stays foreign and still stops the retry, by design: D1 covers the
 run's own doc writes. The source half is
-[MUX-268](../backlog/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md).
+[MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md).
 
 #### The survey
 

@@ -41,8 +41,14 @@ var planCallSeq int
 
 // planCall runs write as one plan tool call between its guard and post hooks:
 // a Write naming target (repo-relative), or for tool Bash the command target.
-// It returns PlanToolStart's and PlanToolFinish's errors.
+// It returns ToolWriteStart's and ToolWriteFinish's errors.
 func planCall(t *testing.T, repo, tool, target string, write func()) (startErr, finishErr error) {
+	t.Helper()
+	return toolCall(t, "plan", repo, tool, target, write)
+}
+
+// toolCall is planCall made by role.
+func toolCall(t *testing.T, role, repo, tool, target string, write func()) (startErr, finishErr error) {
 	t.Helper()
 	planCallSeq++
 	ev := &ToolEvent{ToolName: tool, ToolUseID: "toolu_" + strings.Repeat("x", planCallSeq)}
@@ -51,9 +57,9 @@ func planCall(t *testing.T, repo, tool, target string, write func()) (startErr, 
 	} else {
 		ev.ToolInput.FilePath = filepath.Join(repo, target)
 	}
-	startErr = PlanToolStart(runTestSession, ev)
+	startErr = ToolWriteStart(runTestSession, role, ev)
 	write()
-	return startErr, PlanToolFinish(runTestSession, ev)
+	return startErr, ToolWriteFinish(runTestSession, ev)
 }
 
 // planWrite is a plan Write of content to rel that must record cleanly.

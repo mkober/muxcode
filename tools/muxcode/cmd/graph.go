@@ -122,7 +122,7 @@ Commands:
   list                                      List resolvable graph templates
   export <template>                         Print a resolved template's JSON (modify + create = shadow a builtin)
   status [--json] [run-id]                  Show a run's per-node state (no id: list all runs)
-  own-writes <run-id> [--json]              List the files the run's plan wrote that are still uncommitted, one per line
+  own-writes <run-id> [--json]              List the files the run wrote (plan's docs, its workers' changes, adopted files) still uncommitted, one per line
   cancel <run-id>                           Cancel a run (unstarted nodes are skipped)
   retry <run-id> --from <node>              Re-execute from a node, keeping upstream results
   approve <run-id> <node> [--answer <text>|--answer-file <path>] [--redo]
@@ -706,8 +706,8 @@ func ownWritesLine(session, runID string) string {
 	return "Own uncommitted writes: " + strings.Join(parts, ", ")
 }
 
-// graphOwnWrites prints the files the run's plan wrote that are still
-// uncommitted in the session checkout, one per line, nothing when there are
+// graphOwnWrites prints the files the run wrote — plan's docs, its workers'
+// changes, files adopted at a gate — still uncommitted in the session checkout, one per line, nothing when there are
 // none — what a clean-tree check of the run lets through (MUX-264). Exit 1
 // when the record or the tree cannot be read, so a check reading it fails
 // closed rather than passing an unknown tree.

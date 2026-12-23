@@ -12,11 +12,17 @@ import (
 	"time"
 )
 
-// A graph run's own writes are proven per plan tool call (MUX-264 review):
-// the guard hook saves, as the call starts, the plan-scope paths the call
-// writes and each one's state (PlanToolStart); the post hook turns the ones
-// it changed into the run's records (PlanToolFinish). Writer identity is that
-// evidence, never the directory or the time window.
+// A graph run's own writes are proven per tool call (MUX-264 review): the
+// guard hook saves, as the call starts, the paths the call writes and each
+// one's state (ToolWriteStart); the post hook turns the ones it changed into
+// the run's records (ToolWriteFinish). Writer identity is that evidence, never
+// the directory or the time window.
+//
+// Two writers are recorded (toolWriterFor): plan, for every running run and
+// only within its doc scope (MUX-264); and a graph worker, for its own run only
+// and any path in the checkout, labelled with its node (MUX-268 D1). A file a
+// worker's command changes without naming it — a lockfile a reinstall
+// refreshes — is not attributed: the run meets it as foreign.
 //
 // Rules a recording follows:
 //   - A path is a call's write target only when the call provably writes it:
@@ -47,6 +53,7 @@ type planToolPending struct {
 	Paths    []planToolPath        `json:"paths"`
 	Finished bool                  `json:"finished,omitempty"`
 	Records  map[string][]OwnWrite `json:"records,omitempty"`
+	Node     string                `json:"node,omitempty"` // a worker's graph node, the records' label; "" for plan
 }
 
 type planToolPath struct {
@@ -76,11 +83,48 @@ func planToolPendingPath(session, id string) string {
 // planWriteTools are the plan tool calls that can write the checkout.
 var planWriteTools = map[string]bool{"Bash": true, "Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true}
 
-// PlanToolStart saves the evidence for a plan tool call about to run, while
-// any graph run of the session is running. The repo, git status and every
-// hash are read once for the call, whatever the number of runs. It returns
-// an error only when the evidence could not be saved.
-func PlanToolStart(session string, ev *ToolEvent) error {
+// toolWriter is whose writes a tool call's evidence records: the runs, the
+// records' node label ("" labels them as plan's), and whether only plan's doc
+// scope counts.
+type toolWriter struct {
+	runs      []string
+	node      string
+	planScope bool
+}
+
+// toolWriterFor resolves role to its writer: plan writes for every running run
+// within its scope; a graph worker for its own run while that run is running.
+// Any other role records nothing.
+func toolWriterFor(session, role string) toolWriter {
+	if role == "plan" {
+		return toolWriter{runs: runningGraphRunIDs(session), planScope: true}
+	}
+	runID, nodeID, ok := spawnRunNode(session, role)
+	if !ok || !containsString(runningGraphRunIDs(session), runID) {
+		return toolWriter{}
+	}
+	return toolWriter{runs: []string{runID}, node: nodeID}
+}
+
+// spawnRunNode is the graph run and node a spawn role works for.
+func spawnRunNode(session, role string) (string, string, bool) {
+	entries, err := ReadSpawnEntries(session)
+	if err != nil {
+		return "", "", false
+	}
+	for _, e := range entries {
+		if e.SpawnRole == role && e.RunID != "" {
+			return e.RunID, e.NodeID, true
+		}
+	}
+	return "", "", false
+}
+
+// ToolWriteStart saves the evidence for a tool call of role about to run,
+// when role writes for a running graph run (toolWriterFor). The repo, git
+// status and every hash are read once for the call, whatever the number of
+// runs. It returns an error only when the evidence could not be saved.
+func ToolWriteStart(session, role string, ev *ToolEvent) error {
 	if ev == nil || !planWriteTools[ev.ToolName] {
 		return nil
 	}
@@ -88,13 +132,16 @@ func PlanToolStart(session string, ev *ToolEvent) error {
 	if repo == "" {
 		return nil
 	}
-	reconcilePlanToolWrites(session)
-	runs := runningGraphRunIDs(session)
+	writer := toolWriterFor(session, role)
+	runs := writer.runs
+	if role == "plan" || len(runs) > 0 {
+		reconcilePlanToolWrites(session)
+	}
 	if len(runs) == 0 {
 		return nil
 	}
 	cwd, _ := os.Getwd()
-	named := planToolNamedPaths(repo, cwd, ev)
+	named := planToolNamedPaths(repo, cwd, ev, writer.planScope)
 	if len(named) == 0 {
 		return nil
 	}
@@ -121,7 +168,7 @@ func PlanToolStart(session string, ev *ToolEvent) error {
 	for _, p := range dirty {
 		dirtySet[p] = true
 	}
-	pending := planToolPending{ID: ev.ToolUseID, Tool: ev.ToolName, At: time.Now().Unix(), Runs: runs}
+	pending := planToolPending{ID: ev.ToolUseID, Tool: ev.ToolName, At: time.Now().Unix(), Runs: runs, Node: writer.node}
 	for _, p := range named {
 		h, err := hashes.hash(p)
 		if err != nil {
@@ -144,11 +191,12 @@ func planToolEvidenceFailed(session string, named []string, err error) error {
 	return err
 }
 
-// PlanToolFinish fixes the call's records — the named paths it changed, with
+// ToolWriteFinish fixes the call's records — the named paths it changed, with
 // their content now — persists them with the evidence, then appends them to
-// the ledger of every run that was running when the call started. It returns
-// the recording's error; persisted records stay for a later retry.
-func PlanToolFinish(session string, ev *ToolEvent) error {
+// the ledger of every run its start recorded. A call with no saved evidence
+// records nothing. It returns the recording's error; persisted records stay
+// for a later retry.
+func ToolWriteFinish(session string, ev *ToolEvent) error {
 	if ev == nil || !planWriteTools[ev.ToolName] {
 		return nil
 	}
@@ -197,6 +245,10 @@ func completedPlanToolWrites(session string, pending *planToolPending) (map[stri
 	}
 	spec := activeSpecStem(session)
 	now := time.Now().UnixNano()
+	label := pending.Node
+	if label == "" {
+		label = "plan " + pending.Tool
+	}
 	records := map[string][]OwnWrite{}
 	for _, p := range pending.Paths {
 		after, err := contentHash(repo, p.Path)
@@ -209,10 +261,10 @@ func completedPlanToolWrites(session string, pending *planToolPending) (map[stri
 		for _, run := range pending.Runs {
 			if p.Dirty && !containsString(p.OwnBy, run) {
 				LogLifecycle(session, "info", "hook", "graph-own-writes-foreign-kept",
-					fmt.Sprintf("%s: %s was dirty before plan's %s and not the run's own — left foreign", run, p.Path, pending.Tool))
+					fmt.Sprintf("%s: %s was dirty before %s's %s and not the run's own — left foreign", run, p.Path, label, pending.Tool))
 				continue
 			}
-			records[run] = append(records[run], OwnWrite{Path: p.Path, Hash: after, Node: "plan " + pending.Tool, Spec: spec, At: now})
+			records[run] = append(records[run], OwnWrite{Path: p.Path, Hash: after, Node: label, Spec: spec, At: now})
 		}
 	}
 	return records, nil
@@ -317,9 +369,10 @@ func (c *hashCache) hash(rel string) (string, error) {
 	return h, err
 }
 
-// planToolNamedPaths is the plan-scope paths a call writes: a file tool's
-// target, or the write operands of a shell command (planShellWriteTargets).
-func planToolNamedPaths(repo, cwd string, ev *ToolEvent) []string {
+// planToolNamedPaths is the checkout paths a call writes — only plan's doc
+// scope when planScope — as a file tool's target or the write operands of a
+// shell command (planShellWriteTargets).
+func planToolNamedPaths(repo, cwd string, ev *ToolEvent, planScope bool) []string {
 	var targets []string
 	if ev.ToolName == "Bash" {
 		targets = planShellWriteTargets(ev.ToolInput.Command, cwd)
@@ -333,7 +386,7 @@ func planToolNamedPaths(repo, cwd string, ev *ToolEvent) []string {
 			continue
 		}
 		rel, ok := repoRelative(repo, absUnder(cwd, t))
-		if ok && inPlanWriteScope(rel) && !seen[rel] {
+		if ok && (!planScope || inPlanWriteScope(rel)) && !seen[rel] {
 			seen[rel] = true
 			files = append(files, rel)
 		}

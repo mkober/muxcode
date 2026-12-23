@@ -1621,6 +1621,9 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		if answered {
 			body += decisionAnswerBlock(answer)
 		}
+		if recordRunScope(session, run.ID) != nil {
+			return
+		}
 		spawnID, err := acquireSpawnWorker(session, run.ID, n.ID, n.Role, graphWorkerTask(g, run.ID, n.ID, body))
 		if errors.Is(err, errRunWorkerBusy) || errors.Is(err, errSpawnCap) {
 			deferDispatch(session, run, n, st, err)
@@ -1644,6 +1647,9 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 			return
 		}
 		lanes := mapLaneCount(n, len(items))
+		if recordRunScope(session, run.ID) != nil {
+			return
+		}
 		var ids []string
 		laneItems := make([]int, lanes)
 		for li := range laneItems {
@@ -1695,6 +1701,18 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 	case NodeWaitHuman:
 		prompt := interpolateGraphMessage(session, run, nodeMessage(session, n), "")
 		approveCmd := fmt.Sprintf("approve with: muxcode graph approve %s %s", run.ID, n.ID)
+		if n.RetryKeepsApproval {
+			prompt = rearmedGatePrompt(session, run.ID, n.ID, prompt)
+		}
+		if n.AdoptsTree {
+			files, err := snapshotForeignFiles(session, run.ID, n.ID)
+			if err != nil {
+				LogLifecycle(session, "warn", "daemon", "graph-gate-marker-error",
+					fmt.Sprintf("%s: %s: the files to adopt could not be listed (%v) — the gate is raised next tick", run.ID, n.ID, err))
+				return
+			}
+			prompt = adoptGatePrompt(prompt, files)
+		}
 		if n.AnswersFor != "" {
 			prompt = decisionGatePrompt(session, run, n, prompt)
 			approveCmd = fmt.Sprintf("answer with: muxcode graph approve %s %s --answer \"<your answer>\"", run.ID, n.ID)
@@ -1715,7 +1733,7 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 				fmt.Sprintf("cannot purge stale approval for gate %q: %v", n.ID, err))
 			return
 		}
-		// Only a decision gate waits on its marker — see gatePendingMarker.
+		// Only a decision or adopt gate waits on its marker — see gatePendingMarker.
 		notice := fmt.Sprintf("Graph run %s (%s) is waiting at human gate %q: %s — %s",
 			run.ID, runProvenance(run), n.ID, prompt, approveCmd)
 		markerErr := os.MkdirAll(graphApprovalsDir(session, run.ID), 0755)
@@ -1729,7 +1747,7 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		if markerErr != nil {
 			LogLifecycle(session, "warn", "daemon", "graph-gate-marker-error",
 				fmt.Sprintf("%s: %s: %v", run.ID, n.ID, markerErr))
-			if n.AnswersFor != "" {
+			if n.AnswersFor != "" || n.AdoptsTree {
 				return
 			}
 		}
@@ -1739,7 +1757,7 @@ func dispatchNode(session string, run *GraphRun, g *Graph, n *Node, st *GraphNod
 		if autoReleaseGate(session, run, n.ID) {
 			return
 		}
-		if n.AnswersFor != "" {
+		if n.AnswersFor != "" || n.AdoptsTree {
 			deliverHoldNotice(session, run.ID, n.ID)
 		} else {
 			_ = SendNoCC(session, NewMessage(graphSender, "edit", "request", "graph-approval", notice, ""))
@@ -3344,6 +3362,26 @@ func harvestWaitingNode(session string, run *GraphRun, n *Node, st *GraphNodeSta
 				return
 			}
 			output = record
+		}
+		if n.RetryKeepsApproval {
+			if recordRunScope(session, run.ID) != nil {
+				return
+			}
+			_ = os.Remove(rearmReasonPath(session, run.ID, n.ID))
+		}
+		if n.AdoptsTree {
+			if pending, held := readPendingMarker(session, run.ID, n.ID); held && !approvalMatchesHold(pending, marker) {
+				discardStaleApproval(session, run.ID, n.ID)
+				return
+			}
+			if err := adoptForeignFiles(session, run.ID, n.ID, approvalGrantedBy(marker)); err != nil {
+				LogLifecycle(session, "warn", "daemon", "graph-own-work-record-failed",
+					fmt.Sprintf("%s: %s: the approved files could not be adopted (%v) — the gate stays shut", run.ID, n.ID, err))
+				return
+			}
+			for _, state := range []string{"notified", "notice-failed"} {
+				_ = os.Remove(graphApprovalPath(session, run.ID, n.ID, state))
+			}
 		}
 		_ = os.Remove(graphApprovalPath(session, run.ID, n.ID, "pending"))
 		finishNode(session, run, n, OutcomeSuccess, output)

@@ -1405,8 +1405,9 @@ hand. The run now records what it wrote, and its checks, commits and templates u
 
 **The record.** `<run>/own-writes.jsonl`, one JSON object per line: `path`, `hash` (the content the
 write left, or `deleted`), `node`, `spec` (the active spec's filename stem at the time) and `at`.
-Only paths in plan's write scope — `docs/`, root `CLAUDE.md`, root `README.md` — are ever recorded,
-so a source file is never taken for the run's.
+Only paths in plan's write scope — `docs/`, root `CLAUDE.md`, root `README.md` — are ever recorded
+for plan, so a source file is never taken for the run's on plan's evidence. A spawn worker's own
+calls record any checkout path (MUX-268, below).
 
 **Recording: the evidence of each plan tool call** (`bus/plan_write_evidence.go`). Writer identity
 is "plan's own call named the path and changed it" — never a directory or a time window, so a
@@ -1467,6 +1468,29 @@ read once, whatever the number of running runs; per run only its ledger is read.
 A write is the run's own only while it is uncommitted **and** its content still matches the
 recorded hash (`RunOwnUncommittedWrites`). A later edit by any other hand makes the file foreign
 again.
+
+**Workers and adopted files (MUX-268).** The same per-call evidence is now taken for a run's spawn
+workers, so a retried loop can pass its own uncommitted source and build files
+([MUX-268](requirements/completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md),
+`bus/graph_retry_own_work.go`). `ToolWriteStart` and `ToolWriteFinish` (the renamed
+`PlanToolStart` and `PlanToolFinish`) run for every role; `toolWriterFor` decides whose record a
+call feeds.
+
+| Writer | Runs it records into | Paths | `node` label |
+|--------|----------------------|-------|--------------|
+| plan | Every running run | Plan's doc scope only | `plan <Tool>` |
+| A spawn worker | Its own run, from its spawn entry's `run_id`, while that run is running | Any checkout path | The worker's node id |
+| An `adopts_tree` gate's approval | The gate's run | The files the gate listed, at the content it showed | The gate's node id |
+| Any other role | None | — | — |
+
+No tree snapshot is taken around a worker node, for the reason review gave above. A file a
+worker's command changes without naming it — a lockfile rewritten by a reinstall — is therefore not
+attributed: on a retry it parks at the `adopts_tree` gate, where a person adopts it. The gate's list
+is saved at `approvals/<gate>.adopt` as the gate is raised; approving adopts exactly those files, and
+one changed since is not adopted. A run's scope — its branch and active spec — is kept in
+`scope.json`, written when a `retry_keeps_approval` gate is released and at each worker dispatch;
+a retry compares against it. CLI and the `57` roads:
+[`muxcode graph`](agent-bus.md#muxcode-graph).
 
 **What the four decisions do with it.**
 
@@ -2310,7 +2334,7 @@ Hooks are Claude Code shell hooks configured in `.claude/settings.json`. They ru
 
 ### Hook Chain Guarantee
 
-The build-test-review and deploy-run-watch chains are **deterministic** — driven by bash hooks detecting command exit codes, not by LLM decisions. Chain actions support conditional expressions (21 condition types evaluated as AND logic, including `command_match`/`command_not_match` on the triggering command, `first_command_match` on that command's first shell statement alone (`firstStatement`) and `grep_files_match` on a grep's input-file operands — the watch chain's log-reader gate, which a `cd … &&` wildcard, a later `;` statement or a search pattern that merely says `.log` cannot reach (MUX-177; PR #177 review) — `swiftpm_query` — a boolean predicate, not a glob, true for a SwiftPM query such as `swift test --list-tests`, `spec_phases_remaining` for spec-driven loops, `spec_phase_committable` for the per-phase commit check `spec_branch` for the start-of-run branch check, `branch_behind` and `upstream_touches_spec_files` for the branch-freshness gate, `spec_closed_out` for `110-pr-merge`'s `spec-gate` check ([PR spec close-out guard](#pr-spec-close-out-guard)), and `output_token` — the graph sentinel test, the token as a whole word in an occurrence the preceding word does not negate, which every builtin template's sentinel condition uses since 2026-11-27 in place of the substring `output_contains`) with first-match-wins semantics on action arrays. This ensures the chains fire reliably regardless of how the agent phrases its output.
+The build-test-review and deploy-run-watch chains are **deterministic** — driven by bash hooks detecting command exit codes, not by LLM decisions. Chain actions support conditional expressions (22 condition types evaluated as AND logic, including `command_match`/`command_not_match` on the triggering command, `first_command_match` on that command's first shell statement alone (`firstStatement`) and `grep_files_match` on a grep's input-file operands — the watch chain's log-reader gate, which a `cd … &&` wildcard, a later `;` statement or a search pattern that merely says `.log` cannot reach (MUX-177; PR #177 review) — `swiftpm_query` — a boolean predicate, not a glob, true for a SwiftPM query such as `swift test --list-tests`, `spec_phases_remaining` for spec-driven loops, `spec_phase_committable` for the per-phase commit check `spec_branch` for the start-of-run branch check, `branch_behind` and `upstream_touches_spec_files` for the branch-freshness gate, `spec_closed_out` for `110-pr-merge`'s `spec-gate` check ([PR spec close-out guard](#pr-spec-close-out-guard)), and `output_token` — the graph sentinel test, the token as a whole word in an occurrence the preceding word does not negate, which every builtin template's sentinel condition uses since 2026-11-27 in place of the substring `output_contains`) with first-match-wins semantics on action arrays. This ensures the chains fire reliably regardless of how the agent phrases its output.
 
 ### Atlassian write authority
 

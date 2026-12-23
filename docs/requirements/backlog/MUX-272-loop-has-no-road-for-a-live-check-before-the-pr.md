@@ -62,7 +62,7 @@ What that leaves, as edit's pane stated it at 00:57:
 - The retry re-arms `run-gate`, so the user approves it again.
 
 This was the run's second cancel by edit; the first was at 21:52:24
-([MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)). The log shows
+([MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)). The log shows
 who cancelled, not whether the user asked for it.
 
 Two things beside this defect, recorded here and not filed:
@@ -96,7 +96,7 @@ Two things beside this defect, recorded here and not filed:
   when the user re-decides, so un-deferring is a hand edit by plan while the loop is held.
 - The loop has no "hold here for work outside the graph" state. Holding it means cancelling or
   leaving it parked, and resuming means `retry --from`, which re-arms `run-gate`
-  ([MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)).
+  ([MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md)).
 
 ### What is not the defect
 
@@ -197,7 +197,7 @@ What holds throughout:
 ### Related
 
 - [MUX-267](../completed/MUX-267-worker-paused-on-a-user-decision-has-no-way-back.md) — a worker paused on a user decision has no way back
-- [MUX-268](./MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) — a retried loop fails preflight on its own uncommitted work; the manual resume here runs into it
+- [MUX-268](../completed/MUX-268-retried-loop-fails-preflight-on-its-own-uncommitted-work.md) — a retried loop fails preflight on its own uncommitted work; the manual resume here runs into it
 - [MUX-258](../completed/MUX-258-epic-story-loop.md) — `57-epic-story-loop`
 - [MUX-252](../completed/MUX-252-pr-created-with-spec-still-in-drafts.md) — `### Post-merge`
 - [MUX-271](./MUX-271-auto-approve-ship-gate-on-a-clean-review.md) — auto-approving `ship-gate`; a live check before `ship` changes what "clean" covers

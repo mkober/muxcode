@@ -73,7 +73,7 @@ func (ctx *ChainContext) conditionOutput() string {
 		return ""
 	}
 	parts := []string{}
-	for _, s := range []string{ctx.freshnessOutput(), ctx.closeoutOutput, ctx.ownWritesOutput} {
+	for _, s := range []string{ctx.freshnessOutput(), ctx.closeoutOutput, ctx.ownWritesOutput, ctx.retriedOutput} {
 		if s != "" {
 			parts = append(parts, s)
 		}

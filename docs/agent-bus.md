@@ -2099,6 +2099,13 @@ MUX-267's rows — [worker questions, holds and verdicts](#worker-questions-hold
 | daemon | graph-stale-hold-cleared | info | A hold's marker outlived its release and was cleared |
 | daemon | graph-hold-unreadable | warn | A run's hold marker could not be read; the run dispatches nothing until it reads (logged once per node) |
 | daemon | graph-verdict-conflict-released | info | A person confirmed the first verdict stands, and the run dispatches again |
+| (approver) | graph-own-work-adopted | info | The files adopted into the run's own-writes record at an `adopts_tree` gate (MUX-268) |
+| daemon | graph-own-work-record-failed | warn | An approved `adopts_tree` gate's files could not be adopted; the gate stays shut |
+| (retrier) | graph-retry-gate-kept | info | A `retry_keeps_approval` gate kept its approval on the user's own retry of the same branch and active spec |
+| (retrier) | graph-retry-gate-asked | info | Why a `retry_keeps_approval` gate is asked again after a retry |
+| daemon | graph-run-scope-failed | warn | A run's scope (branch and active spec) could not be recorded |
+| hook | graph-own-writes-unrecorded | error | A tool call's write evidence could not be saved or appended; since MUX-268 this covers a graph worker's calls as well as plan's |
+| hook | graph-own-writes-foreign-kept | info | A path dirty before the call and not the run's own stayed foreign; a worker's calls included since MUX-268 |
 
 **Rotation:** 1000 entries per file (configurable via `MUXCODE_LIFECYCLE_LOG_MAX` env var).
 
@@ -2335,7 +2342,7 @@ keyed by outcome. The daemon executes edges — no LLM decides node succession. 
 | `validate <file\|template>` | Structural validation — exits non-zero on errors |
 | `list` | List resolvable templates across all three tiers |
 | `status [--json] [run-id]` | Per-node state, timestamps, outcome; no id lists all runs. For one run it ends with `Own uncommitted writes: <path> (<node>), …`, `none`, or `unknown — <reason>` (MUX-264); `--json` carries them as `own_writes`, and `own_writes_error` when they could not be read. A run with a node on a hold also prints `Held for a person: <nodes>` — unverified, halt, decision and verdict-conflict holds (MUX-267); without it a held node reads as running |
-| `own-writes <run-id> [--json]` | The doc files the run's plan wrote that are still uncommitted in the session checkout, one path per line, nothing when there are none — what the run's clean-tree checks let through and its next commit carries (MUX-264, [Architecture](architecture.md#a-runs-own-doc-writes)). `--json` prints the records (`path`, `hash`, `node` — `plan <Tool>`, the plan tool call that made the write — `spec`, `at`). Reading the list first retries any plan write whose recording failed. Exit 1 on an unknown run, or when the record or the tree cannot be read, so a check reading it fails closed |
+| `own-writes <run-id> [--json]` | The doc files the run's plan wrote that are still uncommitted in the session checkout, one path per line, nothing when there are none — what the run's clean-tree checks let through and its next commit carries (MUX-264, [Architecture](architecture.md#a-runs-own-doc-writes)). `--json` prints the records (`path`, `hash`, `node` — `plan <Tool>`, the plan tool call that made the write — `spec`, `at`). Since MUX-268 the record also holds each graph worker's evidenced writes — any checkout path, `node` the worker's node id — and the files adopted at an `adopts_tree` gate, `node` the gate's id; the list and `graph status`'s "Own uncommitted writes" line show all three. Reading the list first retries any plan write whose recording failed. Exit 1 on an unknown run, or when the record or the tree cannot be read, so a check reading it fails closed |
 | `cancel <run-id>` | Stop scheduling; in-flight node work completes or times out. An agent's cancel of a user-launched run is refused (exit 1) — unless the gate authority names that agent, in which case it prints `Cancel requested: …` and exits 0: the request is filed for the daemon, which cancels only if its sealed list agrees, so check `graph status` ([Architecture](architecture.md#graph-orchestration-control-plane)) |
 | `retry <run-id> --from <node>` | Re-execute from a node, keeping upstream results |
 | `approve <run-id> <node> [--answer <text>\|--answer-file <path>] [--redo]` | Release a `wait_human` gate or a held node. `--answer`/`--answer-file` give the user's answer to a worker's question; `--redo` sends an unverified hold's node back to work instead of accepting it — see [Worker questions, holds and verdicts](#worker-questions-holds-and-verdicts-mux-267) |
@@ -2958,7 +2965,7 @@ push or branch switch nobody saw succeed (`unverifiedStepGate`, `unverifiedStepE
 |-------|-------|-------|
 | Resolve | `tracker-resolve` (plan, `story-read`) → `tracked` → `tracker-consent` | Replies `TRACKED epic=<key> stories=<keys> subtasks=<keys>`; one approval covers every tracker write of the run. A failed resolve has no onward edge, so the run fails; a reply without `TRACKED` goes to `resolve-failed`, which fails it with the reason. Neither can read as "no stories remaining" |
 | Run approval | `run-gate` | One approval releases all of the loop's git work for the whole run: the switch to `main`, adopting or creating each story's branch, syncs, commits, pushes, PRs, fixes and merges. A tracker consent releases no commit-agent work, so the two stay separate |
-| Preflight | `preflight` (commit, `pr-read`) → `on-main` → `to-main` when not on `main` | Fetches origin. Any uncommitted or untracked file fails the run here, on `main` or not; `to-main` checks again before it switches. Nothing is ever stashed |
+| Preflight | `preflight` (commit, `pr-read`) → `on-main` → `to-main` when not on `main` | Fetches origin. Any uncommitted or untracked file that is not the run's own fails a fresh launch here, on `main` or not; `to-main` checks again before it switches. Nothing is ever stashed. On a retry the failure parks at `tree-gate` instead (below) |
 | Select | `select` (plan, `story-select`) → `selected` | An In Progress story first, then board rank. Skips a story that is Done, has a doc in `completed/`, has an open blocker, belongs to another repo or to several, or has more than one branch. Clears the active spec and writes nothing else. Replies `STORY-SELECTED <key> <summary>`, with `STORY-HAS-BRANCH <branch>` when one exists, or `NO-STORIES-REMAINING` |
 | Finish | `finish` (plan, `story-loop-done`) | `NO-STORIES-REMAINING`, naming each skipped story and why, completes the run; any other report fails it |
 | Adopt | `branch-lookup` (commit, `pr-read`) → `has-branch` → `adopt-branch` (commit, `checkout`) | Confirms the branch exists, locally or on origin, reporting each copy's tip sha (words the request does not hold, so the reply cannot read as an echo of it), then switches to it from a clean tree. A local branch behind origin's copy is fast-forwarded; one that has diverged from it fails the run with nothing more changed, for a person to reconcile. No branch goes to `create-branch`; a failed switch fails the run. `branch-lookup` is there because a condition records no output, so `has-branch` could not read `select`'s report past `selected` |
@@ -2969,6 +2976,28 @@ push or branch switch nobody saw succeed (`unverifiedStepGate`, `unverifiedStepE
 | Ship | `ship` → `tracker-pr-opened` | Follows `close-spec` with no gate. Ships from the story's branch; on `main` it changes nothing and fails. Commits, then fetches. A branch origin does not have yet is rebased onto `origin/main` and pushed. A branch origin has is never rewritten (`neverRewriteOrigin`): `origin/main` is merged into it, a conflict aborting the merge and failing the step, and it is pushed without force and by name (`git push origin <branch>:<branch>`, since an adopted branch may track nothing, or something else), so git refuses the push when origin gained commits while the loop worked. Then opens a PR titled `<KEY> <summary>` or reuses the open one. A failure parks at `ship-stuck-gate` (retry, cap 2) |
 | PR | `ci-watch` through `pr-reply` | As 55, except that `pr-sync` and `pr-push` merge `origin/main`, and `pr-push` pushes by name without force, as ship does (`storyPRPush`). `pr-push` has no failure edge, so a refused push fails the run; an unknown outcome parks at `pr-push-unverified` |
 | Merge | `merge` → `tracker-done` → `select` | A refused merge, a missing required approval included, parks at `merge-stuck-gate`, which retries `merge` (cap 2). The next story's branch starts from updated `main` |
+
+**Retrying a `57` run over its own work (MUX-268).** A run that stops mid-story leaves that story's
+work uncommitted, and a retry walks `preflight` again. The run's own files pass — plan's doc writes
+and each worker's evidenced writes ([Architecture](architecture.md#a-runs-own-doc-writes)); the
+rest is decided by a person, not by a failed run.
+
+| Case | What happens |
+|------|--------------|
+| A fresh launch on a dirty tree | `preflight` fails and the run fails, naming the files. `tree-retried` (`run_retried: "preflight"`) fails on a launch and its output quotes `preflight`'s report |
+| A retry whose tree holds a file the run cannot attribute | `preflight`'s failure parks at `tree-gate` (`never_auto_approve`, `adopts_tree`). Its prompt lists each file it adopts, at its current content |
+| `tree-gate` approved | Exactly the listed files are recorded as the run's own (`graph-own-work-adopted`); a file changed since is not adopted. The run goes back to `preflight`, capped at 3 |
+| The run cancelled at `tree-gate` | It stops with the tree untouched. Nothing is stashed, reset or discarded |
+| The user's own retry on the same branch and active spec | `run-gate` (`retry_keeps_approval`) keeps its approval and the run starts at the `--from` node (`graph-retry-gate-kept`) |
+| Any other retry — another actor, another branch or spec | `run-gate` is re-armed, and its prompt opens `Asked again after a retry: <why>` (`graph-retry-gate-asked`) |
+
+| Field or condition | On | Meaning |
+|--------------------|----|---------|
+| `adopts_tree` | A `wait_human` node, which must be `never_auto_approve` | Its approval adopts the files it listed into the run's own-writes record |
+| `retry_keeps_approval` | An ordinary `wait_human` node | A retry by the user on the scope the run last worked keeps the gate's approval; any other retry re-arms it with the reason |
+| `run_retried: "<node>"` | A condition | Passes once the run was retried; on a fresh launch its output quotes that node's report ([Hooks](hooks.md#conditional-chains)) |
+
+A run's record (`GraphRun`) gains `retries`, the count `run_retried` reads.
 
 #### Gate auto-approval (`--auto-approve`)
 
