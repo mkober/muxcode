@@ -338,17 +338,31 @@ func TestJiraComment_HTTPError(t *testing.T) {
 
 // --- Confluence API tests ---
 
+const confluenceV2PageJSON = `{
+	"id": "12345",
+	"title": "Test Page",
+	"status": "%s",
+	"spaceId": "777",
+	"version": {"number": 3, "authorId": "acct-1", "createdAt": "2026-03-25T10:00:00Z"},
+	"body": {"atlas_doc_format": {"value": "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Page content\"}]}]}", "representation": "atlas_doc_format"}}
+}`
+
+// TestConfluenceRead pins the v2 pages API: the removed v1
+// /rest/api/content/{id} endpoint answers HTTP 410, so a request there fails.
 func TestConfluenceRead(t *testing.T) {
 	srv := newAtlassianPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/wiki/rest/api/content/12345") {
-			t.Errorf("unexpected path: %s", r.URL.Path)
+		switch r.URL.Path {
+		case "/wiki/api/v2/pages/12345":
+			if r.URL.Query().Get("body-format") != "atlas_doc_format" {
+				t.Errorf("missing body-format: %s", r.URL.RawQuery)
+			}
+			fmt.Fprintf(w, confluenceV2PageJSON, "current")
+		case "/wiki/api/v2/spaces/777":
+			fmt.Fprint(w, `{"id":"777","key":"DEV","name":"Development"}`)
+		default:
+			w.WriteHeader(410)
+			fmt.Fprint(w, `{"message":"This deprecated endpoint has been removed."}`)
 		}
-		fmt.Fprint(w, `{
-			"title": "Test Page",
-			"space": {"key": "DEV", "name": "Development"},
-			"version": {"number": 3, "by": {"displayName": "John"}, "when": "2026-03-25T10:00:00Z"},
-			"body": {"atlas_doc_format": {"value": "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Page content\"}]}]}"}}
-		}`)
 	}))
 	defer srv.Close()
 
@@ -360,8 +374,10 @@ func TestConfluenceRead(t *testing.T) {
 	checks := []string{
 		"=== Confluence Page 12345 ===",
 		"Title: Test Page",
-		"Space: Development [DEV]",
-		"Version: 3 by John",
+		"Status: current",
+		"Space: Development [DEV] (id 777)",
+		"Version: 3 by acct-1",
+		"/wiki/spaces/DEV/pages/12345",
 		"Page content",
 		"--- Raw ADF ---",
 	}
@@ -372,10 +388,61 @@ func TestConfluenceRead(t *testing.T) {
 	}
 }
 
+// An unpublished draft is not found as a published page; the read retries
+// with get-draft=true.
+func TestConfluenceRead_DraftFallback(t *testing.T) {
+	srv := newAtlassianPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/wiki/api/v2/pages/12345" && r.URL.Query().Get("get-draft") == "true":
+			fmt.Fprintf(w, confluenceV2PageJSON, "draft")
+		case r.URL.Path == "/wiki/api/v2/pages/12345":
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"errors":[{"status":404}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	result, err := ConfluenceRead(newTestConfig(srv.URL), "12345")
+	if err != nil {
+		t.Fatalf("ConfluenceRead failed: %v", err)
+	}
+	for _, check := range []string{"Status: draft", "Space: Unknown [Unknown] (id 777)", "Page content"} {
+		if !strings.Contains(result, check) {
+			t.Errorf("result missing %q:\n%s", check, result)
+		}
+	}
+}
+
+// muxcode:control
+// A page missing as both published and draft is still an error naming the status.
+func TestConfluenceRead_NotFoundIsAnError(t *testing.T) {
+	srv := newAtlassianPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		fmt.Fprint(w, `{"errors":[]}`)
+	}))
+	defer srv.Close()
+
+	_, err := ConfluenceRead(newTestConfig(srv.URL), "12345")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Errorf("expected HTTP 404 error, got: %v", err)
+	}
+}
+
+// TestConfluenceUpdate sends the skill's v1-shaped payload and checks the v2
+// request: PUT /wiki/api/v2/pages/{id} with id, status and a flat body.
 func TestConfluenceUpdate(t *testing.T) {
+	var got map[string]any
 	srv := newAtlassianPipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "PUT" {
 			t.Errorf("expected PUT, got %s", r.Method)
+		}
+		if r.URL.Path != "/wiki/api/v2/pages/12345" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decoding request: %v", err)
 		}
 		w.WriteHeader(200)
 		fmt.Fprint(w, `{"id":"12345","title":"Updated"}`)
@@ -383,7 +450,7 @@ func TestConfluenceUpdate(t *testing.T) {
 	defer srv.Close()
 
 	tmpFile := filepath.Join(t.TempDir(), "payload.json")
-	os.WriteFile(tmpFile, []byte(`{"version":{"number":4},"title":"Updated","type":"page"}`), 0644)
+	os.WriteFile(tmpFile, []byte(`{"version":{"number":4,"message":"m"},"title":"Updated","type":"page","body":{"atlas_doc_format":{"value":"{\"type\":\"doc\"}","representation":"atlas_doc_format"}}}`), 0644)
 
 	result, err := ConfluenceUpdate(newTestConfig(srv.URL), "12345", tmpFile)
 	if err != nil {
@@ -391,6 +458,44 @@ func TestConfluenceUpdate(t *testing.T) {
 	}
 	if result != "Updated Confluence page 12345" {
 		t.Errorf("unexpected result: %s", result)
+	}
+	if got["id"] != "12345" || got["status"] != "current" || got["title"] != "Updated" {
+		t.Errorf("id/status/title wrong: %v", got)
+	}
+	if _, ok := got["type"]; ok {
+		t.Errorf("v1 type field should be dropped: %v", got)
+	}
+	body, _ := got["body"].(map[string]any)
+	if body["representation"] != "atlas_doc_format" || body["value"] != `{"type":"doc"}` {
+		t.Errorf("body not converted to v2 shape: %v", got["body"])
+	}
+	if v, _ := got["version"].(map[string]any); v["number"] != float64(4) {
+		t.Errorf("version not carried: %v", got["version"])
+	}
+}
+
+// A payload of JSON null or a non-object is refused with an error, not a panic.
+func TestConfluenceV2UpdatePayload_RejectsNonObject(t *testing.T) {
+	for _, raw := range []string{`null`, `[]`, `"x"`} {
+		if _, err := confluenceV2UpdatePayload("9", []byte(raw)); err == nil {
+			t.Errorf("payload %s: expected an error", raw)
+		}
+	}
+}
+
+// A payload that names its own status (a draft kept as a draft) keeps it.
+func TestConfluenceV2UpdatePayload_KeepsGivenStatus(t *testing.T) {
+	out, err := confluenceV2UpdatePayload("9", []byte(`{"status":"draft","title":"t","body":{"representation":"storage","value":"<p/>"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p map[string]any
+	json.Unmarshal(out, &p)
+	if p["status"] != "draft" || p["id"] != "9" {
+		t.Errorf("status/id wrong: %v", p)
+	}
+	if body, _ := p["body"].(map[string]any); body["representation"] != "storage" {
+		t.Errorf("v2-shaped body changed: %v", p["body"])
 	}
 }
 
