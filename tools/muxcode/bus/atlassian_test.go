@@ -474,6 +474,15 @@ func TestConfluenceUpdate(t *testing.T) {
 	}
 }
 
+// A payload of JSON null or a non-object is refused with an error, not a panic.
+func TestConfluenceV2UpdatePayload_RejectsNonObject(t *testing.T) {
+	for _, raw := range []string{`null`, `[]`, `"x"`} {
+		if _, err := confluenceV2UpdatePayload("9", []byte(raw)); err == nil {
+			t.Errorf("payload %s: expected an error", raw)
+		}
+	}
+}
+
 // A payload that names its own status (a draft kept as a draft) keeps it.
 func TestConfluenceV2UpdatePayload_KeepsGivenStatus(t *testing.T) {
 	out, err := confluenceV2UpdatePayload("9", []byte(`{"status":"draft","title":"t","body":{"representation":"storage","value":"<p/>"}}`))

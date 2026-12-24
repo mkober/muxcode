@@ -1428,6 +1428,9 @@ func confluenceV2UpdatePayload(pageID string, raw []byte) ([]byte, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, fmt.Errorf("parsing payload file: %w", err)
 	}
+	if p == nil {
+		return nil, fmt.Errorf("payload file must hold a JSON object")
+	}
 	if body, ok := p["body"].(map[string]any); ok {
 		for _, rep := range []string{"atlas_doc_format", "storage"} {
 			if inner, ok := body[rep].(map[string]any); ok {
